@@ -4628,6 +4628,7 @@ func main() {
 		Args:    cobra.MaximumNArgs(1),
 		Run:     syncCmd,
 	})
+	root.AddCommand(sdkCommand())
 
 	root.Execute()
 }

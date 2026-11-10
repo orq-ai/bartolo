@@ -1,6 +1,8 @@
 # SDK generation plan
 
-Status: plan, not implemented.
+Status: phase 1 (the typed model layer) is implemented. Nothing generates an
+SDK yet. `bartolo sdk model <spec>` prints the model and
+`bartolo sdk diff <old> <new>` lists what changes for SDK users.
 
 Bartolo generates a CLI and an MCP server from an OpenAPI schema. This plan adds
 a third target, `sdk`, which generates client libraries in Go, TypeScript, and
@@ -21,7 +23,7 @@ Python from the same schema. The first consumer is the orq.ai API, whose
 | Languages | Go, TypeScript, Python. Built in that order, on one shared model layer. |
 | Speakeasy compatibility | Full: method names, groups, parameters, and exported type names. |
 | Response validation | Types only, with tolerant parsing. A strict mode (zod, strict pydantic) comes later, opt-in. |
-| Annotations | `x-sdk-*` first, `x-speakeasy-*` as fallback. Tool-neutral, like `x-cli-*`. |
+| Annotations | `x-sdk-*` first, `x-speakeasy-*` as fallback. Named for the SDK, not for the tool that generates it. |
 | Hand-written code | Supported: custom methods and libraries ship inside the SDK, in a layer the generator leaves alone. |
 | Prerelease SDKs | Same flow as the MCP repository's `staging` branch. |
 | Config | A `cli`, `mcp`, or `sdk` block in `.bartolo.json` turns that surface on; `targets` goes away. Languages are `sdk.languages.<language>`. |
@@ -77,9 +79,8 @@ Migrating from `targets` (released in v0.19.0):
 ## Annotations
 
 SDK annotations are named `x-sdk-*`: they describe the SDK, not the tool that
-generates it, as `x-cli-*` does for the CLI. The generator resolves each
-setting from `x-sdk-*` first, then from the Speakeasy equivalent, so the
-current orq.ai schema works unchanged.
+generates it. The generator resolves each setting from `x-sdk-*` first, then
+from the Speakeasy equivalent, so the current orq.ai schema works unchanged.
 
 | `x-sdk-*` | Falls back to | Uses in the orq.ai schema |
 | --- | --- | --- |
@@ -89,6 +90,10 @@ current orq.ai schema works unchanged.
 | `x-sdk-ignore` | `x-speakeasy-ignore` | 13 |
 | `x-sdk-sse-sentinel` | `x-speakeasy-sse-sentinel` | 7 |
 | `x-sdk-timeout` | `x-speakeasy-timeout` | 1 |
+
+`x-sdk-timeout` is in milliseconds. `x-sdk-ignore` is read by value, because
+Speakeasy documents write `x-speakeasy-ignore: false`; bartolo's own ignore
+flags count as set when present.
 
 A per-language override uses the same names under `x-sdk-<language>`:
 
@@ -102,8 +107,11 @@ Two commands keep the schema portable:
 - `bartolo spec export --for speakeasy|stainless` writes the vendor form back
   out: annotations for Speakeasy, a `stainless.yml` for Stainless.
 
-`x-cli-*` and `x-sdk-*` stay separate: a command (`agents list`) and a method
-(`agents.list`) are named independently, and the CLI never reads `x-sdk-*`.
+The SDK keys are separate from the ones the CLI and the MCP server share
+(`x-bartolo-name` and `x-bartolo-group`, with their `x-cli-*` aliases): a
+command (`agents list`) and a method (`agents.list`) are named independently.
+One key is shared: `x-bartolo-ignore` (or `x-cli-ignore`) removes an element
+from every surface, the SDK included.
 
 ## Type-name compatibility
 
@@ -149,10 +157,11 @@ CLI:
 
 ## Phases
 
-1. **Typed model layer.** A language-neutral model of the schema: named types,
-   enums, discriminated unions, nullability, `allOf` merging, recursive
-   references. Snapshot tests on the orq.ai schema, and a diff between two
-   schema versions that classifies changes as breaking or not.
+1. **Typed model layer.** Done: `internal/sdkmodel`. A language-neutral model
+   of the schema: named types, enums, discriminated unions, nullability,
+   `allOf` merging, recursive references. Golden test on a fixture schema,
+   invariant tests on the orq.ai schema, and a diff between two schema
+   versions that classifies changes as breaking or not.
 2. **Go SDK.** First, because it reuses bartolo's toolchain and proves the
    model layer at the lowest cost. There is no Speakeasy Go SDK to match.
 3. **TypeScript SDK.** Replaces `orq-node`.
@@ -165,6 +174,35 @@ CLI:
    repository uses, plus the breaking-change diff as a version guard.
    Prereleases follow the same flow as there: a `staging` branch regenerated
    from the prerelease schema, published under a prerelease version.
+
+## The model
+
+`internal/sdkmodel` builds the model every language renders. What it settles,
+so that no generator has to:
+
+- **Declared and structural types.** Objects, enums, and unions get a name and
+  a definition. Primitives, arrays, and maps are written inline. A component
+  that is only a primitive, or only wraps another schema, is used as what it
+  is.
+- **Names.** A component keeps its key. An inline type is named after where
+  it sits: `<Operation>Request`, `<Operation>Response`, `<Parent><Property>`,
+  `<Union><value that selects the variant>`. Each name is recorded under the
+  schema's location, which is the key the lock file uses.
+- **Nullable is not optional.** Nullability belongs to each use of a type; a
+  field is separately required or not. `type: [X, "null"]`, `nullable: true`,
+  a null enum member, and `anyOf: [X, null]` all mean a nullable `X`.
+- **Unions.** `oneOf` and `anyOf` are the same to an SDK. A declared
+  discriminator is used; where there is none, one is found when every variant
+  requires the same property with a different constant.
+- **`allOf`** flattens into one object. An object whose `oneOf` branches only
+  constrain it ("`emails` is required when `type` is email") stays one object
+  with every property.
+- **Usage.** Each type records whether requests, responses, or both use it,
+  which strict mode and the breaking-change rules need.
+
+On the current orq.ai schema that is 4,846 declared types (2,705 objects,
+1,599 enums, 542 unions, 180 of them discriminated) and 379 operations, with
+nothing approximated.
 
 ## Runtime features, every language
 

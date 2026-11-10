@@ -1,0 +1,158 @@
+api "Fixture" version "1.2.3"
+server https://api.example.com
+security ApiKey http bearer
+timeout 30s
+
+object Base  # unused, #/components/schemas/Base
+  id: string(ulid) required
+  created: string(date-time)
+
+object Circle  # output, #/components/schemas/Circle
+  type: CircleType required
+  radius: number required
+
+enum CircleType  # output, #/components/schemas/Circle/properties/type
+  string: "circle"
+
+object CreateWidgetError422  # output, #/paths/~1widgets/post/responses/422/content/application~1json/schema
+  fields: {string}
+
+object Error  # output, #/components/schemas/Error
+  message: string required
+  code: integer
+
+object Event  # output, #/components/schemas/Event
+  type: string required
+  children: [Event]
+  cause: Event
+
+enum Kind  # output, #/components/schemas/Kind
+  string: "gadget" | "gizmo"
+
+object ListWidgetsResponse  # output, #/paths/~1widgets/get/responses/200/content/application~1json/schema
+  data: [Widget] required
+  has_more: boolean required
+
+enum ListWidgetsStatus  # input, #/paths/~1widgets/get/parameters/query:status/schema
+  string: "active" | "archived"
+
+object Orphan  # unused, #/components/schemas/Orphan
+  name: string
+
+union Shape  # output, #/components/schemas/Shape
+  discriminator type
+  | Circle when circle, round
+  | Square when square
+
+union Size  # output, #/components/schemas/Size
+  discriminator unit inferred
+  | SizePx when px
+  | SizePercent when percent
+
+object SizePercent  # output, #/components/schemas/Size/anyOf/1
+  unit: SizePercentUnit required
+  ratio: number required
+
+enum SizePercentUnit  # output, #/components/schemas/Size/anyOf/1/properties/unit
+  string: "percent"
+
+object SizePx  # output, #/components/schemas/Size/anyOf/0
+  unit: SizePxUnit required
+  value: integer required
+
+enum SizePxUnit  # output, #/components/schemas/Size/anyOf/0/properties/unit
+  string: "px"
+
+object Square  # output, #/components/schemas/Square
+  id: string(ulid) required
+  created: string(date-time)
+  type: SquareType required
+  side: number required
+
+enum SquareType  # output, #/components/schemas/Square/allOf/1/properties/type
+  string: "square"
+
+object StreamWidgetEventsResponse  # output, #/paths/~1widgets~1{widget_id}~1events/post/responses/200/content/application~1json/schema
+  events: [Event]
+
+object UploadFileRequest  # input, #/paths/~1files/post/requestBody/content/multipart~1form-data/schema
+  file: string(binary) required
+  purpose: UploadFileRequestPurpose
+
+enum UploadFileRequestPurpose  # input, #/paths/~1files/post/requestBody/content/multipart~1form-data/schema/properties/purpose
+  string: "attachment"
+
+object Widget  # output, #/components/schemas/Widget
+  id: string(uuid) required readonly
+  kind: Kind required
+  label: string?
+  note: string?
+  color: WidgetColor? default="red"
+  parent: Widget?
+  shape: Shape required
+  size: Size
+  material: WidgetMaterial
+  count: WidgetCount
+  attributes: {any}
+  scores: {number(double)}
+  secret: string writeonly deprecated
+  raw: any
+  from as source: string
+  extra: any
+  ...: string
+
+enum WidgetColor  # output, #/components/schemas/Widget/properties/color
+  string: "red" | "green"
+
+union WidgetCount  # output, #/components/schemas/Widget/properties/count
+  | integer
+  | string
+
+object WidgetInput  # input, #/components/schemas/WidgetInput
+  name: string required
+  email: string(email)
+  webhook_url: string(uri)
+  closed
+
+union WidgetMaterial  # output, #/components/schemas/Widget/properties/material
+  | WidgetMaterial1
+  | string
+
+enum WidgetMaterial1  # output, #/components/schemas/Widget/properties/material/anyOf/0
+  string: "wood" | "steel"
+
+operation metrics  # GET /internal/metrics, Metrics
+  200
+
+operation files.upload  # POST /files, UploadFile
+  body multipart/form-data (multipart): UploadFileRequest required
+  200 application/jsonl (json-lines): Event
+  200 application/octet-stream (binary): string(binary)
+
+operation widgetAdmin.deleteWidgetsWidgetId  # DELETE /widgets/{widget_id}, DeleteWidgetsWidgetId deprecated
+  path widget_id: string(uuid) required
+  query verbose: boolean
+  204
+
+operation widgets.create  # POST /widgets, CreateWidget
+  python: name="create_one" group="" ignore=false
+  body application/json (json): WidgetInput required
+  201 application/json (json): Widget
+  422 application/json (json): CreateWidgetError422
+
+operation widgets.get  # GET /widgets/{widget_id}, GetWidget public
+  path widget_id: string(uuid) required
+  query verbose: string required
+  200 application/json (json): Widget
+
+operation widgets.list  # GET /widgets, ListWidgets
+  query limit: integer(int32) default=20
+  query status: ListWidgetsStatus
+  query tags: [string] style=form explode=false
+  200 application/json (json): ListWidgetsResponse
+  default application/json (json): Error
+
+operation widgets.events.stream  # POST /widgets/{widget_id}/events, StreamWidgetEvents timeout=2m0s
+  path widget_id: string required
+  200 application/json (json): StreamWidgetEventsResponse
+  200 text/event-stream (event-stream): Event until "[DONE]"
