@@ -145,7 +145,7 @@ func AddBodyFieldFlags(cmd *cobra.Command, fields []BodyField) {
 			cmd.Flags().String(name, "", description+" (plain string, or JSON for objects/arrays, e.g. '{\"k\":1}')")
 		case "enum-string":
 			if len(field.Enum) > 0 {
-				description += fmt.Sprintf(" (one of: %s)", strings.Join(field.Enum, ", "))
+				description += fmt.Sprintf(" (one of: %s)", strings.Join(EnumDisplayValues(field.Enum), ", "))
 			}
 			cmd.Flags().String(name, "", description)
 			if len(field.Enum) > 0 {
@@ -401,10 +401,11 @@ func ApplyBodyFlags(cmd *cobra.Command, params *viper.Viper, mediaType string, b
 			}
 		case "enum-string":
 			value := params.GetString(name)
-			if err := ValidateEnum("--"+name, value, field.Enum); err != nil {
+			resolved, err := ResolveEnum("--"+name, value, field.Enum)
+			if err != nil {
 				return "", err
 			}
-			overrides[field.Name] = value
+			overrides[field.Name] = resolved
 		default:
 			overrides[field.Name] = params.GetString(name)
 		}

@@ -1198,7 +1198,7 @@ func requiredArgsHelp(params []*Param) string {
 	for _, p := range params {
 		desc := strings.TrimSpace(p.Description)
 		if len(p.Enum) > 0 {
-			desc = strings.TrimSpace(desc + " (one of: " + strings.Join(p.Enum, ", ") + ")")
+			desc = strings.TrimSpace(desc + " (one of: " + strings.Join(bartolocli.EnumDisplayValues(p.Enum), ", ") + ")")
 		}
 		if p.Format == "date-time" {
 			desc = bartolocli.WithDateTimeHelp(desc)
@@ -3911,6 +3911,7 @@ func commandTemplateFuncs() template.FuncMap {
 		"title":     strings.Title,
 		"rawJSON":   rawJSONLiteral,
 		"joinComma": func(values []string) string { return strings.Join(values, ", ") },
+		"enumHelp":  func(values []string) string { return strings.Join(bartolocli.EnumDisplayValues(values), ", ") },
 	}
 }
 

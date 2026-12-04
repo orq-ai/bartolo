@@ -87,7 +87,7 @@ Every generated CLI starts with a useful operator surface:
 - `-o`/`--output-format` and `-j`/`--jmespath` make automation and projection straightforward. `--raw` is not a format: it unwraps a scalar result, printing a string unquoted and a list of scalars one per line, which is what a shell wants back from a projection — and it suppresses the table, falling back to the serialized form.
 - Generated flags never shadow a global: a body field or parameter named after one (`raw`, `profile`, `output-format`, ...) is exposed as `--body-<name>` or `--param-<name>`.
 - Grouped nouns like `prompts`, `files`, or `human-evals` feel closer to a product CLI than a path translator.
-- String parameters with an `enum` list their values in `--help` and complete them in the shell.
+- String parameters with an `enum` list their values in `--help` and complete them in the shell. A value is matched exactly first, then case-insensitively, then case-insensitively with the `_`-delimited prefix shared by every enum value left off, and the canonical value is what gets sent: `--status completed` sends `INSIGHT_RUN_STATUS_COMPLETED`. A value that matches more than one is an error. Help lists the shortened lowercase forms when the values share a prefix.
 
 ## MCP
 
