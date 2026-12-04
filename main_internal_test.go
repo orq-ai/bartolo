@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 
@@ -2786,6 +2788,92 @@ paths:
 		}
 	}()
 	ProcessAPI("t", loadTestSpec(t, spec))
+}
+
+const waiterAfterSpec = `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+x-bartolo-waiters:
+  run-done:
+    operationId: InsightRunGet
+    matchers: [{select: response.body.status, expected: "done"}]
+    after:
+      InsightRunCreate:
+        %s
+paths:
+  /insights/{insight_id}/runs:
+    post:
+      operationId: InsightRunCreate
+      parameters: [{name: insight_id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: ok}}
+  /insights/{insight_id}/runs/{run_id}:
+    get:
+      operationId: InsightRunGet
+      parameters:
+        - {name: insight_id, in: path, required: true, schema: {type: string}}
+        - {name: run_id, in: path, required: true, schema: {type: string}}
+        - {name: verbose, in: query, schema: {type: string}}
+      responses: {"200": {description: ok}}
+`
+
+func waiterAfterOperation(t *testing.T, selectors string) *Operation {
+	t.Helper()
+
+	api := ProcessAPI("t", loadTestSpec(t, fmt.Sprintf(waiterAfterSpec, selectors)))
+	for _, group := range api.Groups {
+		for _, op := range group.Operations {
+			if op.Path == "/insights/{insight_id}/runs" {
+				return op
+			}
+		}
+	}
+	t.Fatal("POST /insights/{insight_id}/runs is missing")
+	return nil
+}
+
+// The after selectors name the waiter operation's parameters, not those of the
+// operation it runs after, so a waiter that needs a parameter the earlier
+// operation does not have can still be wired up.
+func TestProcessAPIWaiterSelectorsNameWaiterOperationParams(t *testing.T) {
+	op := waiterAfterOperation(t, `{insight_id: "request.path.insight_id", run_id: "response.body#run.run_id", verbose: "response.body#verbose"}`)
+	if len(op.Waiters) != 1 {
+		t.Fatalf("waiters = %d, want 1", len(op.Waiters))
+	}
+
+	got := op.Waiters[0]
+	wantArgs := []string{"request.path.insight_id", "response.body#run.run_id"}
+	if !slices.Equal(got.Args, wantArgs) {
+		t.Errorf("args = %v, want %v", got.Args, wantArgs)
+	}
+	wantFlags := map[string]string{"verbose": "response.body#verbose"}
+	if !maps.Equal(got.Params, wantFlags) {
+		t.Errorf("flags = %v, want %v", got.Params, wantFlags)
+	}
+	if !op.NeedsResponse {
+		t.Error("an operation with waiter arguments should keep its response")
+	}
+}
+
+func TestProcessAPIWaiterSelectorErrors(t *testing.T) {
+	tests := []struct {
+		name      string
+		selectors string
+		want      string
+	}{
+		{"missing required", `{insight_id: "request.path.insight_id"}`, "Missing required parameter run_id"},
+		{"unknown parameter", `{insight_id: a, run_id: b, nope: c}`, "Unknown parameter nope for waiter run-done"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				err, _ := recover().(error)
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("recovered %v, want %q", err, tt.want)
+				}
+			}()
+			waiterAfterOperation(t, tt.selectors)
+		})
+	}
 }
 
 // The scaffolded .env.example names the bearer-token variable the generated MCP

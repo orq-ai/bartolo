@@ -1066,15 +1066,16 @@ func (b *irBuilder) buildWaiter(name string, waiter *Waiter) *Waiter {
 }
 
 // attachWaiter adds the follow-up waiter to the operation it runs after.
-// selectors map that operation's parameter names to response selectors: the
-// required ones become the waiter's arguments, the rest its flags.
+// selectors map the waiter operation's parameter names to response selectors on
+// the operation it runs after: the waiter's required parameters become its
+// arguments, the rest its flags.
 func (b *irBuilder) attachWaiter(name string, waiter *Waiter, operationID string, selectors map[string]string) {
 	op := b.operations[operationID]
 	if op == nil {
 		panic(fmt.Errorf("Unknown waiter operation %s", operationID))
 	}
 
-	args := waiterArgs(op, selectors)
+	args := waiterArgs(waiter.Operation, selectors)
 	if len(args) > 0 {
 		b.result.Imports.Fmt = true
 		op.NeedsResponse = true
@@ -1083,34 +1084,37 @@ func (b *irBuilder) attachWaiter(name string, waiter *Waiter, operationID string
 	op.Waiters = append(op.Waiters, &WaiterParams{
 		Waiter: waiter,
 		Args:   args,
-		Params: waiterFlags(name, op, selectors),
+		Params: waiterFlags(name, waiter.Operation, selectors),
 	})
 }
 
-// waiterArgs consumes the selectors for op's required parameters, in order.
-func waiterArgs(op *Operation, selectors map[string]string) []string {
+// waiterArgs picks the selectors for the waiter operation's required
+// parameters, in the order the generated waiter function takes them.
+func waiterArgs(waiterOp *Operation, selectors map[string]string) []string {
 	var args []string
-	for _, p := range op.RequiredParams {
+	for _, p := range waiterOp.RequiredParams {
 		selector := selectors[p.Name]
 		if selector == "" {
 			panic(fmt.Errorf("Missing required parameter %s", p.Name))
 		}
-		delete(selectors, p.Name)
 		args = append(args, selector)
 	}
 	return args
 }
 
-// waiterFlags maps the remaining selectors from OpenAPI parameter names to the
-// CLI names of op's optional parameters.
-func waiterFlags(name string, op *Operation, selectors map[string]string) map[string]string {
+// waiterFlags maps the selectors that are not required parameters of the waiter
+// operation from OpenAPI parameter names to the CLI names of its optional ones.
+func waiterFlags(name string, waiterOp *Operation, selectors map[string]string) map[string]string {
 	flags := make(map[string]string)
 	for param, selector := range selectors {
-		i := slices.IndexFunc(op.OptionalParams, func(optional *Param) bool { return optional.Name == param })
+		if slices.ContainsFunc(waiterOp.RequiredParams, func(required *Param) bool { return required.Name == param }) {
+			continue
+		}
+		i := slices.IndexFunc(waiterOp.OptionalParams, func(optional *Param) bool { return optional.Name == param })
 		if i < 0 {
 			panic(fmt.Errorf("Unknown parameter %s for waiter %s", param, name))
 		}
-		flags[op.OptionalParams[i].CLIName] = selector
+		flags[waiterOp.OptionalParams[i].CLIName] = selector
 	}
 	return flags
 }
