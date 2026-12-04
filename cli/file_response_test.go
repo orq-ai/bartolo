@@ -1,0 +1,278 @@
+package cli
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+	zlog "github.com/rs/zerolog/log"
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+	"gopkg.in/h2non/gentleman.v2"
+)
+
+func TestIsFileMediaType(t *testing.T) {
+	for contentType, want := range map[string]bool{
+		"application/jsonl":               true,
+		"application/x-ndjson":            true,
+		"Text/CSV; charset=utf-8":         true,
+		"application/octet-stream":        true,
+		"application/json":                false,
+		"application/json; charset=utf-8": false,
+		"application/problem+json":        false,
+		"application/yaml":                false,
+		"text/event-stream":               false,
+		"*/*":                             false,
+		"":                                false,
+	} {
+		if got := IsFileMediaType(contentType); got != want {
+			t.Errorf("IsFileMediaType(%q) = %v, want %v", contentType, got, want)
+		}
+	}
+}
+
+// fileCall does what a generated operation does with a file response.
+func fileCall(t *testing.T, client *gentleman.Client, url string, always bool, params *viper.Viper) (interface{}, error) {
+	t.Helper()
+	req := client.Get().URL(url)
+	ExpectFile(req, always)
+	resp, err := req.Do()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded interface{}
+	err = UnmarshalFileResponse(resp, params, &decoded)
+	return decoded, err
+}
+
+func streaming() *viper.Viper {
+	params := viper.New()
+	StreamFiles(params)
+	return params
+}
+
+func serve(t *testing.T, contentType, body string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// truncated promises more bytes than it sends.
+func truncated(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/csv")
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, "a,b\n")
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func outputCmd(t *testing.T, path string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	cmd := &cobra.Command{Use: "x"}
+	AddOutputFileFlag(cmd)
+	if err := cmd.Flags().Set(OutputFileFlag, path); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	stdout, stderr := Stdout, Stderr
+	Stdout, Stderr = &out, io.Discard
+	t.Cleanup(func() { Stdout, Stderr = stdout, stderr })
+	return cmd, &out
+}
+
+func TestUnmarshalFileResponse(t *testing.T) {
+	cases := []struct {
+		name, contentType, body string
+		always                  bool
+		want                    interface{}
+	}{
+		{"file type", "application/jsonl", "{\"a\":1}\n{\"a\":2}", false, "{\"a\":1}\n{\"a\":2}"},
+		{"json on a mixed operation is decoded", "application/json", `"x"`, false, "x"},
+		{"json on a file-only operation is a file", "application/json", `"x"`, true, `"x"`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := fileCall(t, gentleman.New(), serve(t, c.contentType, c.body), c.always, viper.New())
+			if err != nil || got != c.want {
+				t.Errorf("got %#v, %v; want %#v", got, err, c.want)
+			}
+		})
+	}
+	if _, err := fileCall(t, gentleman.New(), truncated(t), true, viper.New()); err == nil {
+		t.Error("a truncated body must be an error")
+	}
+}
+
+// The first bytes must be readable while the server is still sending.
+func TestFileResponseStreams(t *testing.T) {
+	release := make(chan struct{})
+	var gaveUp atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/jsonl")
+		_, _ = io.WriteString(w, "1\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+			gaveUp.Store(true)
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	client := gentleman.New()
+	for _, verbose := range []bool{false, true} {
+		if verbose {
+			prevClient, prevLog := Client, zlog.Logger
+			zlog.Logger = zerolog.Nop()
+			viper.Set("verbose", true)
+			t.Cleanup(func() { Client, zlog.Logger = prevClient, prevLog; viper.Set("verbose", false) })
+			Client = gentleman.New()
+			LogMiddleware(false)
+			client = Client
+		}
+		decoded, err := fileCall(t, client, srv.URL, false, streaming())
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := decoded.(*FileResponse)
+		first := make([]byte, 2)
+		if _, err := io.ReadFull(file.Body, first); err != nil || string(first) != "1\n" {
+			t.Errorf("verbose=%v: first read = %q, %v", verbose, first, err)
+		}
+		if gaveUp.Load() {
+			t.Errorf("verbose=%v: nothing was readable until the server finished", verbose)
+		}
+		file.Body.Close()
+	}
+}
+
+func TestWriteResult(t *testing.T) {
+	cases := []struct{ name, contentType, body, want string }{
+		{"text gets a final newline", "application/jsonl", "{\"a\":1}\n{\"a\":2}", "{\"a\":1}\n{\"a\":2}\n"},
+		{"an existing newline is kept as is", "text/csv", "a,b\n", "a,b\n"},
+		{"an empty file stays empty", "text/csv", "", ""},
+		{"binary is untouched", "application/octet-stream", "\xff\x00{", "\xff\x00{"},
+		{"invalid UTF-8 text is untouched", "text/csv", "\xff\n", "\xff\n"},
+	}
+	for _, c := range cases {
+		for _, toFile := range []bool{false, true} {
+			path := ""
+			if toFile {
+				path = filepath.Join(t.TempDir(), "out")
+			}
+			cmd, stdout := outputCmd(t, path)
+			decoded, err := fileCall(t, gentleman.New(), serve(t, c.contentType, c.body), false, streaming())
+			if err == nil {
+				err = WriteResult(cmd, decoded, nil)
+			}
+			got := stdout.String()
+			if toFile {
+				if got != "" {
+					t.Errorf("%s: stdout = %q with --output-file", c.name, got)
+				}
+				data, _ := os.ReadFile(path)
+				got = string(data)
+			}
+			if err != nil || got != c.want {
+				t.Errorf("%s (file=%v): got %q, %v; want %q", c.name, toFile, got, err, c.want)
+			}
+		}
+	}
+}
+
+func TestWriteResultFormatsJSONToFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.json")
+	cmd, stdout := outputCmd(t, path)
+	viper.Set("output-format", "table")
+	serialization := configuredSerialization
+	configuredSerialization = "toon"
+	t.Cleanup(func() { viper.Set("output-format", nil); configuredSerialization = serialization })
+	err := WriteResult(cmd, nil, func() error { return Formatter.Format(map[string]interface{}{"a": 1}) })
+	got, _ := os.ReadFile(path)
+	if err != nil || string(got) != "{\n  \"a\": 1\n}\n" || stdout.Len() != 0 {
+		t.Errorf("file = %q, stdout = %q, err = %v", got, stdout, err)
+	}
+}
+
+func TestWriteResultRejectsQuery(t *testing.T) {
+	cmd, stdout := outputCmd(t, "")
+	viper.Set("jmespath", "a")
+	t.Cleanup(func() { viper.Set("jmespath", nil) })
+	err := WriteResult(cmd, &FileResponse{Body: io.NopCloser(strings.NewReader("x")), MediaType: "text/csv"}, nil)
+	if err == nil || stdout.Len() != 0 {
+		t.Errorf("err = %v, stdout = %q", err, stdout)
+	}
+}
+
+// A failed download leaves no partial file and keeps the old one.
+func TestOutputFileFailedDownload(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "out.csv")
+		if existing {
+			if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd, _ := outputCmd(t, path)
+		decoded, err := fileCall(t, gentleman.New(), truncated(t), true, streaming())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteResult(cmd, decoded, nil); err == nil {
+			t.Fatal("want an error")
+		}
+		entries, _ := os.ReadDir(dir)
+		data, _ := os.ReadFile(path)
+		if existing && (len(entries) != 1 || string(data) != "old") || !existing && len(entries) != 0 {
+			t.Errorf("existing=%v: entries = %v, content = %q", existing, entries, data)
+		}
+	}
+}
+
+func TestOutputFileKeepsModeAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	real, link := filepath.Join(dir, "real"), filepath.Join(dir, "link")
+	if err := os.WriteFile(real, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip(err)
+	}
+	cmd, _ := outputCmd(t, link)
+	if err := WriteResult(cmd, &FileResponse{Body: io.NopCloser(strings.NewReader("new\n"))}, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(real)
+	info, _ := os.Stat(real)
+	linkInfo, _ := os.Lstat(link)
+	if string(data) != "new\n" || info.Mode().Perm() != 0o600 || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("content = %q, mode = %v, link = %v", data, info.Mode(), linkInfo.Mode())
+	}
+
+	cmd, _ = outputCmd(t, os.DevNull)
+	if err := WriteResult(cmd, &FileResponse{Body: io.NopCloser(strings.NewReader("x"))}, nil); err != nil {
+		t.Errorf("a device path must be written directly: %v", err)
+	}
+	cmd, _ = outputCmd(t, dir)
+	if err := WriteResult(cmd, &FileResponse{Body: io.NopCloser(strings.NewReader("x"))}, nil); err == nil {
+		t.Error("a directory must be an error")
+	}
+}

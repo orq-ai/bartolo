@@ -3242,3 +3242,29 @@ func TestProcessAPIKeepsEqualUnlabeledHeadersNextToALabel(t *testing.T) {
 		t.Fatalf("expected 3 columns, got %d", got)
 	}
 }
+
+func TestFileResponses(t *testing.T) {
+	for _, c := range []struct {
+		types        []string
+		file, always bool
+	}{
+		{[]string{"application/jsonl"}, true, true},
+		{[]string{"text/csv", "application/json"}, true, false},
+		{[]string{"application/json"}, false, false},
+		{[]string{"text/event-stream"}, false, false},
+		{nil, false, false},
+	} {
+		content := openapi3.Content{}
+		for _, mediaType := range c.types {
+			content[mediaType] = &openapi3.MediaType{}
+		}
+		op := &openapi3.Operation{Responses: openapi3.NewResponses(
+			openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Content: content}}),
+			openapi3.WithStatus(400, &openapi3.ResponseRef{Value: &openapi3.Response{Content: openapi3.Content{"text/plain": {}}}}),
+		)}
+		file, always := fileResponses(op)
+		if file != c.file || always != c.always {
+			t.Errorf("%v: file = %v, always = %v", c.types, file, always)
+		}
+	}
+}
