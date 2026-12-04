@@ -182,6 +182,31 @@ type CommandGroup struct {
 	// Beta is set when the group's tag is marked beta. Every operation filed
 	// under the group inherits the marker.
 	Beta bool
+	// Children are the groups nested directly under this one, for a CLIName of
+	// several words such as `insights runs`.
+	Children []*CommandGroup
+	// rawWords is the group value as written, one entry per word of CLIName,
+	// for finding the tag that describes a parent.
+	rawWords []string
+}
+
+// Leaf is the group's own command name: the last word of CLIName.
+func (g *CommandGroup) Leaf() string {
+	words := strings.Fields(g.CLIName)
+	if len(words) == 0 {
+		return g.CLIName
+	}
+	return words[len(words)-1]
+}
+
+// ParentPath is the command path of the group the group is nested under, empty
+// for a top-level group.
+func (g *CommandGroup) ParentPath() []string {
+	words := strings.Fields(g.CLIName)
+	if len(words) < 2 {
+		return nil
+	}
+	return words[:len(words)-1]
 }
 
 // cliVisibleOperations returns the operations that generate a CLI command,
@@ -207,7 +232,7 @@ func (g *CommandGroup) HasCLICommands() bool {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(g.Children, (*CommandGroup).HasCLICommands)
 }
 
 // Waiter describes a special command that blocks until a condition has been
@@ -687,7 +712,7 @@ func (b *irBuilder) resolveGroup(path string, operation *openapi3.Operation, lea
 		b.groupOrder = append(b.groupOrder, group.CLIName)
 	}
 
-	leafName = inferGroupedLeafName(leafName, strings.ToLower(method), path, group.CLIName, explicit)
+	leafName = inferGroupedLeafName(leafName, strings.ToLower(method), path, group.Leaf(), explicit)
 	if leafName == "" {
 		leafName = slug(method)
 	}
@@ -697,12 +722,45 @@ func (b *irBuilder) resolveGroup(path string, operation *openapi3.Operation, lea
 // collectGroups appends the groups in first-seen order, each with its
 // operations sorted by command path.
 func (b *irBuilder) collectGroups() {
+	b.addParentGroups()
 	for _, key := range b.groupOrder {
 		group := b.groups[key]
 		sort.Slice(group.Operations, func(i, j int) bool {
 			return group.Operations[i].CommandPath < group.Operations[j].CommandPath
 		})
 		b.result.Groups = append(b.result.Groups, group)
+	}
+	// Parents register before the children that look them up. Stable, so
+	// groups of one depth keep their first-seen order.
+	sort.SliceStable(b.result.Groups, func(i, j int) bool {
+		return len(strings.Fields(b.result.Groups[i].CLIName)) < len(strings.Fields(b.result.Groups[j].CLIName))
+	})
+}
+
+// addParentGroups makes sure every group nested under another has that parent
+// in the IR, adding an empty one, described by its tag if it has one, where no
+// operation filed itself under it, and links each parent to its children.
+func (b *irBuilder) addParentGroups() {
+	for _, key := range slices.Clone(b.groupOrder) {
+		for group := b.groups[key]; len(group.ParentPath()) > 0; {
+			words := group.ParentPath()
+			parentName := strings.Join(words, " ")
+			parent := b.groups[parentName]
+			if parent == nil {
+				raw := words
+				if len(group.rawWords) >= len(words) {
+					raw = group.rawWords[:len(words)]
+				}
+				parent = newCommandGroup(strings.Join(raw, " "), parentName, b.tagDefs[strings.Join(raw, " ")])
+				parent.rawWords = raw
+				b.groups[parentName] = parent
+				b.groupOrder = append(b.groupOrder, parentName)
+			}
+			if !slices.Contains(parent.Children, group) {
+				parent.Children = append(parent.Children, group)
+			}
+			group = parent
+		}
 	}
 }
 
@@ -1261,10 +1319,37 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 		return nil
 	}
 
-	cliName := slug(groupName)
-	section := ""
+	group := newCommandGroup(groupName, slug(groupName), tagDef)
+
+	if override := extString(operation.Extensions, extKeyGroup); override != "" {
+		group.CLIName = groupCLIPath(override)
+		group.rawWords = strings.Fields(override)
+		group.GoName = toGoName(group.CLIName, false)
+	}
+
+	if override := extString(operation.Extensions, extKeyHelpSection); override != "" {
+		group.HelpSection = override
+	}
+
+	return group
+}
+
+// groupCLIPath turns a group value into its command path: one slugged word per
+// whitespace-separated word, so `insights runs` nests `runs` under `insights`.
+func groupCLIPath(value string) string {
+	words := strings.Fields(value)
+	for i, word := range words {
+		words[i] = slug(word)
+	}
+	return strings.Join(words, " ")
+}
+
+// newCommandGroup builds a group from its name and, when it has one, the tag
+// that describes it.
+func newCommandGroup(groupName, cliName string, tagDef *openapi3.Tag) *CommandGroup {
 	short := displayNameFromSlug(cliName)
 	long := ""
+	section := ""
 	beta := false
 	var aliases []string
 	hidden := false
@@ -1301,14 +1386,6 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 		section = extString(tagDef.Extensions, extKeyHelpSection)
 	}
 
-	if override := extString(operation.Extensions, extKeyGroup); override != "" {
-		cliName = slug(override)
-	}
-
-	if override := extString(operation.Extensions, extKeyHelpSection); override != "" {
-		section = override
-	}
-
 	return &CommandGroup{
 		Name:        groupName,
 		CLIName:     cliName,
@@ -1320,6 +1397,7 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 		HelpSection: section,
 		Description: long,
 		Beta:        beta,
+		rawWords:    strings.Fields(groupName),
 	}
 }
 
@@ -4009,7 +4087,7 @@ func writeGeneratedCLICommandFiles(api *OpenAPI) {
 
 	for _, group := range api.Groups {
 		groupOps := cliVisibleOperations(group.Operations)
-		if len(groupOps) == 0 {
+		if len(groupOps) == 0 && !group.HasCLICommands() {
 			// Every operation in this group is CLI-excluded; skip the group
 			// command file entirely so we don't emit an empty group command.
 			// The register template guards the matching register call.

@@ -275,7 +275,7 @@ Bartolo's canonical extension namespace is `x-bartolo-*`. Shared extensions affe
 | `x-bartolo-aliases` | Add command aliases for operations (rendered in the CLI). |
 | `x-bartolo-beta` | Set to `true` on a group, operation, or flag to append a `(beta)` marker to its help text, so an unstable surface is discoverable but clearly flagged (CLI only). Every operation under a beta group is marked too, unless it sets `x-bartolo-beta: false` itself. |
 | `x-bartolo-description` | Override generated help/description text. |
-| `x-bartolo-group` | Force an operation into a higher-level noun. |
+| `x-bartolo-group` | Force an operation into a higher-level noun. A value with spaces nests commands: `insights runs` puts the operation under `runs`, itself under `insights`, as in `orq insights runs list`. The parent can also hold operations of its own (`x-bartolo-group: insights` gives `orq insights list`), and a tag named like the parent or the child supplies its description and help section. |
 | `x-bartolo-help-section` | Put a top-level command under a titled section in `--help` (CLI only). |
 | `x-bartolo-hidden` | Hide a path or operation from normal CLI help. |
 | `x-bartolo-ignore` | Exclude a path, operation, or parameter entirely (from CLI **and** MCP). |
