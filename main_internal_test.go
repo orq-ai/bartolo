@@ -2812,7 +2812,7 @@ paths:
       parameters:
         - {name: insight_id, in: path, required: true, schema: {type: string}}
         - {name: run_id, in: path, required: true, schema: {type: string}}
-        - {name: verbose, in: query, schema: {type: string}}
+        - {name: detail, in: query, schema: {type: string}}
       responses: {"200": {description: ok}}
 `
 
@@ -2835,7 +2835,7 @@ func waiterAfterOperation(t *testing.T, selectors string) *Operation {
 // operation it runs after, so a waiter that needs a parameter the earlier
 // operation does not have can still be wired up.
 func TestProcessAPIWaiterSelectorsNameWaiterOperationParams(t *testing.T) {
-	op := waiterAfterOperation(t, `{insight_id: "request.path.insight_id", run_id: "response.body#run.run_id", verbose: "response.body#verbose"}`)
+	op := waiterAfterOperation(t, `{insight_id: "request.path.insight_id", run_id: "response.body#run.run_id", detail: "response.body#detail"}`)
 	if len(op.Waiters) != 1 {
 		t.Fatalf("waiters = %d, want 1", len(op.Waiters))
 	}
@@ -2845,7 +2845,7 @@ func TestProcessAPIWaiterSelectorsNameWaiterOperationParams(t *testing.T) {
 	if !slices.Equal(got.Args, wantArgs) {
 		t.Errorf("args = %v, want %v", got.Args, wantArgs)
 	}
-	wantFlags := map[string]string{"verbose": "response.body#verbose"}
+	wantFlags := map[string]string{"detail": "response.body#detail"}
 	if !maps.Equal(got.Params, wantFlags) {
 		t.Errorf("flags = %v, want %v", got.Params, wantFlags)
 	}
