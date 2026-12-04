@@ -216,7 +216,8 @@ func TestWriteResultRejectsQuery(t *testing.T) {
 	viper.Set("jmespath", "a")
 	t.Cleanup(func() { viper.Set("jmespath", nil) })
 	err := WriteResult(cmd, &FileResponse{Body: io.NopCloser(strings.NewReader("x")), MediaType: "text/csv"}, nil)
-	if err == nil || stdout.Len() != 0 {
+	want := "--jmespath cannot filter a text/csv file; run the command without it"
+	if err == nil || err.Error() != want || stdout.Len() != 0 {
 		t.Errorf("err = %v, stdout = %q", err, stdout)
 	}
 }
