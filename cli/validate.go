@@ -178,5 +178,13 @@ func NormalizeParam(label, value, format string, allowed []string) (string, erro
 		value = normalized
 	}
 
+	if format == "duration" {
+		normalized, err := NormalizeDuration(value)
+		if err != nil {
+			return "", NewValueError(fmt.Errorf("%s: %w", label, err))
+		}
+		value = normalized
+	}
+
 	return resolveParam(label, value, format, allowed)
 }

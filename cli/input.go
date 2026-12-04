@@ -33,6 +33,9 @@ const nullableFlagSentinel = "null"
 //   - "datetime": `format: date-time` string, normalized to RFC 3339 before the
 //     request is built. See NormalizeDateTime for the accepted forms.
 //   - "datetime-nullable": the same, but the literal "null" sends JSON null.
+//   - "duration": `format: duration` string, or one with the protobuf Duration
+//     pattern, normalized to `<seconds>s`. See NormalizeDuration.
+//   - "duration-nullable": the same, but the literal "null" sends JSON null.
 //   - "json": fallback for nested objects, arrays of objects, and
 //     polymorphic unions. Value is parsed as JSON before being merged into
 //     the request body.
@@ -139,6 +142,10 @@ func AddBodyFieldFlags(cmd *cobra.Command, fields []BodyField) {
 			cmd.Flags().String(name, "", WithDateTimeHelp(description))
 		case "datetime-nullable":
 			cmd.Flags().String(name, "", WithDateTimeHelp(description)+` (pass "null" to send JSON null)`)
+		case "duration":
+			cmd.Flags().String(name, "", WithDurationHelp(description))
+		case "duration-nullable":
+			cmd.Flags().String(name, "", WithDurationHelp(description)+` (pass "null" to send JSON null)`)
 		case "json":
 			cmd.Flags().String(name, "", description+" (JSON value, e.g. '{\"k\":1}' or '[1,2]')")
 		case "json-or-string":
@@ -208,25 +215,35 @@ func getBodyWithFlags(cmd *cobra.Command, mediaType string, args []string, param
 	return ApplyBodyFlags(cmd, params, mediaType, body, fields)
 }
 
-// normalizeShorthandDateTimes makes `from: 24h` mean what `--from 24h` means.
+// normalizeShorthandDateTimes makes `from: 24h` mean what `--from 24h` means,
+// for duration fields as well as timestamps.
 // Shorthand only: a body from --from-file or stdin is machine-written, so it is
 // sent as given rather than silently rewritten.
 func normalizeShorthandDateTimes(body map[string]interface{}, fields []BodyField) error {
 	for _, field := range fields {
-		if field.Type != "datetime" && field.Type != "datetime-nullable" {
+		normalize := NormalizeDateTime
+		nullable := field.Type == "datetime-nullable" || field.Type == "duration-nullable"
+		switch field.Type {
+		case "datetime", "datetime-nullable":
+		case "duration", "duration-nullable":
+			normalize = NormalizeDuration
+		default:
 			continue
 		}
 
 		raw, ok := body[field.Name].(string)
+		if !ok && strings.HasPrefix(field.Type, "duration") {
+			raw, ok = shorthandSeconds(body[field.Name])
+		}
 		if !ok {
 			continue
 		}
-		if field.Type == "datetime-nullable" && strings.TrimSpace(raw) == nullableFlagSentinel {
+		if nullable && strings.TrimSpace(raw) == nullableFlagSentinel {
 			body[field.Name] = nil
 			continue
 		}
 
-		normalized, err := NormalizeDateTime(raw)
+		normalized, err := normalize(raw)
 		if err != nil {
 			return fmt.Errorf("%s: %w", field.Name, err)
 		}
@@ -234,6 +251,20 @@ func normalizeShorthandDateTimes(body map[string]interface{}, fields []BodyField
 	}
 
 	return nil
+}
+
+// shorthandSeconds reads `window: 604800`, which the shorthand parser has
+// already turned into a number, back into the text the user typed.
+func shorthandSeconds(value interface{}) (string, bool) {
+	switch n := value.(type) {
+	case float64:
+		return strconv.FormatFloat(n, 'f', -1, 64), true
+	case int:
+		return strconv.Itoa(n), true
+	case int64:
+		return strconv.FormatInt(n, 10), true
+	}
+	return "", false
 }
 
 // bodySuppliedElsewhere reports whether a source other than stdin has already
@@ -367,6 +398,22 @@ func ApplyBodyFlags(cmd *cobra.Command, params *viper.Viper, mediaType string, b
 				break
 			}
 			value, err := NormalizeDateTimeFlag(name, params.GetString(name))
+			if err != nil {
+				return "", err
+			}
+			overrides[field.Name] = value
+		case "duration":
+			value, err := NormalizeDurationFlag(name, params.GetString(name))
+			if err != nil {
+				return "", err
+			}
+			overrides[field.Name] = value
+		case "duration-nullable":
+			if strings.TrimSpace(params.GetString(name)) == nullableFlagSentinel {
+				overrides[field.Name] = nil
+				break
+			}
+			value, err := NormalizeDurationFlag(name, params.GetString(name))
 			if err != nil {
 				return "", err
 			}

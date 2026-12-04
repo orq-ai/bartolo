@@ -88,6 +88,7 @@ Every generated CLI starts with a useful operator surface:
 - Generated flags never shadow a global: a body field or parameter named after one (`raw`, `profile`, `output-format`, ...) is exposed as `--body-<name>` or `--param-<name>`.
 - Grouped nouns like `prompts`, `files`, or `human-evals` feel closer to a product CLI than a path translator.
 - String parameters with an `enum` list their values in `--help` and complete them in the shell. A value is matched exactly first, then case-insensitively, then case-insensitively with the `_`-delimited prefix shared by every enum value left off, and the canonical value is what gets sent: `--status completed` sends `INSIGHT_RUN_STATUS_COMPLETED`. A value that matches more than one is an error. Help lists the shortened lowercase forms when the values share a prefix.
+- Duration fields (`format: duration`, or the pattern protobuf publishes for `google.protobuf.Duration`) accept `7d`, `24h`, `90m`, `2w`, `1h30m`, `604800s` or a bare number of seconds, and send `<seconds>s`. This applies to generated flags and shorthand, not to `--from-file` or stdin bodies.
 
 ## MCP
 

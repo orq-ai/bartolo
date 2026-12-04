@@ -909,6 +909,11 @@ func bodyFieldsHelp(bodyFields []*BodyField) string {
 	}) {
 		help += " Timestamp fields (`format: date-time`) also accept a bare date or a relative value such as `24h`, `7d` or `now-24h`."
 	}
+	if slices.ContainsFunc(bodyFields, func(f *BodyField) bool {
+		return f != nil && (f.Type == "duration" || f.Type == "duration-nullable")
+	}) {
+		help += " Duration fields (`format: duration`) also accept `7d`, `24h`, `90m`, `2w`, `1h30m` or a bare number of seconds, and are sent as `<seconds>s`."
+	}
 	return help
 }
 
@@ -1202,6 +1207,9 @@ func requiredArgsHelp(params []*Param) string {
 		}
 		if p.Format == "date-time" {
 			desc = bartolocli.WithDateTimeHelp(desc)
+		}
+		if p.Format == "duration" {
+			desc = bartolocli.WithDurationHelp(desc)
 		}
 
 		b.WriteString("\n- `" + slug(p.Name) + "`")
@@ -1742,10 +1750,15 @@ func getParams(path *openapi3.PathItem, httpMethod string) []*Param {
 					enum = enumStrings(p.Value.Schema.Value)
 				}
 				if effective, _ := effectiveBodySchema(p.Value.Schema.Value); effective != nil {
-					// date-time is not a stricter-than-API constraint — it only
-					// widens input — so it survives the opt-out.
-					if !noValidate || effective.Format == "date-time" {
-						format = effective.Format
+					schemaFormat := effective.Format
+					if isDurationSchema(effective, p.Value.Schema.Value) {
+						schemaFormat = durationFormat
+					}
+					// date-time and duration are not stricter-than-API
+					// constraints — they only widen input — so they survive
+					// the opt-out.
+					if !noValidate || schemaFormat == "date-time" || schemaFormat == durationFormat {
+						format = schemaFormat
 					}
 				}
 			}
@@ -2099,6 +2112,12 @@ func bodyFieldType(schema *openapi3.Schema) string {
 		}
 		return "datetime"
 	}
+	if base == "string" && isDurationSchema(effective, schema) {
+		if nullable {
+			return "duration-nullable"
+		}
+		return "duration"
+	}
 	if nullable {
 		return base + "-nullable"
 	}
@@ -2110,6 +2129,23 @@ func bodyFieldType(schema *openapi3.Schema) string {
 func isDateTimeSchema(effective, original *openapi3.Schema) bool {
 	for _, schema := range []*openapi3.Schema{effective, original} {
 		if schema != nil && schema.Format == "date-time" {
+			return true
+		}
+	}
+	return false
+}
+
+const durationFormat = "duration"
+
+// protoDurationPattern is what protobuf's JSON mapping publishes for a
+// google.protobuf.Duration, which carries no `format`.
+const protoDurationPattern = `^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$`
+
+// isDurationSchema takes the original too, for the same reason as
+// isDateTimeSchema.
+func isDurationSchema(effective, original *openapi3.Schema) bool {
+	for _, schema := range []*openapi3.Schema{effective, original} {
+		if schema != nil && (schema.Format == durationFormat || schema.Pattern == protoDurationPattern) {
 			return true
 		}
 	}
