@@ -7,15 +7,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// GroupCommand returns the command at path below root. Generated code registers
-// a parent group before the groups nested under it, so a miss means the
-// generator emitted them in the wrong order.
+// GroupCommand returns the group command at path below root. Generated code
+// registers a parent group before the groups nested under it, so a miss means
+// the generator emitted them in the wrong order. Only group commands match: an
+// operation command of the same name is not a parent.
 func GroupCommand(root *cobra.Command, path ...string) *cobra.Command {
 	cmd := root
 	for _, name := range path {
 		var next *cobra.Command
 		for _, child := range cmd.Commands() {
-			if child.Name() == name {
+			if child.Name() == name && !child.Runnable() {
 				next = child
 				break
 			}

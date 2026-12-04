@@ -183,11 +183,9 @@ type CommandGroup struct {
 	// under the group inherits the marker.
 	Beta bool
 	// Children are the groups nested directly under this one, for a CLIName of
-	// several words such as `insights runs`.
+	// several words such as `insights runs`. Only a group extension written as
+	// a list nests.
 	Children []*CommandGroup
-	// rawWords is the group value as written, one entry per word of CLIName,
-	// for finding the tag that describes a parent.
-	rawWords []string
 }
 
 // Leaf is the group's own command name: the last word of CLIName.
@@ -723,6 +721,7 @@ func (b *irBuilder) resolveGroup(path string, operation *openapi3.Operation, lea
 // operations sorted by command path.
 func (b *irBuilder) collectGroups() {
 	b.addParentGroups()
+	b.checkGroupCollisions()
 	for _, key := range b.groupOrder {
 		group := b.groups[key]
 		sort.Slice(group.Operations, func(i, j int) bool {
@@ -747,12 +746,12 @@ func (b *irBuilder) addParentGroups() {
 			parentName := strings.Join(words, " ")
 			parent := b.groups[parentName]
 			if parent == nil {
-				raw := words
-				if len(group.rawWords) >= len(words) {
-					raw = group.rawWords[:len(words)]
-				}
-				parent = newCommandGroup(strings.Join(raw, " "), parentName, b.tagDefs[strings.Join(raw, " ")])
-				parent.rawWords = raw
+				leaf := words[len(words)-1]
+				parent = newCommandGroup(leaf, leaf, tagByName(b.tagDefs, leaf))
+				// A tag's x-cli-name must not rename it: the children look it up by
+				// the words they were written with.
+				parent.CLIName = parentName
+				parent.GoName = toGoName(parentName, false)
 				b.groups[parentName] = parent
 				b.groupOrder = append(b.groupOrder, parentName)
 			}
@@ -760,6 +759,42 @@ func (b *irBuilder) addParentGroups() {
 				parent.Children = append(parent.Children, group)
 			}
 			group = parent
+		}
+	}
+}
+
+// checkGroupCollisions fails generation when two groups would generate the same
+// Go function or file, such as ["insights", "runs"] and "insights-runs", or when
+// a nested group has the name of one of its parent's own commands, which cobra
+// would resolve to one of them without saying which.
+func (b *irBuilder) checkGroupCollisions() {
+	goNames := map[string]string{}
+	files := map[string]string{}
+	for _, key := range b.groupOrder {
+		group := b.groups[key]
+		if other, ok := goNames[group.GoName]; ok {
+			panic(fmt.Errorf("command groups %q and %q both generate register%sCommands; rename one of them", other, group.CLIName, group.GoName))
+		}
+		goNames[group.GoName] = group.CLIName
+
+		file := slug(group.CLIName)
+		if other, ok := files[file]; ok {
+			panic(fmt.Errorf("command groups %q and %q both generate %s_commands.go; rename one of them", other, group.CLIName, file))
+		}
+		files[file] = group.CLIName
+	}
+
+	for _, key := range b.groupOrder {
+		group := b.groups[key]
+		for _, child := range group.Children {
+			childNames := append([]string{child.Leaf()}, child.Aliases...)
+			for _, op := range cliVisibleOperations(group.Operations) {
+				for _, name := range append([]string{slug(op.LeafName)}, op.Aliases...) {
+					if slices.Contains(childNames, name) {
+						panic(fmt.Errorf("command group %q has both a command and a nested group named %q (%q); rename one of them", group.CLIName, name, child.CLIName))
+					}
+				}
+			}
 		}
 	}
 }
@@ -1305,17 +1340,21 @@ func normalizeSpecName(filename string) string {
 }
 
 func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map[string]*openapi3.Tag) *CommandGroup {
-	groupName := extString(operation.Extensions, extKeyGroup)
+	words, isList := groupExtension(operation.Extensions)
+	var groupName string
 	var tagDef *openapi3.Tag
 
-	if groupName == "" && len(operation.Tags) > 0 {
+	switch {
+	case isList:
+		groupName = words[len(words)-1]
+		tagDef = tagByName(tagDefs, groupName)
+	case len(words) == 1:
+		groupName = words[0]
+		tagDef = tagDefs[groupName]
+	case len(operation.Tags) > 0:
 		groupName = operation.Tags[0]
 		tagDef = tagDefs[groupName]
-	} else if groupName != "" {
-		tagDef = tagDefs[groupName]
-	}
-
-	if groupName == "" {
+	default:
 		groupName = inferGroupFromPath(path)
 	}
 
@@ -1325,9 +1364,8 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 
 	group := newCommandGroup(groupName, slug(groupName), tagDef)
 
-	if override := extString(operation.Extensions, extKeyGroup); override != "" {
-		group.CLIName = groupCLIPath(override)
-		group.rawWords = strings.Fields(override)
+	if len(words) > 0 {
+		group.CLIName = groupCLIPath(words)
 		group.GoName = toGoName(group.CLIName, false)
 	}
 
@@ -1338,14 +1376,66 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 	return group
 }
 
-// groupCLIPath turns a group value into its command path: one slugged word per
-// whitespace-separated word, so `insights runs` nests `runs` under `insights`.
-func groupCLIPath(value string) string {
-	words := strings.Fields(value)
-	for i, word := range words {
-		words[i] = slug(word)
+// groupExtension reads the group extension: a string names one top-level group,
+// however many words it has ("Human Evals" is `human-evals`), and a list nests
+// one command under the next (["insights", "runs"] is `insights runs`).
+// isList tells the two apart. A missing or empty extension gives no words.
+func groupExtension(ext map[string]interface{}) (words []string, isList bool) {
+	raw, ok := extValue(ext, extKeyGroup)
+	if !ok {
+		return nil, false
 	}
-	return strings.Join(words, " ")
+
+	var decoded interface{}
+	mustDecodeExt(raw, &decoded)
+	switch value := decoded.(type) {
+	case string:
+		if value == "" {
+			return nil, false
+		}
+		return []string{value}, false
+	case []interface{}:
+		for _, item := range value {
+			word, _ := item.(string)
+			if slug(word) == "" {
+				panic(fmt.Errorf("x-bartolo-group list %v must hold only non-empty strings", value))
+			}
+			words = append(words, word)
+		}
+		if len(words) == 0 {
+			panic(fmt.Errorf("x-bartolo-group list must not be empty"))
+		}
+		return words, true
+	}
+	panic(fmt.Errorf("x-bartolo-group must be a string or a list of strings, got %v", decoded))
+}
+
+// groupCLIPath is the command path of a group: each word slugged, and a list of
+// several words joined with spaces, so ["insights", "runs"] nests `runs` under
+// `insights`.
+func groupCLIPath(words []string) string {
+	slugged := make([]string, len(words))
+	for i, word := range words {
+		slugged[i] = slug(word)
+	}
+	return strings.Join(slugged, " ")
+}
+
+// tagByName finds the tag a group is described by: the one with exactly that
+// name, else the one whose name slugs the same, so a tag `Insights` describes
+// the `insights` word of a nested group.
+func tagByName(tagDefs map[string]*openapi3.Tag, name string) *openapi3.Tag {
+	if tag := tagDefs[name]; tag != nil {
+		return tag
+	}
+
+	want := slug(name)
+	for _, key := range slices.Sorted(maps.Keys(tagDefs)) {
+		if slug(key) == want {
+			return tagDefs[key]
+		}
+	}
+	return nil
 }
 
 // newCommandGroup builds a group from its name and, when it has one, the tag
@@ -1401,7 +1491,6 @@ func newCommandGroup(groupName, cliName string, tagDef *openapi3.Tag) *CommandGr
 		HelpSection: section,
 		Description: long,
 		Beta:        beta,
-		rawWords:    strings.Fields(groupName),
 	}
 }
 

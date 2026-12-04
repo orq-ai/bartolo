@@ -3417,3 +3417,186 @@ func TestIsDurationSchema(t *testing.T) {
 		})
 	}
 }
+
+func expectGenerationPanic(t *testing.T, want string, fn func()) {
+	t.Helper()
+
+	defer func() {
+		t.Helper()
+		err, _ := recover().(error)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("recovered %v, want an error containing %q", err, want)
+		}
+	}()
+	fn()
+}
+
+func TestGroupExtension(t *testing.T) {
+	tests := []struct {
+		name      string
+		ext       map[string]interface{}
+		wantWords []string
+		wantList  bool
+	}{
+		{"absent", nil, nil, false},
+		{"empty string", map[string]interface{}{"x-bartolo-group": ""}, nil, false},
+		{"string", map[string]interface{}{"x-bartolo-group": "insights"}, []string{"insights"}, false},
+		{"string with spaces stays one word", map[string]interface{}{"x-bartolo-group": "Human Evals"}, []string{"Human Evals"}, false},
+		{"legacy alias", map[string]interface{}{"x-cli-group": "insights"}, []string{"insights"}, false},
+		{"list", map[string]interface{}{"x-bartolo-group": []interface{}{"insights", "runs"}}, []string{"insights", "runs"}, true},
+		{"raw json list", map[string]interface{}{"x-cli-group": json.RawMessage(`["insights","runs"]`)}, []string{"insights", "runs"}, true},
+		{"raw json string", map[string]interface{}{"x-cli-group": json.RawMessage(`"insights"`)}, []string{"insights"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			words, isList := groupExtension(tt.ext)
+			if !slices.Equal(words, tt.wantWords) || isList != tt.wantList {
+				t.Errorf("groupExtension = (%v, %t), want (%v, %t)", words, isList, tt.wantWords, tt.wantList)
+			}
+		})
+	}
+
+	for name, value := range map[string]interface{}{
+		"number":      5,
+		"empty list":  []interface{}{},
+		"blank word":  []interface{}{"insights", " "},
+		"non-string":  []interface{}{"insights", 3},
+		"nested list": []interface{}{[]interface{}{"insights"}},
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			expectGenerationPanic(t, "x-bartolo-group", func() {
+				groupExtension(map[string]interface{}{"x-bartolo-group": value})
+			})
+		})
+	}
+}
+
+const nestedGroupsSpec = `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+tags:
+  - name: Reports
+    description: Reporting
+    x-cli-name: rep
+  - name: exports
+    description: Report exports
+paths:
+  /insights:
+    get:
+      operationId: listInsights
+      x-bartolo-group: insights
+      responses: {"200": {description: ok}}
+  /insights/runs:
+    get:
+      operationId: listInsightRuns
+      x-bartolo-group: [insights, runs]
+      responses: {"200": {description: ok}}
+  /reports/exports:
+    get:
+      operationId: listReportExports
+      x-bartolo-group: [Reports, exports]
+      responses: {"200": {description: ok}}
+  /human:
+    get:
+      operationId: listHumanEvals
+      x-cli-group: Human Evals
+      responses: {"200": {description: ok}}
+  /deep:
+    get:
+      operationId: listDeep
+      x-bartolo-group: [a, b, c]
+      responses: {"200": {description: ok}}
+`
+
+func TestProcessAPINestsGroupsOnlyForListValues(t *testing.T) {
+	api := ProcessAPI("t", loadTestSpec(t, nestedGroupsSpec))
+
+	groups := map[string]*CommandGroup{}
+	order := map[string]int{}
+	for i, group := range api.Groups {
+		groups[group.CLIName] = group
+		order[group.CLIName] = i
+	}
+
+	for _, name := range []string{"insights", "insights runs", "reports", "reports exports", "human-evals", "a", "a b", "a b c"} {
+		if groups[name] == nil {
+			t.Fatalf("group %q is missing, have %v", name, slices.Sorted(maps.Keys(groups)))
+		}
+	}
+	if len(groups) != 8 {
+		t.Errorf("groups = %v, want 8", slices.Sorted(maps.Keys(groups)))
+	}
+
+	runs := groups["insights runs"]
+	if runs.Leaf() != "runs" || !slices.Equal(runs.ParentPath(), []string{"insights"}) {
+		t.Errorf("runs leaf = %q, parent = %v", runs.Leaf(), runs.ParentPath())
+	}
+	if !slices.Contains(groups["insights"].Children, runs) || len(groups["insights"].Operations) != 1 {
+		t.Errorf("insights should keep its own operation and list runs as a child: %+v", groups["insights"])
+	}
+
+	// A string value never nests, spaces or not.
+	human := groups["human-evals"]
+	if human.Leaf() != "human-evals" || len(human.ParentPath()) != 0 || human.GoName != "humanEvals" {
+		t.Errorf("human-evals leaf = %q, parent = %v, go name = %q", human.Leaf(), human.ParentPath(), human.GoName)
+	}
+
+	// A tag's x-cli-name does not rename an implicit parent, which its child
+	// looks up by the words it was written with.
+	reports := groups["reports"]
+	if reports.GoName != "reports" || reports.Description != "Reporting" || len(reports.Operations) != 0 {
+		t.Errorf("reports = %+v, want an empty group described by its tag", reports)
+	}
+	if groups["reports exports"].Description != "Report exports" {
+		t.Errorf("child tag description = %q", groups["reports exports"].Description)
+	}
+
+	if !slices.Contains(groups["a"].Children, groups["a b"]) || !slices.Contains(groups["a b"].Children, groups["a b c"]) {
+		t.Error("a three-word group should chain through its implicit parents")
+	}
+
+	for child, parent := range map[string]string{"insights runs": "insights", "reports exports": "reports", "a b": "a", "a b c": "a b"} {
+		if order[parent] > order[child] {
+			t.Errorf("%q is registered after its child %q", parent, child)
+		}
+	}
+}
+
+func TestProcessAPIRejectsGroupsThatGenerateTheSameCode(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+paths:
+  /a:
+    get:
+      operationId: listA
+      x-bartolo-group: [insights, runs]
+      responses: {"200": {description: ok}}
+  /b:
+    get:
+      operationId: listB
+      x-bartolo-group: insights-runs
+      responses: {"200": {description: ok}}
+`
+	expectGenerationPanic(t, "both generate", func() { ProcessAPI("t", loadTestSpec(t, spec)) })
+}
+
+func TestProcessAPIRejectsNestedGroupNamedLikeACommand(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+paths:
+  /insights:
+    get:
+      operationId: listInsights
+      x-bartolo-group: insights
+      x-bartolo-name: runs
+      responses: {"200": {description: ok}}
+  /insights/runs:
+    get:
+      operationId: listInsightRuns
+      x-bartolo-group: [insights, runs]
+      responses: {"200": {description: ok}}
+`
+	expectGenerationPanic(t, `a nested group named "runs"`, func() { ProcessAPI("t", loadTestSpec(t, spec)) })
+}
