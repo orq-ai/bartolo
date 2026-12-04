@@ -206,7 +206,10 @@ rather than calling log.Fatal so cobra can classify them — a usage error exits
 	}
 	{{- end }}
 
-	{{ if .FileResponse }}bartolocli.StreamFiles(params)
+	{{ if .FileResponse }}if err := bartolocli.CheckOutputFile(cmd); err != nil {
+		return err
+	}
+	bartolocli.StreamFiles(params)
 	{{ end }}{{ if .NeedsResponse }}resp{{ else }}_{{ end }}, decoded, err := {{ .PublicPrefix }}{{ .GoName }}({{ range $x, $param := .RequiredParams }}args[{{ $x }}], {{ end }}params{{ if .CanHaveBody }}, body{{ end }})
 	if err != nil {
 		return bartolocli.OperationError(err)

@@ -1619,12 +1619,22 @@ func forEachSuccessResponseContent(operation *openapi3.Operation, fn func(mediaT
 	return false
 }
 
+// mediaTypeIsDocument reports an object or array schema: the body is a serialized
+// document, as where a spec repeats one schema under text/plain and JSON.
+func mediaTypeIsDocument(content *openapi3.MediaType) bool {
+	if mediaTypeIsObject(content) {
+		return true
+	}
+	schema := content.Schema
+	return schema != nil && schema.Value != nil && (schema.Value.Type.Is("array") || schema.Value.Items != nil)
+}
+
 // fileResponses reports whether a 2xx response can be a file, and whether every
 // declared 2xx response body is one.
 func fileResponses(operation *openapi3.Operation) (file, always bool) {
 	other := false
-	forEachSuccessResponseContent(operation, func(mediaType string, _ *openapi3.MediaType) bool {
-		if bartolocli.IsFileMediaType(mediaType) {
+	forEachSuccessResponseContent(operation, func(mediaType string, content *openapi3.MediaType) bool {
+		if bartolocli.IsFileMediaType(mediaType) && !mediaTypeIsDocument(content) {
 			file = true
 		} else {
 			other = true

@@ -171,6 +171,9 @@ func registerwidgetsCommands(root *cobra.Command) {
 
 				bartolocli.MarkPassedFlags(cmd, params)
 
+				if err := bartolocli.CheckOutputFile(cmd); err != nil {
+					return err
+				}
 				bartolocli.StreamFiles(params)
 				_, decoded, err := ExampleExportWidgets(params)
 				if err != nil {

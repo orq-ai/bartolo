@@ -649,6 +649,10 @@ func buildMCPTool(o *Operation, op *openapi3.Operation, item *openapi3.PathItem)
 	tool.InputSchema, tool.Routes = input.build()
 
 	tool.OutputSchema, tool.WrapResult = mcpOutputSchema(op)
+	if schema := mcpResponseSchema(op); o.FileResponse && schema != nil && schema.Value != nil && !schema.Value.Type.Is("string") {
+		// A file comes back as a string, which the JSON schema does not allow.
+		tool.OutputSchema, tool.WrapResult = "", false
+	}
 	return tool
 }
 

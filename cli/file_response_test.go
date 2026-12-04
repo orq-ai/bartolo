@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,8 @@ func TestIsFileMediaType(t *testing.T) {
 		"Text/CSV; charset=utf-8":         true,
 		"application/octet-stream":        true,
 		"application/json":                false,
+		"application/vnd.acme.v1.json":    false,
+		"application/json-seq":            true,
 		"application/json; charset=utf-8": false,
 		"application/problem+json":        false,
 		"application/yaml":                false,
@@ -103,7 +106,8 @@ func TestUnmarshalFileResponse(t *testing.T) {
 	}{
 		{"file type", "application/jsonl", "{\"a\":1}\n{\"a\":2}", false, "{\"a\":1}\n{\"a\":2}"},
 		{"json on a mixed operation is decoded", "application/json", `"x"`, false, "x"},
-		{"json on a file-only operation is a file", "application/json", `"x"`, true, `"x"`},
+		{"json on a file-only operation is decoded", "application/json", `"x"`, true, "x"},
+		{"mislabelled json lines on a file-only operation is a file", "application/json", "1\n2", true, "1\n2"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -204,7 +208,8 @@ func TestWriteResultFormatsJSONToFile(t *testing.T) {
 	serialization := configuredSerialization
 	configuredSerialization = "toon"
 	t.Cleanup(func() { viper.Set("output-format", nil); configuredSerialization = serialization })
-	err := WriteResult(cmd, nil, func() error { return Formatter.Format(map[string]interface{}{"a": 1}) })
+	data := map[string]interface{}{"a": 1}
+	err := WriteResult(cmd, data, func() error { return Formatter.Format(data) })
 	got, _ := os.ReadFile(path)
 	if err != nil || string(got) != "{\n  \"a\": 1\n}\n" || stdout.Len() != 0 {
 		t.Errorf("file = %q, stdout = %q, err = %v", got, stdout, err)
@@ -272,8 +277,80 @@ func TestOutputFileKeepsModeAndSymlink(t *testing.T) {
 	if err := WriteResult(cmd, &FileResponse{Body: io.NopCloser(strings.NewReader("x"))}, nil); err != nil {
 		t.Errorf("a device path must be written directly: %v", err)
 	}
-	cmd, _ = outputCmd(t, dir)
-	if err := WriteResult(cmd, &FileResponse{Body: io.NopCloser(strings.NewReader("x"))}, nil); err == nil {
-		t.Error("a directory must be an error")
+
+	long := filepath.Join(dir, strings.Repeat("a", 250))
+	cmd, _ = outputCmd(t, long)
+	if err := WriteResult(cmd, &FileResponse{Body: io.NopCloser(strings.NewReader("x"))}, nil); err != nil {
+		t.Errorf("a long file name: %v", err)
+	}
+}
+
+func TestCheckOutputFile(t *testing.T) {
+	dir := t.TempDir()
+	file, readOnly := filepath.Join(dir, "file"), filepath.Join(dir, "ro")
+	for path, mode := range map[string]os.FileMode{file: 0o600, readOnly: 0o400} {
+		if err := os.WriteFile(path, []byte("keep"), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, ok := range map[string]bool{
+		"":                           true,
+		file:                         true,
+		filepath.Join(dir, "new"):    true,
+		os.DevNull:                   true,
+		dir:                          false,
+		readOnly:                     os.Geteuid() == 0,
+		filepath.Join(dir, "no/new"): false,
+		filepath.Join(file, "new"):   false,
+	} {
+		cmd, _ := outputCmd(t, path)
+		if err := CheckOutputFile(cmd); (err == nil) != ok {
+			t.Errorf("%q: err = %v, want ok = %v", path, err, ok)
+		}
+	}
+	if data, _ := os.ReadFile(file); string(data) != "keep" {
+		t.Errorf("the check changed the file: %q", data)
+	}
+}
+
+// A response with no body must not replace an existing file.
+func TestOutputFileNoContent(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusMultipleChoices, http.StatusNotModified} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/csv")
+			w.WriteHeader(status)
+		}))
+		path := filepath.Join(t.TempDir(), "out")
+		if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd, _ := outputCmd(t, path)
+		decoded, err := fileCall(t, gentleman.New(), srv.URL, true, streaming())
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = WriteResult(cmd, decoded, func() error { return Formatter.Format(decoded) })
+		if data, _ := os.ReadFile(path); err == nil || string(data) != "keep" {
+			t.Errorf("%d: err = %v, file = %q", status, err, data)
+		}
+		srv.Close()
+	}
+}
+
+func TestOutputFileInterrupted(t *testing.T) {
+	dir := t.TempDir()
+	cmd, _ := outputCmd(t, filepath.Join(dir, "out"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd.SetContext(ctx)
+	body, w := io.Pipe()
+	defer time.AfterFunc(3*time.Second, func() { _ = w.Close() }).Stop()
+	go func() {
+		_, _ = w.Write([]byte("1\n"))
+		cancel()
+	}()
+	err := WriteResult(cmd, &FileResponse{Body: body, MediaType: "text/csv"}, nil)
+	entries, _ := os.ReadDir(dir)
+	if err == nil || err.Error() != "interrupted" || len(entries) != 0 {
+		t.Errorf("err = %v, entries = %v", err, entries)
 	}
 }

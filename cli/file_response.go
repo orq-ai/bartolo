@@ -2,13 +2,18 @@ package cli
 
 import (
 	"bytes"
+	gocontext "context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -21,8 +26,7 @@ const OutputFileFlag = "output-file"
 
 const (
 	// expectFileKey marks a request whose success response is a file. Its value
-	// is true when the spec declares no decodable media type at all, so the
-	// response is a file whatever its Content-Type says.
+	// is true when the spec declares no decodable media type at all.
 	expectFileKey = "bartolo-expect-file"
 	streamFileKey = "__stream_file"
 )
@@ -40,21 +44,23 @@ func baseMediaType(contentType string) string {
 }
 
 // IsFileMediaType reports whether a body of this type is a file rather than one
-// document to decode. JSON Lines types contain "json" but are files. Event
-// streams and wildcards are neither.
+// document to decode. JSON Lines types contain "json" but are files; every other
+// type that contains it is JSON, as for UnmarshalResponse. Event streams and
+// wildcards are neither.
 func IsFileMediaType(contentType string) bool {
 	base := baseMediaType(contentType)
 	switch {
-	case base == "", base == "application/json", base == "text/json", base == "text/event-stream":
+	case base == "", base == "text/event-stream", strings.Contains(base, "*"):
 		return false
-	case strings.HasSuffix(base, "+json"), strings.Contains(base, "yaml"), strings.Contains(base, "javascript"), strings.Contains(base, "*"):
-		return false
+	case strings.Contains(base, "jsonl"), strings.Contains(base, "ndjson"), strings.HasSuffix(base, "json-seq"):
+		return true
 	}
-	return true
+	return !strings.Contains(base, "json") && !strings.Contains(base, "yaml") && !strings.Contains(base, "javascript")
 }
 
-// ExpectFile marks req as answering with a file. always means the spec declares
-// only file types; otherwise the response's Content-Type decides.
+// ExpectFile marks req as answering with a file. The response's Content-Type
+// decides; always means the spec declares only file types, so a body labelled
+// JSON that is not one JSON document (mislabelled JSON Lines) is a file too.
 func ExpectFile(req *gentleman.Request, always bool) {
 	req.Context.Set(expectFileKey, always)
 }
@@ -62,11 +68,12 @@ func ExpectFile(req *gentleman.Request, always bool) {
 // isFileResponse reports whether a successful response to a request ExpectFile
 // marked is a file.
 func isFileResponse(ctx *context.Context) bool {
-	always, marked := ctx.Get(expectFileKey).(bool)
-	if !marked || ctx.Response.StatusCode >= 400 {
+	_, marked := ctx.Get(expectFileKey).(bool)
+	status := ctx.Response.StatusCode
+	if !marked || status < 200 || status >= 300 || status == http.StatusNoContent {
 		return false
 	}
-	return always || IsFileMediaType(ctx.Response.Header.Get("Content-Type"))
+	return IsFileMediaType(ctx.Response.Header.Get("Content-Type"))
 }
 
 // StreamFiles makes a generated operation called with params return a file body
@@ -78,11 +85,23 @@ func StreamFiles(params *viper.Viper) {
 // UnmarshalFileResponse is UnmarshalResponse for an operation that can answer
 // with a file. It reads the raw body, not resp.Bytes(), which drops read errors.
 func UnmarshalFileResponse(resp *gentleman.Response, params *viper.Viper, decoded *interface{}) error {
+	body := resp.RawResponse.Body
 	if !isFileResponse(resp.Context) {
-		return UnmarshalResponse(resp, decoded)
+		always, _ := resp.Context.Get(expectFileKey).(bool)
+		if !always || resp.StatusCode >= 400 || !strings.Contains(resp.Header.Get("Content-Type"), "json") {
+			return UnmarshalResponse(resp, decoded)
+		}
+		defer body.Close()
+		data, err := io.ReadAll(body)
+		if err != nil {
+			return err
+		}
+		if len(data) == 0 || json.Valid(data) {
+			return unmarshalBody(resp.Header, data, decoded)
+		}
+		body = io.NopCloser(bytes.NewReader(data))
 	}
 
-	body := resp.RawResponse.Body
 	if params != nil && params.GetBool(streamFileKey) {
 		*decoded = &FileResponse{Body: body, MediaType: baseMediaType(resp.Header.Get("Content-Type"))}
 		return nil
@@ -102,6 +121,30 @@ func AddOutputFileFlag(cmd *cobra.Command) {
 	cmd.Flags().String(OutputFileFlag, "", "Write the result to this file instead of stdout")
 }
 
+// CheckOutputFile refuses an --output-file that cannot be written, before the
+// request is sent.
+func CheckOutputFile(cmd *cobra.Command) error {
+	path, _ := cmd.Flags().GetString(OutputFileFlag)
+	if path == "" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		_, err = os.Stat(filepath.Dir(path))
+	} else if err == nil && info.IsDir() {
+		err = fmt.Errorf("%s is a directory", path)
+	} else if err == nil && info.Mode().IsRegular() {
+		var file *os.File
+		if file, err = os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+			_ = file.Close()
+		}
+	}
+	if err != nil {
+		return NewValueError(fmt.Errorf("--%s: %w", OutputFileFlag, err))
+	}
+	return nil
+}
+
 // WriteResult prints the result of a file-response command, to --output-file
 // when it is set. format prints a result that is not a file.
 func WriteResult(cmd *cobra.Command, decoded interface{}, format func() error) error {
@@ -111,6 +154,9 @@ func WriteResult(cmd *cobra.Command, decoded interface{}, format func() error) e
 	if !ok {
 		if path == "" {
 			return format()
+		}
+		if decoded == nil {
+			return fmt.Errorf("the response has no content, so %s was not written", path)
 		}
 		return formatToFile(path, format)
 	}
@@ -123,7 +169,20 @@ func WriteResult(cmd *cobra.Command, decoded interface{}, format func() error) e
 		_, err := file.writeTo(Stdout)
 		return err
 	}
-	return writeOutputFile(path, file.writeTo)
+
+	// An interrupt closes the body, so the copy fails and the partial file goes.
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = gocontext.Background()
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	defer gocontext.AfterFunc(ctx, func() { _ = file.Body.Close() })()
+	err := writeOutputFile(path, file.writeTo)
+	if err != nil && ctx.Err() != nil {
+		return errors.New("interrupted")
+	}
+	return err
 }
 
 // writeTo copies the body to w. Text ends with a newline, like all other output;
@@ -182,15 +241,13 @@ func writeOutputFile(path string, write func(io.Writer) (int64, error)) error {
 	}
 
 	info, statErr := os.Stat(target)
-	if statErr == nil && info.IsDir() {
-		return NewValueError(fmt.Errorf("--%s: %s is a directory", OutputFileFlag, path))
-	}
-
 	dest := target
 	flags := os.O_WRONLY
-	replace := statErr != nil || info.Mode().IsRegular()
+	// Redirected to a file, /dev/stdout is a regular file that cannot be replaced.
+	replace := (statErr != nil || info.Mode().IsRegular()) && !strings.HasPrefix(target, "/dev/")
 	if replace {
-		dest = fmt.Sprintf("%s.%08x.part", target, rand.Uint32())
+		// Not built from the target's name, which may already be at the length limit.
+		dest = filepath.Join(filepath.Dir(target), fmt.Sprintf(".%08x.part", rand.Uint32()))
 		flags |= os.O_CREATE | os.O_EXCL
 	}
 
