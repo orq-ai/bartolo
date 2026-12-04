@@ -182,6 +182,29 @@ type CommandGroup struct {
 	// Beta is set when the group's tag is marked beta. Every operation filed
 	// under the group inherits the marker.
 	Beta bool
+	// Children are the groups nested directly under this one, for a CLIName of
+	// several words such as `insights runs`. Only a group extension written as
+	// a list nests.
+	Children []*CommandGroup
+}
+
+// Leaf is the group's own command name: the last word of CLIName.
+func (g *CommandGroup) Leaf() string {
+	words := strings.Fields(g.CLIName)
+	if len(words) == 0 {
+		return g.CLIName
+	}
+	return words[len(words)-1]
+}
+
+// ParentPath is the command path of the group the group is nested under, empty
+// for a top-level group.
+func (g *CommandGroup) ParentPath() []string {
+	words := strings.Fields(g.CLIName)
+	if len(words) < 2 {
+		return nil
+	}
+	return words[:len(words)-1]
 }
 
 // cliVisibleOperations returns the operations that generate a CLI command,
@@ -207,7 +230,7 @@ func (g *CommandGroup) HasCLICommands() bool {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(g.Children, (*CommandGroup).HasCLICommands)
 }
 
 // Waiter describes a special command that blocks until a condition has been
@@ -687,7 +710,7 @@ func (b *irBuilder) resolveGroup(path string, operation *openapi3.Operation, lea
 		b.groupOrder = append(b.groupOrder, group.CLIName)
 	}
 
-	leafName = inferGroupedLeafName(leafName, strings.ToLower(method), path, group.CLIName, explicit)
+	leafName = inferGroupedLeafName(leafName, strings.ToLower(method), path, group.Leaf(), explicit)
 	if leafName == "" {
 		leafName = slug(method)
 	}
@@ -697,12 +720,82 @@ func (b *irBuilder) resolveGroup(path string, operation *openapi3.Operation, lea
 // collectGroups appends the groups in first-seen order, each with its
 // operations sorted by command path.
 func (b *irBuilder) collectGroups() {
+	b.addParentGroups()
+	b.checkGroupCollisions()
 	for _, key := range b.groupOrder {
 		group := b.groups[key]
 		sort.Slice(group.Operations, func(i, j int) bool {
 			return group.Operations[i].CommandPath < group.Operations[j].CommandPath
 		})
 		b.result.Groups = append(b.result.Groups, group)
+	}
+	// Parents register before the children that look them up. Stable, so
+	// groups of one depth keep their first-seen order.
+	sort.SliceStable(b.result.Groups, func(i, j int) bool {
+		return len(strings.Fields(b.result.Groups[i].CLIName)) < len(strings.Fields(b.result.Groups[j].CLIName))
+	})
+}
+
+// addParentGroups makes sure every group nested under another has that parent
+// in the IR, adding an empty one, described by its tag if it has one, where no
+// operation filed itself under it, and links each parent to its children.
+func (b *irBuilder) addParentGroups() {
+	for _, key := range slices.Clone(b.groupOrder) {
+		for group := b.groups[key]; len(group.ParentPath()) > 0; {
+			words := group.ParentPath()
+			parentName := strings.Join(words, " ")
+			parent := b.groups[parentName]
+			if parent == nil {
+				leaf := words[len(words)-1]
+				parent = newCommandGroup(leaf, leaf, tagByName(b.tagDefs, leaf))
+				// A tag's x-cli-name must not rename it: the children look it up by
+				// the words they were written with.
+				parent.CLIName = parentName
+				parent.GoName = toGoName(parentName, false)
+				b.groups[parentName] = parent
+				b.groupOrder = append(b.groupOrder, parentName)
+			}
+			if !slices.Contains(parent.Children, group) {
+				parent.Children = append(parent.Children, group)
+			}
+			group = parent
+		}
+	}
+}
+
+// checkGroupCollisions fails generation when two groups would generate the same
+// Go function or file, such as ["insights", "runs"] and "insights-runs", or when
+// a nested group has the name of one of its parent's own commands, which cobra
+// would resolve to one of them without saying which.
+func (b *irBuilder) checkGroupCollisions() {
+	goNames := map[string]string{}
+	files := map[string]string{}
+	for _, key := range b.groupOrder {
+		group := b.groups[key]
+		if other, ok := goNames[group.GoName]; ok {
+			panic(fmt.Errorf("command groups %q and %q both generate register%sCommands; rename one of them", other, group.CLIName, group.GoName))
+		}
+		goNames[group.GoName] = group.CLIName
+
+		file := slug(group.CLIName)
+		if other, ok := files[file]; ok {
+			panic(fmt.Errorf("command groups %q and %q both generate %s_commands.go; rename one of them", other, group.CLIName, file))
+		}
+		files[file] = group.CLIName
+	}
+
+	for _, key := range b.groupOrder {
+		group := b.groups[key]
+		for _, child := range group.Children {
+			childNames := append([]string{child.Leaf()}, child.Aliases...)
+			for _, op := range cliVisibleOperations(group.Operations) {
+				for _, name := range append([]string{slug(op.LeafName)}, op.Aliases...) {
+					if slices.Contains(childNames, name) {
+						panic(fmt.Errorf("command group %q has both a command and a nested group named %q (%q); rename one of them", group.CLIName, name, child.CLIName))
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -909,6 +1002,11 @@ func bodyFieldsHelp(bodyFields []*BodyField) string {
 	}) {
 		help += " Timestamp fields (`format: date-time`) also accept a bare date or a relative value such as `24h`, `7d` or `now-24h`."
 	}
+	if slices.ContainsFunc(bodyFields, func(f *BodyField) bool {
+		return f != nil && (f.Type == "duration" || f.Type == "duration-nullable")
+	}) {
+		help += " Duration fields also accept `7d`, `24h`, `90m`, `2w`, `1h30m` or a bare number of seconds, and are sent as `<seconds>s`."
+	}
 	return help
 }
 
@@ -1003,15 +1101,16 @@ func (b *irBuilder) buildWaiter(name string, waiter *Waiter) *Waiter {
 }
 
 // attachWaiter adds the follow-up waiter to the operation it runs after.
-// selectors map that operation's parameter names to response selectors: the
-// required ones become the waiter's arguments, the rest its flags.
+// selectors map the waiter operation's parameter names to response selectors on
+// the operation it runs after: the waiter's required parameters become its
+// arguments, the rest its flags.
 func (b *irBuilder) attachWaiter(name string, waiter *Waiter, operationID string, selectors map[string]string) {
 	op := b.operations[operationID]
 	if op == nil {
 		panic(fmt.Errorf("Unknown waiter operation %s", operationID))
 	}
 
-	args := waiterArgs(op, selectors)
+	args := waiterArgs(waiter.Operation, selectors)
 	if len(args) > 0 {
 		b.result.Imports.Fmt = true
 		op.NeedsResponse = true
@@ -1020,34 +1119,37 @@ func (b *irBuilder) attachWaiter(name string, waiter *Waiter, operationID string
 	op.Waiters = append(op.Waiters, &WaiterParams{
 		Waiter: waiter,
 		Args:   args,
-		Params: waiterFlags(name, op, selectors),
+		Params: waiterFlags(name, waiter.Operation, selectors),
 	})
 }
 
-// waiterArgs consumes the selectors for op's required parameters, in order.
-func waiterArgs(op *Operation, selectors map[string]string) []string {
+// waiterArgs picks the selectors for the waiter operation's required
+// parameters, in the order the generated waiter function takes them.
+func waiterArgs(waiterOp *Operation, selectors map[string]string) []string {
 	var args []string
-	for _, p := range op.RequiredParams {
+	for _, p := range waiterOp.RequiredParams {
 		selector := selectors[p.Name]
 		if selector == "" {
 			panic(fmt.Errorf("Missing required parameter %s", p.Name))
 		}
-		delete(selectors, p.Name)
 		args = append(args, selector)
 	}
 	return args
 }
 
-// waiterFlags maps the remaining selectors from OpenAPI parameter names to the
-// CLI names of op's optional parameters.
-func waiterFlags(name string, op *Operation, selectors map[string]string) map[string]string {
+// waiterFlags maps the selectors that are not required parameters of the waiter
+// operation from OpenAPI parameter names to the CLI names of its optional ones.
+func waiterFlags(name string, waiterOp *Operation, selectors map[string]string) map[string]string {
 	flags := make(map[string]string)
 	for param, selector := range selectors {
-		i := slices.IndexFunc(op.OptionalParams, func(optional *Param) bool { return optional.Name == param })
+		if slices.ContainsFunc(waiterOp.RequiredParams, func(required *Param) bool { return required.Name == param }) {
+			continue
+		}
+		i := slices.IndexFunc(waiterOp.OptionalParams, func(optional *Param) bool { return optional.Name == param })
 		if i < 0 {
 			panic(fmt.Errorf("Unknown parameter %s for waiter %s", param, name))
 		}
-		flags[op.OptionalParams[i].CLIName] = selector
+		flags[waiterOp.OptionalParams[i].CLIName] = selector
 	}
 	return flags
 }
@@ -1198,10 +1300,13 @@ func requiredArgsHelp(params []*Param) string {
 	for _, p := range params {
 		desc := strings.TrimSpace(p.Description)
 		if len(p.Enum) > 0 {
-			desc = strings.TrimSpace(desc + " (one of: " + strings.Join(p.Enum, ", ") + ")")
+			desc = strings.TrimSpace(desc + " (one of: " + strings.Join(bartolocli.EnumDisplayValues(p.Enum), ", ") + ")")
 		}
 		if p.Format == "date-time" {
 			desc = bartolocli.WithDateTimeHelp(desc)
+		}
+		if p.Format == "duration" {
+			desc = bartolocli.WithDurationHelp(desc)
 		}
 
 		b.WriteString("\n- `" + slug(p.Name) + "`")
@@ -1235,17 +1340,21 @@ func normalizeSpecName(filename string) string {
 }
 
 func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map[string]*openapi3.Tag) *CommandGroup {
-	groupName := extString(operation.Extensions, extKeyGroup)
+	words, isList := groupExtension(operation.Extensions)
+	var groupName string
 	var tagDef *openapi3.Tag
 
-	if groupName == "" && len(operation.Tags) > 0 {
+	switch {
+	case isList:
+		groupName = words[len(words)-1]
+		tagDef = tagByName(tagDefs, groupName)
+	case len(words) == 1:
+		groupName = words[0]
+		tagDef = tagDefs[groupName]
+	case len(operation.Tags) > 0:
 		groupName = operation.Tags[0]
 		tagDef = tagDefs[groupName]
-	} else if groupName != "" {
-		tagDef = tagDefs[groupName]
-	}
-
-	if groupName == "" {
+	default:
 		groupName = inferGroupFromPath(path)
 	}
 
@@ -1253,10 +1362,88 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 		return nil
 	}
 
-	cliName := slug(groupName)
-	section := ""
+	group := newCommandGroup(groupName, slug(groupName), tagDef)
+
+	if len(words) > 0 {
+		group.CLIName = groupCLIPath(words)
+		group.GoName = toGoName(group.CLIName, false)
+	}
+
+	if override := extString(operation.Extensions, extKeyHelpSection); override != "" {
+		group.HelpSection = override
+	}
+
+	return group
+}
+
+// groupExtension reads the group extension: a string names one top-level group,
+// however many words it has ("Human Evals" is `human-evals`), and a list nests
+// one command under the next (["insights", "runs"] is `insights runs`).
+// isList tells the two apart. A missing or empty extension gives no words.
+func groupExtension(ext map[string]interface{}) (words []string, isList bool) {
+	raw, ok := extValue(ext, extKeyGroup)
+	if !ok {
+		return nil, false
+	}
+
+	var decoded interface{}
+	mustDecodeExt(raw, &decoded)
+	switch value := decoded.(type) {
+	case string:
+		if value == "" {
+			return nil, false
+		}
+		return []string{value}, false
+	case []interface{}:
+		for _, item := range value {
+			word, _ := item.(string)
+			if slug(word) == "" {
+				panic(fmt.Errorf("x-bartolo-group list %v must hold only non-empty strings", value))
+			}
+			words = append(words, word)
+		}
+		if len(words) == 0 {
+			panic(fmt.Errorf("x-bartolo-group list must not be empty"))
+		}
+		return words, true
+	}
+	panic(fmt.Errorf("x-bartolo-group must be a string or a list of strings, got %v", decoded))
+}
+
+// groupCLIPath is the command path of a group: each word slugged, and a list of
+// several words joined with spaces, so ["insights", "runs"] nests `runs` under
+// `insights`.
+func groupCLIPath(words []string) string {
+	slugged := make([]string, len(words))
+	for i, word := range words {
+		slugged[i] = slug(word)
+	}
+	return strings.Join(slugged, " ")
+}
+
+// tagByName finds the tag a group is described by: the one with exactly that
+// name, else the one whose name slugs the same, so a tag `Insights` describes
+// the `insights` word of a nested group.
+func tagByName(tagDefs map[string]*openapi3.Tag, name string) *openapi3.Tag {
+	if tag := tagDefs[name]; tag != nil {
+		return tag
+	}
+
+	want := slug(name)
+	for _, key := range slices.Sorted(maps.Keys(tagDefs)) {
+		if slug(key) == want {
+			return tagDefs[key]
+		}
+	}
+	return nil
+}
+
+// newCommandGroup builds a group from its name and, when it has one, the tag
+// that describes it.
+func newCommandGroup(groupName, cliName string, tagDef *openapi3.Tag) *CommandGroup {
 	short := displayNameFromSlug(cliName)
 	long := ""
+	section := ""
 	beta := false
 	var aliases []string
 	hidden := false
@@ -1291,14 +1478,6 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 		// When long is empty the templates fall back to the already-marked short.
 		long = markFirstLine(long, sfx)
 		section = extString(tagDef.Extensions, extKeyHelpSection)
-	}
-
-	if override := extString(operation.Extensions, extKeyGroup); override != "" {
-		cliName = slug(override)
-	}
-
-	if override := extString(operation.Extensions, extKeyHelpSection); override != "" {
-		section = override
 	}
 
 	return &CommandGroup{
@@ -1742,10 +1921,19 @@ func getParams(path *openapi3.PathItem, httpMethod string) []*Param {
 					enum = enumStrings(p.Value.Schema.Value)
 				}
 				if effective, _ := effectiveBodySchema(p.Value.Schema.Value); effective != nil {
+					schemaFormat := effective.Format
+					if schemaFormat == durationFormat {
+						// In OpenAPI that means ISO 8601, which is not what the
+						// duration normalization reads.
+						schemaFormat = ""
+					}
+					if !noValidate && isDurationSchema(effective, p.Value.Schema.Value) {
+						schemaFormat = durationFormat
+					}
 					// date-time is not a stricter-than-API constraint — it only
 					// widens input — so it survives the opt-out.
-					if !noValidate || effective.Format == "date-time" {
-						format = effective.Format
+					if !noValidate || schemaFormat == "date-time" {
+						format = schemaFormat
 					}
 				}
 			}
@@ -1999,6 +2187,9 @@ func getBodyFields(schema *openapi3.Schema) []*BodyField {
 		if fieldType == "" {
 			continue
 		}
+		if extBool(extValueOrNil(ref.Value.Extensions, extKeyNoValidate)) {
+			fieldType = withoutDurationNormalization(fieldType)
+		}
 
 		cliName := slug(name)
 		if name := extString(ref.Value.Extensions, extKeyName); name != "" {
@@ -2099,10 +2290,28 @@ func bodyFieldType(schema *openapi3.Schema) string {
 		}
 		return "datetime"
 	}
+	if base == "string" && isDurationSchema(effective, schema) {
+		if nullable {
+			return "duration-nullable"
+		}
+		return "duration"
+	}
 	if nullable {
 		return base + "-nullable"
 	}
 	return base
+}
+
+// withoutDurationNormalization is the plain string flag for a duration field
+// that opted out with x-bartolo-no-validate.
+func withoutDurationNormalization(fieldType string) string {
+	switch fieldType {
+	case "duration":
+		return "string"
+	case "duration-nullable":
+		return "string-nullable"
+	}
+	return fieldType
 }
 
 // isDateTimeSchema takes the original too: effectiveBodySchema returns the
@@ -2110,6 +2319,25 @@ func bodyFieldType(schema *openapi3.Schema) string {
 func isDateTimeSchema(effective, original *openapi3.Schema) bool {
 	for _, schema := range []*openapi3.Schema{effective, original} {
 		if schema != nil && schema.Format == "date-time" {
+			return true
+		}
+	}
+	return false
+}
+
+// durationFormat marks a duration in the generated code. It is not read from
+// the spec: `format: duration` in OpenAPI means ISO 8601, which is not accepted.
+const durationFormat = "duration"
+
+// protoDurationPattern is what protobuf's JSON mapping publishes for a
+// google.protobuf.Duration, which carries no `format`.
+const protoDurationPattern = `^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$`
+
+// isDurationSchema takes the original too, for the same reason as
+// isDateTimeSchema.
+func isDurationSchema(effective, original *openapi3.Schema) bool {
+	for _, schema := range []*openapi3.Schema{effective, original} {
+		if schema != nil && schema.Pattern == protoDurationPattern {
 			return true
 		}
 	}
@@ -2351,7 +2579,7 @@ func uniqueEnumValues(values []interface{}) []interface{} {
 }
 
 func bodyFieldEnum(schema *openapi3.Schema, fieldType string) []string {
-	if fieldType != "enum-string" {
+	if fieldType != "enum-string" && fieldType != "string-nullable" {
 		return nil
 	}
 
@@ -3906,11 +4134,13 @@ func renderCommandTemplate(name string, data interface{}) string {
 
 func commandTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"escapeStr": escapeString,
-		"slug":      slug,
-		"title":     strings.Title,
-		"rawJSON":   rawJSONLiteral,
-		"joinComma": func(values []string) string { return strings.Join(values, ", ") },
+		"escapeStr":   escapeString,
+		"slug":        slug,
+		"title":       strings.Title,
+		"rawJSON":     rawJSONLiteral,
+		"joinComma":   func(values []string) string { return strings.Join(values, ", ") },
+		"enumDisplay": bartolocli.EnumDisplayValues,
+		"enumHelp":    func(values []string) string { return strings.Join(bartolocli.EnumDisplayValues(values), ", ") },
 	}
 }
 
@@ -3972,7 +4202,7 @@ func writeGeneratedCLICommandFiles(api *OpenAPI) {
 
 	for _, group := range api.Groups {
 		groupOps := cliVisibleOperations(group.Operations)
-		if len(groupOps) == 0 {
+		if len(groupOps) == 0 && !group.HasCLICommands() {
 			// Every operation in this group is CLI-excluded; skip the group
 			// command file entirely so we don't emit an empty group command.
 			// The register template guards the matching register call.

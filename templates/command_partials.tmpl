@@ -24,11 +24,11 @@ blocks need is a field on the operation itself (see Operation.PublicPrefix).
 		{{- else if eq .Type "float64" }}
 			cmd.Flags().Float64("{{ .CLIName | escapeStr }}", 0.0, "{{ .Description | escapeStr }}")
 		{{- else }}
-			cmd.Flags().String("{{ .CLIName | escapeStr }}", "", {{ if eq .Format "date-time" }}bartolocli.WithDateTimeHelp({{ end }}"{{ .Description | escapeStr }}{{ if .Enum }} (one of: {{ .Enum | joinComma | escapeStr }}){{ end }}"{{ if eq .Format "date-time" }}){{ end }})
+			cmd.Flags().String("{{ .CLIName | escapeStr }}", "", {{ if eq .Format "date-time" }}bartolocli.WithDateTimeHelp({{ else if eq .Format "duration" }}bartolocli.WithDurationHelp({{ end }}"{{ .Description | escapeStr }}{{ if .Enum }} (one of: {{ .Enum | enumHelp | escapeStr }}){{ end }}"{{ if or (eq .Format "date-time") (eq .Format "duration") }}){{ end }})
 		{{- end }}
 		{{- if .Enum }}
 			_ = cmd.RegisterFlagCompletionFunc("{{ .CLIName | escapeStr }}", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-				return []string{ {{- range .Enum }}"{{ . | escapeStr }}", {{ end -}} }, cobra.ShellCompDirectiveNoFileComp
+				return []string{ {{- range .Enum | enumDisplay }}"{{ . | escapeStr }}", {{ end -}} }, cobra.ShellCompDirectiveNoFileComp
 			})
 		{{- end }}
 	{{- end }}

@@ -987,7 +987,7 @@ func buildMCPTemplateData(api *OpenAPI) *MCPTemplateData {
 	for _, op := range api.includedMCPOperations() {
 		group := ""
 		if op.Group != nil {
-			group = op.Group.CLIName
+			group = slug(op.Group.CLIName)
 		}
 		data.Tools = append(data.Tools, &MCPToolTemplate{Op: op, Group: group})
 	}

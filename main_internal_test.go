@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 
@@ -2788,6 +2790,92 @@ paths:
 	ProcessAPI("t", loadTestSpec(t, spec))
 }
 
+const waiterAfterSpec = `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+x-bartolo-waiters:
+  run-done:
+    operationId: InsightRunGet
+    matchers: [{select: response.body.status, expected: "done"}]
+    after:
+      InsightRunCreate:
+        %s
+paths:
+  /insights/{insight_id}/runs:
+    post:
+      operationId: InsightRunCreate
+      parameters: [{name: insight_id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: ok}}
+  /insights/{insight_id}/runs/{run_id}:
+    get:
+      operationId: InsightRunGet
+      parameters:
+        - {name: insight_id, in: path, required: true, schema: {type: string}}
+        - {name: run_id, in: path, required: true, schema: {type: string}}
+        - {name: detail, in: query, schema: {type: string}}
+      responses: {"200": {description: ok}}
+`
+
+func waiterAfterOperation(t *testing.T, selectors string) *Operation {
+	t.Helper()
+
+	api := ProcessAPI("t", loadTestSpec(t, fmt.Sprintf(waiterAfterSpec, selectors)))
+	for _, group := range api.Groups {
+		for _, op := range group.Operations {
+			if op.Path == "/insights/{insight_id}/runs" {
+				return op
+			}
+		}
+	}
+	t.Fatal("POST /insights/{insight_id}/runs is missing")
+	return nil
+}
+
+// The after selectors name the waiter operation's parameters, not those of the
+// operation it runs after, so a waiter that needs a parameter the earlier
+// operation does not have can still be wired up.
+func TestProcessAPIWaiterSelectorsNameWaiterOperationParams(t *testing.T) {
+	op := waiterAfterOperation(t, `{insight_id: "request.path.insight_id", run_id: "response.body#run.run_id", detail: "response.body#detail"}`)
+	if len(op.Waiters) != 1 {
+		t.Fatalf("waiters = %d, want 1", len(op.Waiters))
+	}
+
+	got := op.Waiters[0]
+	wantArgs := []string{"request.path.insight_id", "response.body#run.run_id"}
+	if !slices.Equal(got.Args, wantArgs) {
+		t.Errorf("args = %v, want %v", got.Args, wantArgs)
+	}
+	wantFlags := map[string]string{"detail": "response.body#detail"}
+	if !maps.Equal(got.Params, wantFlags) {
+		t.Errorf("flags = %v, want %v", got.Params, wantFlags)
+	}
+	if !op.NeedsResponse {
+		t.Error("an operation with waiter arguments should keep its response")
+	}
+}
+
+func TestProcessAPIWaiterSelectorErrors(t *testing.T) {
+	tests := []struct {
+		name      string
+		selectors string
+		want      string
+	}{
+		{"missing required", `{insight_id: "request.path.insight_id"}`, "Missing required parameter run_id"},
+		{"unknown parameter", `{insight_id: a, run_id: b, nope: c}`, "Unknown parameter nope for waiter run-done"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				err, _ := recover().(error)
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("recovered %v, want %q", err, tt.want)
+				}
+			}()
+			waiterAfterOperation(t, tt.selectors)
+		})
+	}
+}
+
 // The scaffolded .env.example names the bearer-token variable the generated MCP
 // server actually reads: <PREFIX>_MCP_TOKEN.
 func TestEnvExampleNamesThePrefixedMCPToken(t *testing.T) {
@@ -3241,4 +3329,274 @@ func TestProcessAPIKeepsEqualUnlabeledHeadersNextToALabel(t *testing.T) {
 	if got := len(api.Groups[0].Operations[0].ListColumns); got != 3 {
 		t.Fatalf("expected 3 columns, got %d", got)
 	}
+}
+
+const durationSpec = `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+paths:
+  /runs:
+    post:
+      operationId: CreateRun
+      parameters:
+        - name: window
+          in: query
+          schema: {type: string, pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'}
+        - name: iso
+          in: query
+          schema: {type: string, format: duration}
+        - name: other
+          in: query
+          schema: {type: string, pattern: '^[0-9]+s$'}
+        - name: opted_out
+          in: query
+          x-cli-no-validate: true
+          schema: {type: string, pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                window: {type: string, pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'}
+                ttl:
+                  type: string
+                  nullable: true
+                  pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'
+                iso: {type: string, format: duration}
+                opted_out:
+                  type: string
+                  x-cli-no-validate: true
+                  pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'
+      responses: {"200": {description: ok}}
+`
+
+// Only the pattern protobuf publishes for google.protobuf.Duration marks a
+// duration: `format: duration` is ISO 8601 in OpenAPI, which the normalization
+// does not read.
+func TestDurationDetectionIsProtoPatternOnly(t *testing.T) {
+	op := operationsByRoute(ProcessAPI("t", loadTestSpec(t, durationSpec)))["POST /runs"]
+	if op == nil {
+		t.Fatal("POST /runs is missing")
+	}
+
+	wantParamFormats := map[string]string{"window": "duration", "iso": "", "other": "", "opted_out": ""}
+	for _, p := range op.AllParams {
+		if got := p.Format; got != wantParamFormats[p.Name] {
+			t.Errorf("parameter %s format = %q, want %q", p.Name, got, wantParamFormats[p.Name])
+		}
+	}
+
+	wantFieldTypes := map[string]string{"window": "duration", "ttl": "duration-nullable", "iso": "string", "opted_out": "string"}
+	for _, f := range op.BodyFields {
+		if got := f.Type; got != wantFieldTypes[f.Name] {
+			t.Errorf("body field %s type = %q, want %q", f.Name, got, wantFieldTypes[f.Name])
+		}
+	}
+}
+
+func TestIsDurationSchema(t *testing.T) {
+	tests := []struct {
+		name   string
+		schema *openapi3.Schema
+		want   bool
+	}{
+		{"protobuf pattern", &openapi3.Schema{Pattern: protoDurationPattern}, true},
+		{"iso format", &openapi3.Schema{Format: "duration"}, false},
+		{"other pattern", &openapi3.Schema{Pattern: `^[0-9]+s$`}, false},
+		{"no constraint", &openapi3.Schema{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isDurationSchema(tt.schema, nil); got != tt.want {
+				t.Errorf("isDurationSchema = %t, want %t", got, tt.want)
+			}
+			if got := isDurationSchema(nil, tt.schema); got != tt.want {
+				t.Errorf("isDurationSchema(original) = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func expectGenerationPanic(t *testing.T, want string, fn func()) {
+	t.Helper()
+
+	defer func() {
+		t.Helper()
+		err, _ := recover().(error)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("recovered %v, want an error containing %q", err, want)
+		}
+	}()
+	fn()
+}
+
+func TestGroupExtension(t *testing.T) {
+	tests := []struct {
+		name      string
+		ext       map[string]interface{}
+		wantWords []string
+		wantList  bool
+	}{
+		{"absent", nil, nil, false},
+		{"empty string", map[string]interface{}{"x-bartolo-group": ""}, nil, false},
+		{"string", map[string]interface{}{"x-bartolo-group": "insights"}, []string{"insights"}, false},
+		{"string with spaces stays one word", map[string]interface{}{"x-bartolo-group": "Human Evals"}, []string{"Human Evals"}, false},
+		{"legacy alias", map[string]interface{}{"x-cli-group": "insights"}, []string{"insights"}, false},
+		{"list", map[string]interface{}{"x-bartolo-group": []interface{}{"insights", "runs"}}, []string{"insights", "runs"}, true},
+		{"raw json list", map[string]interface{}{"x-cli-group": json.RawMessage(`["insights","runs"]`)}, []string{"insights", "runs"}, true},
+		{"raw json string", map[string]interface{}{"x-cli-group": json.RawMessage(`"insights"`)}, []string{"insights"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			words, isList := groupExtension(tt.ext)
+			if !slices.Equal(words, tt.wantWords) || isList != tt.wantList {
+				t.Errorf("groupExtension = (%v, %t), want (%v, %t)", words, isList, tt.wantWords, tt.wantList)
+			}
+		})
+	}
+
+	for name, value := range map[string]interface{}{
+		"number":      5,
+		"empty list":  []interface{}{},
+		"blank word":  []interface{}{"insights", " "},
+		"non-string":  []interface{}{"insights", 3},
+		"nested list": []interface{}{[]interface{}{"insights"}},
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			expectGenerationPanic(t, "x-bartolo-group", func() {
+				groupExtension(map[string]interface{}{"x-bartolo-group": value})
+			})
+		})
+	}
+}
+
+const nestedGroupsSpec = `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+tags:
+  - name: Reports
+    description: Reporting
+    x-cli-name: rep
+  - name: exports
+    description: Report exports
+paths:
+  /insights:
+    get:
+      operationId: listInsights
+      x-bartolo-group: insights
+      responses: {"200": {description: ok}}
+  /insights/runs:
+    get:
+      operationId: listInsightRuns
+      x-bartolo-group: [insights, runs]
+      responses: {"200": {description: ok}}
+  /reports/exports:
+    get:
+      operationId: listReportExports
+      x-bartolo-group: [Reports, exports]
+      responses: {"200": {description: ok}}
+  /human:
+    get:
+      operationId: listHumanEvals
+      x-cli-group: Human Evals
+      responses: {"200": {description: ok}}
+  /deep:
+    get:
+      operationId: listDeep
+      x-bartolo-group: [a, b, c]
+      responses: {"200": {description: ok}}
+`
+
+func TestProcessAPINestsGroupsOnlyForListValues(t *testing.T) {
+	api := ProcessAPI("t", loadTestSpec(t, nestedGroupsSpec))
+
+	groups := map[string]*CommandGroup{}
+	order := map[string]int{}
+	for i, group := range api.Groups {
+		groups[group.CLIName] = group
+		order[group.CLIName] = i
+	}
+
+	for _, name := range []string{"insights", "insights runs", "reports", "reports exports", "human-evals", "a", "a b", "a b c"} {
+		if groups[name] == nil {
+			t.Fatalf("group %q is missing, have %v", name, slices.Sorted(maps.Keys(groups)))
+		}
+	}
+	if len(groups) != 8 {
+		t.Errorf("groups = %v, want 8", slices.Sorted(maps.Keys(groups)))
+	}
+
+	runs := groups["insights runs"]
+	if runs.Leaf() != "runs" || !slices.Equal(runs.ParentPath(), []string{"insights"}) {
+		t.Errorf("runs leaf = %q, parent = %v", runs.Leaf(), runs.ParentPath())
+	}
+	if !slices.Contains(groups["insights"].Children, runs) || len(groups["insights"].Operations) != 1 {
+		t.Errorf("insights should keep its own operation and list runs as a child: %+v", groups["insights"])
+	}
+
+	// A string value never nests, spaces or not.
+	human := groups["human-evals"]
+	if human.Leaf() != "human-evals" || len(human.ParentPath()) != 0 || human.GoName != "humanEvals" {
+		t.Errorf("human-evals leaf = %q, parent = %v, go name = %q", human.Leaf(), human.ParentPath(), human.GoName)
+	}
+
+	// A tag's x-cli-name does not rename an implicit parent, which its child
+	// looks up by the words it was written with.
+	reports := groups["reports"]
+	if reports.GoName != "reports" || reports.Description != "Reporting" || len(reports.Operations) != 0 {
+		t.Errorf("reports = %+v, want an empty group described by its tag", reports)
+	}
+	if groups["reports exports"].Description != "Report exports" {
+		t.Errorf("child tag description = %q", groups["reports exports"].Description)
+	}
+
+	if !slices.Contains(groups["a"].Children, groups["a b"]) || !slices.Contains(groups["a b"].Children, groups["a b c"]) {
+		t.Error("a three-word group should chain through its implicit parents")
+	}
+
+	for child, parent := range map[string]string{"insights runs": "insights", "reports exports": "reports", "a b": "a", "a b c": "a b"} {
+		if order[parent] > order[child] {
+			t.Errorf("%q is registered after its child %q", parent, child)
+		}
+	}
+}
+
+func TestProcessAPIRejectsGroupsThatGenerateTheSameCode(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+paths:
+  /a:
+    get:
+      operationId: listA
+      x-bartolo-group: [insights, runs]
+      responses: {"200": {description: ok}}
+  /b:
+    get:
+      operationId: listB
+      x-bartolo-group: insights-runs
+      responses: {"200": {description: ok}}
+`
+	expectGenerationPanic(t, "both generate", func() { ProcessAPI("t", loadTestSpec(t, spec)) })
+}
+
+func TestProcessAPIRejectsNestedGroupNamedLikeACommand(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+paths:
+  /insights:
+    get:
+      operationId: listInsights
+      x-bartolo-group: insights
+      x-bartolo-name: runs
+      responses: {"200": {description: ok}}
+  /insights/runs:
+    get:
+      operationId: listInsightRuns
+      x-bartolo-group: [insights, runs]
+      responses: {"200": {description: ok}}
+`
+	expectGenerationPanic(t, `a nested group named "runs"`, func() { ProcessAPI("t", loadTestSpec(t, spec)) })
 }
