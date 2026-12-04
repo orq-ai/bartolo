@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -352,5 +353,60 @@ func TestOutputFileInterrupted(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if err == nil || err.Error() != "interrupted" || len(entries) != 0 {
 		t.Errorf("err = %v, entries = %v", err, entries)
+	}
+}
+
+// Run as a child with stdout on a file: --output-file /dev/stdout must add to
+// that file, as with >>, and not replace it.
+func TestOutputFileDevStdoutRedirectedToFile(t *testing.T) {
+	if os.Getenv("BARTOLO_WRITE_DEV_STDOUT") == "1" {
+		if err := writeOutputFile("/dev/stdout", bytes.NewBufferString("new\n").WriteTo); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+	if _, err := os.Stat("/dev/stdout"); err != nil {
+		t.Skip("no /dev/stdout")
+	}
+	log := filepath.Join(t.TempDir(), "log.txt")
+	if err := os.WriteFile(log, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	child := exec.Command(os.Args[0], "-test.run=^TestOutputFileDevStdoutRedirectedToFile$")
+	child.Env = append(os.Environ(), "BARTOLO_WRITE_DEV_STDOUT=1")
+	child.Stdout = out
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(log); string(data) != "old\nnew\n" {
+		t.Errorf("log.txt = %q, want %q", data, "old\nnew\n")
+	}
+}
+
+func TestCheckOutputFileReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	for _, path := range []string{filepath.Join(dir, "new"), filepath.Join(dir, "file")} {
+		cmd, _ := outputCmd(t, path)
+		if err := CheckOutputFile(cmd); err == nil {
+			t.Errorf("%q: no error for a read-only directory", path)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("the check left files behind: %v", entries)
 	}
 }

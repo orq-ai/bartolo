@@ -128,15 +128,21 @@ func CheckOutputFile(cmd *cobra.Command) error {
 	if path == "" {
 		return nil
 	}
-	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		_, err = os.Stat(filepath.Dir(path))
-	} else if err == nil && info.IsDir() {
+	target := resolve(path)
+	info, err := os.Stat(target)
+	if err == nil && info.IsDir() {
 		err = fmt.Errorf("%s is a directory", path)
 	} else if err == nil && info.Mode().IsRegular() {
 		var file *os.File
-		if file, err = os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		if file, err = os.OpenFile(target, os.O_WRONLY, 0); err == nil {
 			_ = file.Close()
+		}
+	}
+	if (err == nil && info.Mode().IsRegular() || errors.Is(err, os.ErrNotExist)) && !isDevice(path, target) {
+		// The download is written to a new file in this directory and renamed.
+		var probe *os.File
+		if probe, err = os.CreateTemp(filepath.Dir(target), ".*.part"); err == nil {
+			err = errors.Join(probe.Close(), os.Remove(probe.Name()))
 		}
 	}
 	if err != nil {
@@ -231,21 +237,33 @@ func formatToFile(path string, format func() error) error {
 	return writeOutputFile(path, buf.WriteTo)
 }
 
+// resolve follows symlinks in path, and returns path unchanged if that fails.
+func resolve(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
+// isDevice reports a path under /dev. Checked on the path as given too: on
+// Linux /dev/stdout resolves through /proc/self/fd/1 to a redirected file.
+func isDevice(path, target string) bool {
+	return strings.HasPrefix(path, "/dev/") || strings.HasPrefix(target, "/dev/")
+}
+
 // writeOutputFile writes to a file next to path and renames it, so a download
 // that fails halfway leaves no partial file and keeps an existing one. A path
 // that is not a regular file (/dev/stdout, a pipe) is written directly.
 func writeOutputFile(path string, write func(io.Writer) (int64, error)) error {
-	target := path
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		target = resolved
-	}
-
+	target := resolve(path)
 	info, statErr := os.Stat(target)
 	dest := target
-	flags := os.O_WRONLY
-	// Redirected to a file, /dev/stdout is a regular file that cannot be replaced.
-	replace := (statErr != nil || info.Mode().IsRegular()) && !strings.HasPrefix(target, "/dev/")
+	// A device path is written in place. Append, so /dev/stdout redirected with
+	// >> keeps the file's earlier content: on Linux, opening it opens that file anew.
+	flags := os.O_WRONLY | os.O_APPEND
+	replace := (statErr != nil || info.Mode().IsRegular()) && !isDevice(path, target)
 	if replace {
+		flags = os.O_WRONLY
 		// Not built from the target's name, which may already be at the length limit.
 		dest = filepath.Join(filepath.Dir(target), fmt.Sprintf(".%08x.part", rand.Uint32()))
 		flags |= os.O_CREATE | os.O_EXCL
