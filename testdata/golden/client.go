@@ -217,6 +217,46 @@ func ExampleDeleteWidget(paramId string, params *viper.Viper) (*gentleman.Respon
 	return resp, decoded, nil
 }
 
+// ExampleExportWidgets Export widgets (beta)
+func ExampleExportWidgets(params *viper.Viper) (*gentleman.Response, interface{}, error) {
+	handlerPath := "widgets export"
+	server := bartolocli.ResolveServer()
+
+	url := server + "/widgets/export"
+
+	req := bartolocli.Client.Get().URL(url)
+
+	paramParamOutputFile := params.GetString("param-output-file")
+	if bartolocli.FlagPassed(params, "param-output-file") || paramParamOutputFile != "" {
+		req = req.AddQuery("output-file", fmt.Sprintf("%v", paramParamOutputFile))
+	}
+
+	bartolocli.ExpectFile(req, false)
+	bartolocli.HandleBefore(handlerPath, params, req)
+
+	resp, err := req.Do()
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "request failed")
+	}
+
+	var decoded interface{}
+
+	if resp.StatusCode < 400 {
+		if err := bartolocli.UnmarshalFileResponse(resp, params, &decoded); err != nil {
+			return nil, nil, errors.Wrap(err, "unmarshalling response failed")
+		}
+	} else {
+		return nil, nil, bartolocli.ResponseError(resp)
+	}
+
+	after := bartolocli.HandleAfter(handlerPath, params, resp, decoded)
+	if after != nil {
+		decoded = after
+	}
+
+	return resp, decoded, nil
+}
+
 // ExampleQueryWidgets Query widgets (beta)
 func ExampleQueryWidgets(params *viper.Viper) (*gentleman.Response, map[string]interface{}, error) {
 	handlerPath := "widgets query"

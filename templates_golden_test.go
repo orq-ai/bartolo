@@ -53,6 +53,21 @@ paths:
         - {name: sess, in: cookie, schema: {type: string, enum: [a, b]}}
       responses:
         "200": {description: ok}
+  /widgets/export:
+    get:
+      operationId: ExportWidgets
+      summary: Export widgets
+      tags: [widgets]
+      parameters:
+        # Would register --output-file twice, which panics.
+        - {name: output-file, in: query, schema: {type: string}}
+      responses:
+        "200":
+          description: ok
+          content:
+            # The object schema must not make the return type a map.
+            application/json: {schema: {type: object}}
+            text/csv: {schema: {type: string}}
   /widgets:
     post:
       operationId: CreateWidget

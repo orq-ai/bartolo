@@ -123,14 +123,18 @@ type Operation struct {
 	// PublicPrefix is the API-level Go prefix on this operation's generated
 	// function. It lives here so shared template blocks can name the function
 	// without a file-scoped variable, which a `define` cannot see.
-	PublicPrefix   string
-	Use            string
-	Aliases        []string
-	Short          string
-	Long           string
-	Method         string
-	CanHaveBody    bool
-	ReturnType     string
+	PublicPrefix string
+	Use          string
+	Aliases      []string
+	Short        string
+	Long         string
+	Method       string
+	CanHaveBody  bool
+	ReturnType   string
+	// FileResponse marks an operation that can answer with a file; AlwaysFile,
+	// one whose spec declares nothing else.
+	FileResponse   bool
+	AlwaysFile     bool
 	Path           string
 	AllParams      []*Param
 	RequiredParams []*Param
@@ -576,7 +580,14 @@ func (b *irBuilder) addOperation(scope pathScope, httpMethod string, operation *
 	optionalParams := getOptionalParams(params)
 
 	reqInfo := getRequestInfo(operation)
-	renamedFlags := reserveGeneratedFlagNames(reqInfo.bodyFields, optionalParams)
+	fileResponse, alwaysFile := fileResponses(operation)
+	var ownFlags []string
+	returnType := operationReturnType(operation)
+	if fileResponse {
+		ownFlags = []string{bartolocli.OutputFileFlag}
+		returnType = "interface{}"
+	}
+	renamedFlags := reserveGeneratedFlagNames(reqInfo.bodyFields, optionalParams, ownFlags...)
 	warnRenamedFlags(httpMethod, path, renamedFlags)
 	description, examples := operationDescription(operation, reqInfo, renamedFlags)
 
@@ -628,7 +639,9 @@ func (b *irBuilder) addOperation(scope pathScope, httpMethod string, operation *
 		Long:           escapeString(description),
 		Method:         method,
 		CanHaveBody:    operation.RequestBody != nil && operation.RequestBody.Value != nil,
-		ReturnType:     operationReturnType(operation),
+		ReturnType:     returnType,
+		FileResponse:   fileResponse,
+		AlwaysFile:     alwaysFile,
 		Path:           path,
 		AllParams:      params,
 		RequiredParams: requiredParams,
@@ -1606,6 +1619,31 @@ func forEachSuccessResponseContent(operation *openapi3.Operation, fn func(mediaT
 	return false
 }
 
+// mediaTypeIsDocument reports an object or array schema: the body is a serialized
+// document, as where a spec repeats one schema under text/plain and JSON.
+func mediaTypeIsDocument(content *openapi3.MediaType) bool {
+	if mediaTypeIsObject(content) {
+		return true
+	}
+	schema := content.Schema
+	return schema != nil && schema.Value != nil && (schema.Value.Type.Is("array") || schema.Value.Items != nil)
+}
+
+// fileResponses reports whether a 2xx response can be a file, and whether every
+// declared 2xx response body is one.
+func fileResponses(operation *openapi3.Operation) (file, always bool) {
+	other := false
+	forEachSuccessResponseContent(operation, func(mediaType string, content *openapi3.MediaType) bool {
+		if bartolocli.IsFileMediaType(mediaType) && !mediaTypeIsDocument(content) {
+			file = true
+		} else {
+			other = true
+		}
+		return false
+	})
+	return file, file && !other
+}
+
 func isCollectionResponse(operation *openapi3.Operation) bool {
 	return forEachSuccessResponseContent(operation, func(_ string, content *openapi3.MediaType) bool {
 		if _, ok := content.Example.([]interface{}); ok {
@@ -1913,9 +1951,13 @@ type renamedFlag struct {
 //
 // Only optional params and body fields become flags. Required params are
 // positional arguments and keep their names. Body fields are reserved first
-// because the generated command registers them first.
-func reserveGeneratedFlagNames(bodyFields []*BodyField, optionalParams []*Param) []renamedFlag {
+// because the generated command registers them first. ownFlags are flags this
+// one command gets besides the reserved ones.
+func reserveGeneratedFlagNames(bodyFields []*BodyField, optionalParams []*Param, ownFlags ...string) []renamedFlag {
 	taken := map[string]bool{}
+	for _, name := range ownFlags {
+		taken[name] = true
+	}
 	var renamed []renamedFlag
 
 	claim := func(prefix, name string) string {

@@ -162,6 +162,53 @@ func registerwidgetsCommands(root *cobra.Command) {
 		var examples string
 
 		cmd := &cobra.Command{
+			Use:     "export",
+			Short:   "Export widgets (beta)",
+			Long:    bartolocli.Markdown("Export widgets (beta)\n\nRenamed flags (the original names belong to global flags):\n- `output-file` is `--param-output-file` (not `--output-file`)\n"),
+			Example: examples,
+			Args:    cobra.MinimumNArgs(0),
+			RunE: func(cmd *cobra.Command, args []string) error {
+
+				bartolocli.MarkPassedFlags(cmd, params)
+
+				if err := bartolocli.CheckOutputFile(cmd); err != nil {
+					return err
+				}
+				bartolocli.StreamFiles(params)
+				_, decoded, err := ExampleExportWidgets(params)
+				if err != nil {
+					return bartolocli.OperationError(err)
+				}
+
+				if err := bartolocli.WriteResult(cmd, decoded, func() error { return bartolocli.FormatList(decoded) }); err != nil {
+					return errors.Wrap(err, "writing the result failed")
+				}
+
+				return nil
+
+			},
+		}
+		parent.AddCommand(cmd)
+		bartolocli.AddOutputFileFlag(cmd)
+
+		cmd.Flags().String("param-output-file", "", " (parameter \"output-file\", renamed to avoid a duplicate --output-file flag)")
+
+		bartolocli.SetCustomFlags(cmd)
+
+		if cmd.Flags().HasFlags() {
+			params.BindPFlags(cmd.Flags())
+		}
+
+	}()
+
+	func() {
+		parent := widgetsCmd
+
+		params := viper.New()
+
+		var examples string
+
+		cmd := &cobra.Command{
 			Use:     "query",
 			Short:   "Query widgets (beta)",
 			Long:    bartolocli.Markdown(""),

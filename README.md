@@ -85,6 +85,7 @@ Every generated CLI starts with a useful operator surface:
 - `default-format` shows or persists the preferred default output format.
 - `-o table` (the default) renders list commands as a table on a terminal, and falls back to the CLI's serialization format elsewhere; `-o json|yaml|toon` picks a serialization for one run, and `--columns id,name` picks the table's columns.
 - `-o`/`--output-format` and `-j`/`--jmespath` make automation and projection straightforward. `--raw` is not a format: it unwraps a scalar result, printing a string unquoted and a list of scalars one per line, which is what a shell wants back from a projection — and it suppresses the table, falling back to the serialized form.
+- An operation whose spec declares a non-JSON success type (CSV, JSON Lines, binary) answers with a file. The command streams it to stdout, copying binary files byte for byte and ending text types (`text/*`, JSON Lines, NDJSON) with a newline, and gets `--output-file`, which leaves no partial file if the download fails. `--jmespath` is an error on a file. The generated Go function and the MCP tool return the body as a string.
 - Generated flags never shadow a global: a body field or parameter named after one (`raw`, `profile`, `output-format`, ...) is exposed as `--body-<name>` or `--param-<name>`.
 - Grouped nouns like `prompts`, `files`, or `human-evals` feel closer to a product CLI than a path translator.
 - String parameters with an `enum` list their values in `--help` and complete them in the shell.
