@@ -410,3 +410,31 @@ func TestCheckOutputFileReadOnlyDirectory(t *testing.T) {
 		t.Errorf("the check left files behind: %v", entries)
 	}
 }
+
+func TestCheckOutputFileMissingDirectoryNamesIt(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	cmd, _ := outputCmd(t, filepath.Join(dir, "out.csv"))
+	err := CheckOutputFile(cmd)
+	if err == nil || !strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), ".part") {
+		t.Errorf("err = %v, want it to name %s and no .part file", err, dir)
+	}
+}
+
+// A regular file under /dev (tmpfs on Linux) is replaced like any other file.
+func TestOutputFileRegularFileUnderDevIsReplaced(t *testing.T) {
+	dir, err := os.MkdirTemp("/dev/shm", "bartolo-test-")
+	if err != nil {
+		t.Skip("no writable /dev/shm")
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "out.csv")
+	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOutputFile(path, bytes.NewBufferString("new\n").WriteTo); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "new\n" {
+		t.Errorf("out.csv = %q, want %q", data, "new\n")
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand"
 	"net/http"
 	"os"
@@ -138,11 +139,15 @@ func CheckOutputFile(cmd *cobra.Command) error {
 			_ = file.Close()
 		}
 	}
-	if (err == nil && info.Mode().IsRegular() || errors.Is(err, os.ErrNotExist)) && !isDevice(path, target) {
+	if err == nil && !writtenInPlace(path, target, info) || errors.Is(err, os.ErrNotExist) {
 		// The download is written to a new file in this directory and renamed.
+		dir := filepath.Dir(target)
 		var probe *os.File
-		if probe, err = os.CreateTemp(filepath.Dir(target), ".*.part"); err == nil {
+		if probe, err = os.CreateTemp(dir, ".*.part"); err == nil {
 			err = errors.Join(probe.Close(), os.Remove(probe.Name()))
+		} else if pathErr := (*fs.PathError)(nil); errors.As(err, &pathErr) {
+			// Name the directory, not the temporary file the user never gave.
+			err = fmt.Errorf("%s: %w", dir, pathErr.Err)
 		}
 	}
 	if err != nil {
@@ -245,10 +250,26 @@ func resolve(path string) string {
 	return path
 }
 
-// isDevice reports a path under /dev. Checked on the path as given too: on
-// Linux /dev/stdout resolves through /proc/self/fd/1 to a redirected file.
-func isDevice(path, target string) bool {
-	return strings.HasPrefix(path, "/dev/") || strings.HasPrefix(target, "/dev/")
+// stdPaths name stdout and stderr. Matched by name too, because on macOS a
+// stat of /dev/fd/1 does not report the same file as os.Stdout.
+var stdPaths = map[string]bool{
+	"/dev/stdout": true, "/dev/stderr": true, "/dev/fd/1": true, "/dev/fd/2": true,
+	"/proc/self/fd/1": true, "/proc/self/fd/2": true,
+}
+
+// writtenInPlace reports a file that must be written directly instead of
+// replaced: a device or pipe, or the file stdout or stderr is redirected to.
+// On Linux /dev/stdout resolves through /proc/self/fd/1 to that file.
+func writtenInPlace(path, target string, info os.FileInfo) bool {
+	if !info.Mode().IsRegular() || stdPaths[path] || stdPaths[target] {
+		return true
+	}
+	for _, std := range []*os.File{os.Stdout, os.Stderr} {
+		if stdInfo, err := std.Stat(); err == nil && os.SameFile(info, stdInfo) {
+			return true
+		}
+	}
+	return false
 }
 
 // writeOutputFile writes to a file next to path and renames it, so a download
@@ -258,10 +279,10 @@ func writeOutputFile(path string, write func(io.Writer) (int64, error)) error {
 	target := resolve(path)
 	info, statErr := os.Stat(target)
 	dest := target
-	// A device path is written in place. Append, so /dev/stdout redirected with
-	// >> keeps the file's earlier content: on Linux, opening it opens that file anew.
+	// Written in place with append, so /dev/stdout redirected with >> keeps the
+	// file's earlier content: on Linux, opening it opens that file anew.
 	flags := os.O_WRONLY | os.O_APPEND
-	replace := (statErr != nil || info.Mode().IsRegular()) && !isDevice(path, target)
+	replace := statErr != nil || !writtenInPlace(path, target, info)
 	if replace {
 		flags = os.O_WRONLY
 		// Not built from the target's name, which may already be at the length limit.
