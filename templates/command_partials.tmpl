@@ -28,7 +28,7 @@ blocks need is a field on the operation itself (see Operation.PublicPrefix).
 		{{- end }}
 		{{- if .Enum }}
 			_ = cmd.RegisterFlagCompletionFunc("{{ .CLIName | escapeStr }}", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-				return []string{ {{- range .Enum }}"{{ . | escapeStr }}", {{ end -}} }, cobra.ShellCompDirectiveNoFileComp
+				return []string{ {{- range .Enum | enumDisplay }}"{{ . | escapeStr }}", {{ end -}} }, cobra.ShellCompDirectiveNoFileComp
 			})
 		{{- end }}
 	{{- end }}

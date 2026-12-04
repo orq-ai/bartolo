@@ -33,8 +33,8 @@ const nullableFlagSentinel = "null"
 //   - "datetime": `format: date-time` string, normalized to RFC 3339 before the
 //     request is built. See NormalizeDateTime for the accepted forms.
 //   - "datetime-nullable": the same, but the literal "null" sends JSON null.
-//   - "duration": `format: duration` string, or one with the protobuf Duration
-//     pattern, normalized to `<seconds>s`. See NormalizeDuration.
+//   - "duration": string with the pattern protobuf publishes for a
+//     google.protobuf.Duration, normalized to `<seconds>s`. See NormalizeDuration.
 //   - "duration-nullable": the same, but the literal "null" sends JSON null.
 //   - "json": fallback for nested objects, arrays of objects, and
 //     polymorphic unions. Value is parsed as JSON before being merged into
@@ -127,7 +127,13 @@ func AddBodyFieldFlags(cmd *cobra.Command, fields []BodyField) {
 		case "float64":
 			cmd.Flags().Float64(name, 0, description)
 		case "string-nullable", "bool-nullable", "int64-nullable", "float64-nullable":
+			if field.Type == "string-nullable" && len(field.Enum) > 0 {
+				description += fmt.Sprintf(" (one of: %s)", strings.Join(EnumDisplayValues(field.Enum), ", "))
+			}
 			cmd.Flags().String(name, "", description+` (pass "null" to send JSON null)`)
+			if field.Type == "string-nullable" && len(field.Enum) > 0 {
+				registerEnumCompletion(cmd, name, field.Enum)
+			}
 		case "string-slice":
 			cmd.Flags().StringSlice(name, nil, description+" (repeatable)")
 		case "int64-slice":
@@ -156,15 +162,20 @@ func AddBodyFieldFlags(cmd *cobra.Command, fields []BodyField) {
 			}
 			cmd.Flags().String(name, "", description)
 			if len(field.Enum) > 0 {
-				values := append([]string{}, field.Enum...)
-				_ = cmd.RegisterFlagCompletionFunc(name, func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-					return values, cobra.ShellCompDirectiveNoFileComp
-				})
+				registerEnumCompletion(cmd, name, field.Enum)
 			}
 		default:
 			cmd.Flags().String(name, "", description)
 		}
 	}
+}
+
+// registerEnumCompletion completes the values the flag's help lists.
+func registerEnumCompletion(cmd *cobra.Command, name string, enum []string) {
+	values := EnumDisplayValues(enum)
+	_ = cmd.RegisterFlagCompletionFunc(name, func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return values, cobra.ShellCompDirectiveNoFileComp
+	})
 }
 
 // GetBody returns the request body if one was passed via stdin, a file, or
@@ -202,7 +213,7 @@ func getBodyWithFlags(cmd *cobra.Command, mediaType string, args []string, param
 			return "", err
 		}
 
-		if err := normalizeShorthandDateTimes(result, fields); err != nil {
+		if err := normalizeShorthandFields(result, fields); err != nil {
 			return "", err
 		}
 
@@ -215,22 +226,12 @@ func getBodyWithFlags(cmd *cobra.Command, mediaType string, args []string, param
 	return ApplyBodyFlags(cmd, params, mediaType, body, fields)
 }
 
-// normalizeShorthandDateTimes makes `from: 24h` mean what `--from 24h` means,
-// for duration fields as well as timestamps.
+// normalizeShorthandFields makes `from: 24h` mean what `--from 24h` means, and
+// resolves enum values the way their flag does.
 // Shorthand only: a body from --from-file or stdin is machine-written, so it is
 // sent as given rather than silently rewritten.
-func normalizeShorthandDateTimes(body map[string]interface{}, fields []BodyField) error {
+func normalizeShorthandFields(body map[string]interface{}, fields []BodyField) error {
 	for _, field := range fields {
-		normalize := NormalizeDateTime
-		nullable := field.Type == "datetime-nullable" || field.Type == "duration-nullable"
-		switch field.Type {
-		case "datetime", "datetime-nullable":
-		case "duration", "duration-nullable":
-			normalize = NormalizeDuration
-		default:
-			continue
-		}
-
 		raw, ok := body[field.Name].(string)
 		if !ok && strings.HasPrefix(field.Type, "duration") {
 			raw, ok = shorthandSeconds(body[field.Name])
@@ -238,6 +239,30 @@ func normalizeShorthandDateTimes(body map[string]interface{}, fields []BodyField
 		if !ok {
 			continue
 		}
+
+		var normalize func(string) (string, error)
+		nullable := false
+		switch field.Type {
+		case "datetime":
+			normalize = NormalizeDateTime
+		case "datetime-nullable":
+			normalize, nullable = NormalizeDateTime, true
+		case "duration":
+			normalize = NormalizeDuration
+		case "duration-nullable":
+			normalize, nullable = NormalizeDuration, true
+		case "enum-string":
+			normalize = func(value string) (string, error) { return ResolveEnum(field.Name, value, field.Enum) }
+		case "string-nullable":
+			if len(field.Enum) == 0 {
+				continue
+			}
+			normalize = func(value string) (string, error) { return ResolveEnum(field.Name, value, field.Enum) }
+			nullable = true
+		default:
+			continue
+		}
+
 		if nullable && strings.TrimSpace(raw) == nullableFlagSentinel {
 			body[field.Name] = nil
 			continue
@@ -245,6 +270,9 @@ func normalizeShorthandDateTimes(body map[string]interface{}, fields []BodyField
 
 		normalized, err := normalize(raw)
 		if err != nil {
+			if strings.HasPrefix(field.Type, "enum") || field.Type == "string-nullable" {
+				return err
+			}
 			return fmt.Errorf("%s: %w", field.Name, err)
 		}
 		body[field.Name] = normalized
@@ -319,9 +347,13 @@ func ApplyBodyFlags(cmd *cobra.Command, params *viper.Viper, mediaType string, b
 			raw := params.GetString(name)
 			if raw == nullableFlagSentinel {
 				overrides[field.Name] = nil
-			} else {
-				overrides[field.Name] = raw
+				break
 			}
+			resolved, err := ResolveEnum("--"+name, raw, field.Enum)
+			if err != nil {
+				return "", err
+			}
+			overrides[field.Name] = resolved
 		case "bool-nullable":
 			raw := strings.TrimSpace(params.GetString(name))
 			if raw == nullableFlagSentinel {

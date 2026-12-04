@@ -970,7 +970,7 @@ func bodyFieldsHelp(bodyFields []*BodyField) string {
 	if slices.ContainsFunc(bodyFields, func(f *BodyField) bool {
 		return f != nil && (f.Type == "duration" || f.Type == "duration-nullable")
 	}) {
-		help += " Duration fields (`format: duration`) also accept `7d`, `24h`, `90m`, `2w`, `1h30m` or a bare number of seconds, and are sent as `<seconds>s`."
+		help += " Duration fields also accept `7d`, `24h`, `90m`, `2w`, `1h30m` or a bare number of seconds, and are sent as `<seconds>s`."
 	}
 	return help
 }
@@ -1833,13 +1833,17 @@ func getParams(path *openapi3.PathItem, httpMethod string) []*Param {
 				}
 				if effective, _ := effectiveBodySchema(p.Value.Schema.Value); effective != nil {
 					schemaFormat := effective.Format
-					if isDurationSchema(effective, p.Value.Schema.Value) {
+					if schemaFormat == durationFormat {
+						// In OpenAPI that means ISO 8601, which is not what the
+						// duration normalization reads.
+						schemaFormat = ""
+					}
+					if !noValidate && isDurationSchema(effective, p.Value.Schema.Value) {
 						schemaFormat = durationFormat
 					}
-					// date-time and duration are not stricter-than-API
-					// constraints — they only widen input — so they survive
-					// the opt-out.
-					if !noValidate || schemaFormat == "date-time" || schemaFormat == durationFormat {
+					// date-time is not a stricter-than-API constraint — it only
+					// widens input — so it survives the opt-out.
+					if !noValidate || schemaFormat == "date-time" {
 						format = schemaFormat
 					}
 				}
@@ -2094,6 +2098,9 @@ func getBodyFields(schema *openapi3.Schema) []*BodyField {
 		if fieldType == "" {
 			continue
 		}
+		if extBool(extValueOrNil(ref.Value.Extensions, extKeyNoValidate)) {
+			fieldType = withoutDurationNormalization(fieldType)
+		}
 
 		cliName := slug(name)
 		if name := extString(ref.Value.Extensions, extKeyName); name != "" {
@@ -2206,6 +2213,18 @@ func bodyFieldType(schema *openapi3.Schema) string {
 	return base
 }
 
+// withoutDurationNormalization is the plain string flag for a duration field
+// that opted out with x-bartolo-no-validate.
+func withoutDurationNormalization(fieldType string) string {
+	switch fieldType {
+	case "duration":
+		return "string"
+	case "duration-nullable":
+		return "string-nullable"
+	}
+	return fieldType
+}
+
 // isDateTimeSchema takes the original too: effectiveBodySchema returns the
 // branch of a single-branch anyOf/oneOf, and the wrapper may hold the `format`.
 func isDateTimeSchema(effective, original *openapi3.Schema) bool {
@@ -2217,6 +2236,8 @@ func isDateTimeSchema(effective, original *openapi3.Schema) bool {
 	return false
 }
 
+// durationFormat marks a duration in the generated code. It is not read from
+// the spec: `format: duration` in OpenAPI means ISO 8601, which is not accepted.
 const durationFormat = "duration"
 
 // protoDurationPattern is what protobuf's JSON mapping publishes for a
@@ -2227,7 +2248,7 @@ const protoDurationPattern = `^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$`
 // isDateTimeSchema.
 func isDurationSchema(effective, original *openapi3.Schema) bool {
 	for _, schema := range []*openapi3.Schema{effective, original} {
-		if schema != nil && (schema.Format == durationFormat || schema.Pattern == protoDurationPattern) {
+		if schema != nil && schema.Pattern == protoDurationPattern {
 			return true
 		}
 	}
@@ -2469,7 +2490,7 @@ func uniqueEnumValues(values []interface{}) []interface{} {
 }
 
 func bodyFieldEnum(schema *openapi3.Schema, fieldType string) []string {
-	if fieldType != "enum-string" {
+	if fieldType != "enum-string" && fieldType != "string-nullable" {
 		return nil
 	}
 
@@ -4024,12 +4045,13 @@ func renderCommandTemplate(name string, data interface{}) string {
 
 func commandTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"escapeStr": escapeString,
-		"slug":      slug,
-		"title":     strings.Title,
-		"rawJSON":   rawJSONLiteral,
-		"joinComma": func(values []string) string { return strings.Join(values, ", ") },
-		"enumHelp":  func(values []string) string { return strings.Join(bartolocli.EnumDisplayValues(values), ", ") },
+		"escapeStr":   escapeString,
+		"slug":        slug,
+		"title":       strings.Title,
+		"rawJSON":     rawJSONLiteral,
+		"joinComma":   func(values []string) string { return strings.Join(values, ", ") },
+		"enumDisplay": bartolocli.EnumDisplayValues,
+		"enumHelp":    func(values []string) string { return strings.Join(bartolocli.EnumDisplayValues(values), ", ") },
 	}
 }
 

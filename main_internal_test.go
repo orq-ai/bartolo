@@ -3330,3 +3330,90 @@ func TestProcessAPIKeepsEqualUnlabeledHeadersNextToALabel(t *testing.T) {
 		t.Fatalf("expected 3 columns, got %d", got)
 	}
 }
+
+const durationSpec = `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+paths:
+  /runs:
+    post:
+      operationId: CreateRun
+      parameters:
+        - name: window
+          in: query
+          schema: {type: string, pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'}
+        - name: iso
+          in: query
+          schema: {type: string, format: duration}
+        - name: other
+          in: query
+          schema: {type: string, pattern: '^[0-9]+s$'}
+        - name: opted_out
+          in: query
+          x-cli-no-validate: true
+          schema: {type: string, pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                window: {type: string, pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'}
+                ttl:
+                  type: string
+                  nullable: true
+                  pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'
+                iso: {type: string, format: duration}
+                opted_out:
+                  type: string
+                  x-cli-no-validate: true
+                  pattern: '^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$'
+      responses: {"200": {description: ok}}
+`
+
+// Only the pattern protobuf publishes for google.protobuf.Duration marks a
+// duration: `format: duration` is ISO 8601 in OpenAPI, which the normalization
+// does not read.
+func TestDurationDetectionIsProtoPatternOnly(t *testing.T) {
+	op := operationsByRoute(ProcessAPI("t", loadTestSpec(t, durationSpec)))["POST /runs"]
+	if op == nil {
+		t.Fatal("POST /runs is missing")
+	}
+
+	wantParamFormats := map[string]string{"window": "duration", "iso": "", "other": "", "opted_out": ""}
+	for _, p := range op.AllParams {
+		if got := p.Format; got != wantParamFormats[p.Name] {
+			t.Errorf("parameter %s format = %q, want %q", p.Name, got, wantParamFormats[p.Name])
+		}
+	}
+
+	wantFieldTypes := map[string]string{"window": "duration", "ttl": "duration-nullable", "iso": "string", "opted_out": "string"}
+	for _, f := range op.BodyFields {
+		if got := f.Type; got != wantFieldTypes[f.Name] {
+			t.Errorf("body field %s type = %q, want %q", f.Name, got, wantFieldTypes[f.Name])
+		}
+	}
+}
+
+func TestIsDurationSchema(t *testing.T) {
+	tests := []struct {
+		name   string
+		schema *openapi3.Schema
+		want   bool
+	}{
+		{"protobuf pattern", &openapi3.Schema{Pattern: protoDurationPattern}, true},
+		{"iso format", &openapi3.Schema{Format: "duration"}, false},
+		{"other pattern", &openapi3.Schema{Pattern: `^[0-9]+s$`}, false},
+		{"no constraint", &openapi3.Schema{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isDurationSchema(tt.schema, nil); got != tt.want {
+				t.Errorf("isDurationSchema = %t, want %t", got, tt.want)
+			}
+			if got := isDurationSchema(nil, tt.schema); got != tt.want {
+				t.Errorf("isDurationSchema(original) = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}

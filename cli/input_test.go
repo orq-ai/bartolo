@@ -762,3 +762,83 @@ func TestDateTimeBodyFlagHelpMentionsRelativeValues(t *testing.T) {
 
 	assert.Contains(t, cmd.Flags().Lookup("from").Usage, cli.DateTimeFlagHelp)
 }
+
+var bodyRunStatuses = []string{"RUN_STATUS_UNSPECIFIED", "RUN_STATUS_RUNNING", "RUN_STATUS_COMPLETED"}
+
+func TestBodyFlagsNormalizeDurations(t *testing.T) {
+	fields := []cli.BodyField{
+		{Name: "window", FlagName: "window", Type: "duration"},
+		{Name: "ttl", FlagName: "ttl", Type: "duration-nullable"},
+	}
+
+	assert.JSONEq(t, `{"window":"604800s"}`, applyBody(t, fields, map[string][]string{"window": {"7d"}}, ``))
+	assert.JSONEq(t, `{"ttl":"5400s"}`, applyBody(t, fields, map[string][]string{"ttl": {"1h30m"}}, ``))
+	assert.JSONEq(t, `{"ttl":null}`, applyBody(t, fields, map[string][]string{"ttl": {"null"}}, ``))
+}
+
+func TestShorthandNormalizesDurationFields(t *testing.T) {
+	fields := []cli.BodyField{{Name: "window", FlagName: "window", Type: "duration"}}
+
+	cmd := &cobra.Command{Use: "test"}
+	cli.AddBodyFieldFlags(cmd, fields)
+	params := viper.New()
+	require.NoError(t, params.BindPFlags(cmd.Flags()))
+
+	for input, want := range map[string]string{
+		"window: 7d":     `{"window":"604800s"}`,
+		"window: 604800": `{"window":"604800s"}`,
+		"window: 1.5":    `{"window":"1.5s"}`,
+		"window: 007":    `{"window":"7s"}`,
+		"window: 90m":    `{"window":"5400s"}`,
+		"window: 3600s":  `{"window":"3600s"}`,
+	} {
+		body, err := cli.GetBodyWithFlags(cmd, "application/json", []string{input}, params, fields)
+		require.NoError(t, err, input)
+		assert.JSONEq(t, want, body, input)
+	}
+
+	_, err := cli.GetBodyWithFlags(cmd, "application/json", []string{"window: banana"}, params, fields)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "window")
+}
+
+func TestBodyFlagsResolveEnums(t *testing.T) {
+	fields := []cli.BodyField{
+		{Name: "status", FlagName: "status", Type: "enum-string", Enum: bodyRunStatuses},
+		{Name: "previous", FlagName: "previous", Type: "string-nullable", Enum: bodyRunStatuses},
+	}
+
+	assert.JSONEq(t, `{"status":"RUN_STATUS_COMPLETED"}`, applyBody(t, fields, map[string][]string{"status": {"completed"}}, ``))
+	assert.JSONEq(t, `{"previous":"RUN_STATUS_RUNNING"}`, applyBody(t, fields, map[string][]string{"previous": {"running"}}, ``))
+	assert.JSONEq(t, `{"previous":null}`, applyBody(t, fields, map[string][]string{"previous": {"null"}}, ``))
+}
+
+func TestEnumBodyFlagHelpAndCompletionUseDisplayValues(t *testing.T) {
+	cmd := &cobra.Command{Use: "test"}
+	cli.AddBodyFieldFlags(cmd, []cli.BodyField{{Name: "status", FlagName: "status", Type: "enum-string", Enum: bodyRunStatuses}})
+
+	assert.Contains(t, cmd.Flags().Lookup("status").Usage, "one of: running, completed")
+	assert.NotContains(t, cmd.Flags().Lookup("status").Usage, "UNSPECIFIED")
+
+	completions, _ := cmd.GetFlagCompletionFunc("status")
+	require.NotNil(t, completions)
+	values, _ := completions(cmd, nil, "")
+	assert.Equal(t, []string{"running", "completed"}, values)
+}
+
+func TestShorthandResolvesEnumFields(t *testing.T) {
+	fields := []cli.BodyField{{Name: "status", FlagName: "status", Type: "enum-string", Enum: bodyRunStatuses}}
+
+	cmd := &cobra.Command{Use: "test"}
+	cli.AddBodyFieldFlags(cmd, fields)
+	params := viper.New()
+	require.NoError(t, params.BindPFlags(cmd.Flags()))
+
+	body, err := cli.GetBodyWithFlags(cmd, "application/json", []string{"status: completed"}, params, fields)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"status":"RUN_STATUS_COMPLETED"}`, body)
+
+	_, err = cli.GetBodyWithFlags(cmd, "application/json", []string{"status: banana"}, params, fields)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not one of")
+}

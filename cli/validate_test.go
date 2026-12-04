@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateEnum(t *testing.T) {
@@ -93,4 +94,101 @@ func TestNormalizeParamPassesThroughOtherFormats(t *testing.T) {
 	got, err = NormalizeParam("--cursor", "opaque", "", nil)
 	assert.NoError(t, err)
 	assert.Equal(t, "opaque", got)
+}
+
+var runStatuses = []string{
+	"INSIGHT_RUN_STATUS_UNSPECIFIED",
+	"INSIGHT_RUN_STATUS_RUNNING",
+	"INSIGHT_RUN_STATUS_COMPLETED",
+	"INSIGHT_RUN_STATUS_FAILED",
+}
+
+func TestResolveEnum(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		allowed []string
+		want    string
+		wantErr string
+	}{
+		{"exact", "INSIGHT_RUN_STATUS_COMPLETED", runStatuses, "INSIGHT_RUN_STATUS_COMPLETED", ""},
+		{"case-insensitive full value", "insight_run_status_failed", runStatuses, "INSIGHT_RUN_STATUS_FAILED", ""},
+		{"prefix left off, lowercase", "completed", runStatuses, "INSIGHT_RUN_STATUS_COMPLETED", ""},
+		{"prefix left off, uppercase", "RUNNING", runStatuses, "INSIGHT_RUN_STATUS_RUNNING", ""},
+		{"unspecified is still accepted", "unspecified", runStatuses, "INSIGHT_RUN_STATUS_UNSPECIFIED", ""},
+		{"unknown value lists display values", "banana", runStatuses, "", "not one of [running, completed, failed]"},
+		{"partial prefix is not enough", "status_completed", runStatuses, "", "not one of"},
+		{"unconstrained", "anything", nil, "anything", ""},
+		{"single value is not shortened", "only", []string{"ONLY_ONE"}, "", "not one of [ONLY_ONE]"},
+		{"single value matches case-insensitively", "only_one", []string{"ONLY_ONE"}, "ONLY_ONE", ""},
+		{"lowercase enum exact", "active", []string{"active", "archived"}, "active", ""},
+		{"lowercase enum case-insensitive", "ACTIVE", []string{"active", "archived"}, "active", ""},
+		{"lowercase snake enum keeps its prefix", "b", []string{"kind_a", "kind_b"}, "", "not one of [kind_a, kind_b]"},
+		{"mixed case enum is not shortened", "b", []string{"Kind_A", "KIND_B"}, "", "not one of [Kind_A, KIND_B]"},
+		{"ambiguous case-insensitive match", "ab", []string{"Ab", "aB"}, "", `"ab" is ambiguous, it matches [Ab, aB]`},
+		{"exact beats a looser match", "Ab", []string{"Ab", "aB"}, "Ab", ""},
+		{
+			"ambiguous across steps",
+			"foo_bar",
+			[]string{"FOO_BAR", "FOO_FOO_BAR", "FOO_BAZ"},
+			"",
+			"is ambiguous, it matches [bar, foo_bar]",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResolveEnum("--status", tt.value, tt.allowed)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Contains(t, err.Error(), "--status")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestEnumDisplayValues(t *testing.T) {
+	tests := []struct {
+		name    string
+		allowed []string
+		want    []string
+	}{
+		{"shared prefix is left off and unspecified hidden", runStatuses, []string{"running", "completed", "failed"}},
+		{"prefix that stops partway", []string{"A_B_ONE", "A_B_TWO", "A_C"}, []string{"b_one", "b_two", "c"}},
+		{"no shared prefix", []string{"ONE", "TWO"}, []string{"ONE", "TWO"}},
+		{"single value untouched", []string{"ONLY_ONE"}, []string{"ONLY_ONE"}},
+		{"lowercase values untouched", []string{"kind_a", "kind_b"}, []string{"kind_a", "kind_b"}},
+		{"mixed case values untouched", []string{"KIND_A", "kind_b"}, []string{"KIND_A", "kind_b"}},
+		{"unspecified without a prefix is shown", []string{"UNSPECIFIED", "ACTIVE"}, []string{"UNSPECIFIED", "ACTIVE"}},
+		{"empty", nil, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, EnumDisplayValues(tt.allowed))
+		})
+	}
+}
+
+// Older generated CLIs call CheckParam and send the raw value, so it must not
+// accept anything ResolveEnum would have rewritten.
+func TestCheckParamAndValidateEnumStayExact(t *testing.T) {
+	assert.NoError(t, ValidateEnum("--status", "INSIGHT_RUN_STATUS_FAILED", runStatuses))
+	assert.Error(t, ValidateEnum("--status", "failed", runStatuses))
+	assert.Error(t, CheckParam("--status", "failed", "", runStatuses))
+	assert.NoError(t, CheckParam("--status", "INSIGHT_RUN_STATUS_FAILED", "", runStatuses))
+}
+
+func TestNormalizeParamResolvesEnums(t *testing.T) {
+	got, err := NormalizeParam("--status", "completed", "", runStatuses)
+	require.NoError(t, err)
+	assert.Equal(t, "INSIGHT_RUN_STATUS_COMPLETED", got)
+
+	_, err = NormalizeParam("--status", "banana", "", runStatuses)
+	var usage *UsageError
+	assert.ErrorAs(t, err, &usage)
 }
