@@ -530,8 +530,8 @@ paths:
   /both:
     post:
       operationId: Both
-      x-bartolo-mcp-hints: {destructive: false}
-      x-mcp-hints: {destructive: true}
+      x-bartolo-mcp-hints: {destructive: true}
+      x-mcp-hints: {destructive: false}
       responses: {"200": {description: ok}}
   /plain:
     get: {operationId: Plain, responses: {"200": {description: ok}}}
@@ -540,10 +540,10 @@ paths:
       operationId: Purge
       x-mcp-hints: {destructive: true}
       responses: {"200": {description: ok}}
-  /cache:
-    delete:
-      operationId: EvictCache
-      x-mcp-hints: {destructive: false}
+  /canonical:
+    post:
+      operationId: Canonical
+      x-bartolo-mcp-hints: {destructive: true}
       responses: {"200": {description: ok}}
 `))
 
@@ -552,10 +552,10 @@ paths:
 		readOnly, destructive, idempotent bool
 	}{
 		{"/bulk-delete", "post", "x-mcp-hints destructive on POST", false, true, false},
-		{"/both", "post", "x-bartolo-mcp-hints wins over x-mcp-hints", false, false, false},
+		{"/both", "post", "x-bartolo-mcp-hints wins over a malformed x-mcp-hints", false, true, false},
+		{"/canonical", "post", "x-bartolo-mcp-hints alone", false, true, false},
 		{"/plain", "get", "GET without hints keeps the method default", true, false, true},
 		{"/purge", "get", "destructive clears the GET readOnly default", false, true, true},
-		{"/cache", "delete", "destructive false overrides the DELETE default", false, false, true},
 	}
 	for _, tc := range cases {
 		op := findOp(api, tc.path, tc.method)
@@ -579,6 +579,7 @@ func TestMCPHintsMalformedFailsGeneration(t *testing.T) {
 		{"not an object", `true`, "cannot unmarshal bool"},
 		{"empty object", `{}`, "destructive is missing or null"},
 		{"null value", `{destructive: null}`, "destructive is missing or null"},
+		{"false", `{destructive: false}`, "destructive: false is not supported"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -597,7 +598,7 @@ paths:
 				if err == nil {
 					t.Fatalf("x-mcp-hints: %s should fail generation", tc.hints)
 				}
-				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints accepts only {destructive: <boolean>}") || !strings.Contains(err.Error(), tc.want) {
+				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints accepts only {destructive: true}") || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("error should name the operation and say %q, got %q", tc.want, err)
 				}
 			}()

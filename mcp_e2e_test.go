@@ -237,9 +237,8 @@ func TestMCPEndToEnd(t *testing.T) {
 		require.NotNil(t, fail.Annotations.DestructiveHint, "x-mcp-hints should set destructiveHint")
 		assert.True(t, *fail.Annotations.DestructiveHint, "x-mcp-hints destructive should mark the POST destructive")
 		require.NotNil(t, echo.Annotations)
-		if echo.Annotations.DestructiveHint != nil {
-			assert.False(t, *echo.Annotations.DestructiveHint, "a POST without hints stays non-destructive")
-		}
+		require.NotNil(t, echo.Annotations.DestructiveHint, "destructiveHint should be sent explicitly, not left missing")
+		assert.False(t, *echo.Annotations.DestructiveHint, "a POST without hints stays non-destructive")
 	})
 
 	t.Run("CallEchoReturnsStructuredContentAndPropagatesAuth", func(t *testing.T) {

@@ -599,10 +599,11 @@ func mcpMethodHints(method string) (readOnly, destructive, idempotent bool) {
 	return false, false, false
 }
 
-// applyMCPHints sets the destructive annotation from x-bartolo-mcp-hints (or
-// x-mcp-hints). Only destructive is accepted: no spec sets the other
-// annotations yet, and rejecting unknown keys lets them be added later without
-// changing what an existing spec means.
+// applyMCPHints marks an operation destructive from x-bartolo-mcp-hints (or
+// x-mcp-hints). The hint only adds the flag: destructive: false is rejected so a
+// spec cannot silence the prompt a DELETE or PUT gets. Unknown keys are rejected
+// too, so a key the producer adds fails loudly at the next bartolo bump instead
+// of being dropped.
 func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
 	name, raw, ok := mcpHintsExt(ext)
 	if !ok {
@@ -618,16 +619,18 @@ func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	err = decoder.Decode(&hints)
-	if err == nil && hints.Destructive == nil {
+	switch {
+	case err != nil:
+	case hints.Destructive == nil:
 		err = errors.New("destructive is missing or null")
+	case !*hints.Destructive:
+		err = errors.New("destructive: false is not supported; remove the hint to keep the method default")
 	}
 	if err != nil {
-		panic(fmt.Errorf("%s: %s accepts only {destructive: <boolean>}: %w", op, name, err))
+		panic(fmt.Errorf("%s: %s accepts only {destructive: true}: %w", op, name, err))
 	}
-	tool.Destructive = *hints.Destructive
-	if tool.Destructive {
-		tool.ReadOnly = false
-	}
+	tool.Destructive = true
+	tool.ReadOnly = false
 }
 
 // mcpToolName is <group>_<leaf> in snake_case (the leaf alone when ungrouped),
