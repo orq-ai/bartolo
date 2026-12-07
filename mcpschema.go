@@ -597,6 +597,62 @@ func mcpMethodHints(method string) (readOnly, destructive, idempotent bool) {
 	return false, false, false
 }
 
+// mcpHintsKeys are the operation extensions that override the method-derived
+// annotations, canonical spelling first so it wins when both are present.
+var mcpHintsKeys = []string{"x-bartolo-mcp-hints", "x-mcp-hints"}
+
+// applyMCPHints overrides tool's method-derived annotations with the keys set
+// in x-bartolo-mcp-hints (or x-mcp-hints), for operations whose method says
+// nothing about their effect, such as a bulk delete exposed as POST. An absent
+// key keeps the method default. Destructive and read-only exclude each other: a
+// hint for one clears the other, and setting both true fails generation, as do
+// unknown keys and non-boolean values.
+func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
+	var name string
+	var raw interface{}
+	for _, key := range mcpHintsKeys {
+		if v, ok := extLookup(ext, key); ok {
+			name, raw = key, v
+			break
+		}
+	}
+	if name == "" {
+		return
+	}
+	var hints interface{}
+	mustDecodeExt(raw, &hints)
+	fields, ok := hints.(map[string]interface{})
+	if !ok {
+		panic(fmt.Errorf("%s: %s must be an object of booleans", op, name))
+	}
+	targets := map[string]*bool{
+		"destructive": &tool.Destructive,
+		"readOnly":    &tool.ReadOnly,
+		"idempotent":  &tool.Idempotent,
+	}
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		target, known := targets[key]
+		if !known {
+			panic(fmt.Errorf("%s: %s has unknown key %q (want destructive, readOnly, or idempotent)", op, name, key))
+		}
+		value, isBool := fields[key].(bool)
+		if !isBool {
+			panic(fmt.Errorf("%s: %s %s must be a boolean, got %v", op, name, key, fields[key]))
+		}
+		*target = value
+	}
+	destructive, setDestructive := fields["destructive"].(bool)
+	readOnly, setReadOnly := fields["readOnly"].(bool)
+	switch {
+	case setDestructive && setReadOnly && destructive && readOnly:
+		panic(fmt.Errorf("%s: %s cannot be both destructive and readOnly", op, name))
+	case setDestructive && destructive:
+		tool.ReadOnly = false
+	case setReadOnly && readOnly:
+		tool.Destructive = false
+	}
+}
+
 // mcpToolName is <group>_<leaf> in snake_case (the leaf alone when ungrouped),
 // deduplicated later by assignMCPToolNames.
 func mcpToolName(o *Operation) string {
@@ -642,6 +698,7 @@ func buildMCPTool(o *Operation, op *openapi3.Operation, item *openapi3.PathItem)
 	tool.Excluded = tool.ExcludedReason != ""
 	tool.Title = firstNonEmpty(op.Summary, displayNameFromSlug(o.LeafName), tool.Name)
 	tool.ReadOnly, tool.Destructive, tool.Idempotent = mcpMethodHints(o.Method)
+	applyMCPHints(tool, strings.ToUpper(o.Method)+" "+o.Path, op.Extensions)
 
 	input := newMCPInputBuilder(o)
 	input.addParams(mcpParams(item, op))

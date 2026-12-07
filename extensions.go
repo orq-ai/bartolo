@@ -18,6 +18,7 @@ package main
 //	x-bartolo-help-section <- x-cli-help-section
 //	x-bartolo-no-validate  <- x-cli-no-validate
 //	x-bartolo-mcp-ignore   <- x-mcp-ignore
+//	x-bartolo-mcp-hints    <- x-mcp-hints
 //
 // Surface-scoped exclusions:
 //

@@ -27,7 +27,8 @@ import (
 
 // e2eSpec is the fixture spec for the MCP e2e test. It declares bearer auth, an
 // echo POST op (typed JSON body with a required property, a query param, and a
-// header param), a read-only GET op, and an op that always fails upstream. The
+// header param), a read-only GET op, and an op that always fails upstream (marked
+// destructive through x-mcp-hints, which a POST is not by default). The
 // servers block points at the :8005 echo server from TestMain.
 const e2eSpec = `openapi: 3.0.3
 info:
@@ -92,6 +93,8 @@ paths:
     post:
       operationId: fail
       summary: Always fails
+      x-mcp-hints:
+        destructive: true
       responses:
         "200":
           description: ok
@@ -224,6 +227,19 @@ func TestMCPEndToEnd(t *testing.T) {
 		require.NotNil(t, ping)
 		require.NotNil(t, ping.Annotations, "ping should carry annotations")
 		assert.True(t, ping.Annotations.ReadOnlyHint, "GET op should be readOnlyHint=true")
+	})
+
+	t.Run("MCPHintsMarkPostDestructive", func(t *testing.T) {
+		fail, echo := tools["error_fail"], tools["echo_echo"]
+		require.NotNil(t, fail)
+		require.NotNil(t, echo)
+		require.NotNil(t, fail.Annotations, "fail should carry annotations")
+		require.NotNil(t, fail.Annotations.DestructiveHint, "x-mcp-hints should set destructiveHint")
+		assert.True(t, *fail.Annotations.DestructiveHint, "x-mcp-hints destructive should mark the POST destructive")
+		require.NotNil(t, echo.Annotations)
+		if echo.Annotations.DestructiveHint != nil {
+			assert.False(t, *echo.Annotations.DestructiveHint, "a POST without hints stays non-destructive")
+		}
 	})
 
 	t.Run("CallEchoReturnsStructuredContentAndPropagatesAuth", func(t *testing.T) {
