@@ -530,13 +530,8 @@ paths:
   /both:
     post:
       operationId: Both
-      x-bartolo-mcp-hints: {destructive: false, idempotent: true}
+      x-bartolo-mcp-hints: {destructive: false}
       x-mcp-hints: {destructive: true}
-      responses: {"200": {description: ok}}
-  /search:
-    post:
-      operationId: Search
-      x-bartolo-mcp-hints: {readOnly: true}
       responses: {"200": {description: ok}}
   /plain:
     get: {operationId: Plain, responses: {"200": {description: ok}}}
@@ -545,10 +540,10 @@ paths:
       operationId: Purge
       x-mcp-hints: {destructive: true}
       responses: {"200": {description: ok}}
-  /replace:
-    put:
-      operationId: Replace
-      x-mcp-hints: {readOnly: true}
+  /cache:
+    delete:
+      operationId: EvictCache
+      x-mcp-hints: {destructive: false}
       responses: {"200": {description: ok}}
 `))
 
@@ -557,11 +552,10 @@ paths:
 		readOnly, destructive, idempotent bool
 	}{
 		{"/bulk-delete", "post", "x-mcp-hints destructive on POST", false, true, false},
-		{"/both", "post", "x-bartolo-mcp-hints wins over x-mcp-hints", false, false, true},
-		{"/search", "post", "readOnly on POST", true, false, false},
+		{"/both", "post", "x-bartolo-mcp-hints wins over x-mcp-hints", false, false, false},
 		{"/plain", "get", "GET without hints keeps the method default", true, false, true},
 		{"/purge", "get", "destructive clears the GET readOnly default", false, true, true},
-		{"/replace", "put", "readOnly clears the PUT destructive default", true, false, true},
+		{"/cache", "delete", "destructive false overrides the DELETE default", false, false, true},
 	}
 	for _, tc := range cases {
 		op := findOp(api, tc.path, tc.method)
@@ -579,10 +573,10 @@ paths:
 
 func TestMCPHintsMalformedFailsGeneration(t *testing.T) {
 	cases := []struct{ name, hints, want string }{
-		{"non-boolean value", `{destructive: "yes"}`, "x-mcp-hints destructive must be a boolean"},
-		{"unknown key", `{dangerous: true}`, `x-mcp-hints has unknown key "dangerous"`},
-		{"not an object", `true`, "x-mcp-hints must be an object of booleans"},
-		{"contradiction", `{destructive: true, readOnly: true}`, "cannot be both destructive and readOnly"},
+		{"non-boolean value", `{destructive: "yes"}`, "cannot unmarshal string"},
+		{"unknown key", `{dangerous: true}`, `unknown field "dangerous"`},
+		{"other annotation", `{readOnly: true}`, `unknown field "readOnly"`},
+		{"not an object", `true`, "cannot unmarshal bool"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -601,7 +595,7 @@ paths:
 				if err == nil {
 					t.Fatalf("x-mcp-hints: %s should fail generation", tc.hints)
 				}
-				if !strings.Contains(err.Error(), "POST /bulk-delete") || !strings.Contains(err.Error(), tc.want) {
+				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints takes an object with a boolean destructive") || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("error should name the operation and say %q, got %q", tc.want, err)
 				}
 			}()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -601,12 +602,10 @@ func mcpMethodHints(method string) (readOnly, destructive, idempotent bool) {
 // annotations, canonical spelling first so it wins when both are present.
 var mcpHintsKeys = []string{"x-bartolo-mcp-hints", "x-mcp-hints"}
 
-// applyMCPHints overrides tool's method-derived annotations with the keys set
-// in x-bartolo-mcp-hints (or x-mcp-hints), for operations whose method says
-// nothing about their effect, such as a bulk delete exposed as POST. An absent
-// key keeps the method default. Destructive and read-only exclude each other: a
-// hint for one clears the other, and setting both true fails generation, as do
-// unknown keys and non-boolean values.
+// applyMCPHints sets the destructive annotation from x-bartolo-mcp-hints (or
+// x-mcp-hints), for a delete exposed as POST. Only destructive is accepted: no
+// spec sets the other annotations yet, and rejecting unknown keys lets them be
+// added later without changing what an existing spec means.
 func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
 	var name string
 	var raw interface{}
@@ -619,37 +618,24 @@ func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
 	if name == "" {
 		return
 	}
-	var hints interface{}
-	mustDecodeExt(raw, &hints)
-	fields, ok := hints.(map[string]interface{})
-	if !ok {
-		panic(fmt.Errorf("%s: %s must be an object of booleans", op, name))
+	data, err := json.Marshal(raw)
+	if err != nil {
+		panic(fmt.Errorf("%s: %s: %w", op, name, err))
 	}
-	targets := map[string]*bool{
-		"destructive": &tool.Destructive,
-		"readOnly":    &tool.ReadOnly,
-		"idempotent":  &tool.Idempotent,
+	var hints struct {
+		Destructive *bool `json:"destructive"`
 	}
-	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		target, known := targets[key]
-		if !known {
-			panic(fmt.Errorf("%s: %s has unknown key %q (want destructive, readOnly, or idempotent)", op, name, key))
-		}
-		value, isBool := fields[key].(bool)
-		if !isBool {
-			panic(fmt.Errorf("%s: %s %s must be a boolean, got %v", op, name, key, fields[key]))
-		}
-		*target = value
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&hints); err != nil {
+		panic(fmt.Errorf("%s: %s takes an object with a boolean destructive: %w", op, name, err))
 	}
-	destructive, setDestructive := fields["destructive"].(bool)
-	readOnly, setReadOnly := fields["readOnly"].(bool)
-	switch {
-	case setDestructive && setReadOnly && destructive && readOnly:
-		panic(fmt.Errorf("%s: %s cannot be both destructive and readOnly", op, name))
-	case setDestructive && destructive:
+	if hints.Destructive == nil {
+		return
+	}
+	tool.Destructive = *hints.Destructive
+	if tool.Destructive {
 		tool.ReadOnly = false
-	case setReadOnly && readOnly:
-		tool.Destructive = false
 	}
 }
 
