@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -598,24 +599,13 @@ func mcpMethodHints(method string) (readOnly, destructive, idempotent bool) {
 	return false, false, false
 }
 
-// mcpHintsKeys are the operation extensions that override the method-derived
-// annotations, canonical spelling first so it wins when both are present.
-var mcpHintsKeys = []string{"x-bartolo-mcp-hints", "x-mcp-hints"}
-
 // applyMCPHints sets the destructive annotation from x-bartolo-mcp-hints (or
-// x-mcp-hints), for a delete exposed as POST. Only destructive is accepted: no
-// spec sets the other annotations yet, and rejecting unknown keys lets them be
-// added later without changing what an existing spec means.
+// x-mcp-hints). Only destructive is accepted: no spec sets the other
+// annotations yet, and rejecting unknown keys lets them be added later without
+// changing what an existing spec means.
 func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
-	var name string
-	var raw interface{}
-	for _, key := range mcpHintsKeys {
-		if v, ok := extLookup(ext, key); ok {
-			name, raw = key, v
-			break
-		}
-	}
-	if name == "" {
+	name, raw, ok := mcpHintsExt(ext)
+	if !ok {
 		return
 	}
 	data, err := json.Marshal(raw)
@@ -627,11 +617,12 @@ func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&hints); err != nil {
-		panic(fmt.Errorf("%s: %s takes an object with a boolean destructive: %w", op, name, err))
+	err = decoder.Decode(&hints)
+	if err == nil && hints.Destructive == nil {
+		err = errors.New("destructive is missing or null")
 	}
-	if hints.Destructive == nil {
-		return
+	if err != nil {
+		panic(fmt.Errorf("%s: %s accepts only {destructive: <boolean>}: %w", op, name, err))
 	}
 	tool.Destructive = *hints.Destructive
 	if tool.Destructive {

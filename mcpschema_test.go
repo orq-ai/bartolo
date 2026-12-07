@@ -577,6 +577,8 @@ func TestMCPHintsMalformedFailsGeneration(t *testing.T) {
 		{"unknown key", `{dangerous: true}`, `unknown field "dangerous"`},
 		{"other annotation", `{readOnly: true}`, `unknown field "readOnly"`},
 		{"not an object", `true`, "cannot unmarshal bool"},
+		{"empty object", `{}`, "destructive is missing or null"},
+		{"null value", `{destructive: null}`, "destructive is missing or null"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -595,7 +597,7 @@ paths:
 				if err == nil {
 					t.Fatalf("x-mcp-hints: %s should fail generation", tc.hints)
 				}
-				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints takes an object with a boolean destructive") || !strings.Contains(err.Error(), tc.want) {
+				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints accepts only {destructive: <boolean>}") || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("error should name the operation and say %q, got %q", tc.want, err)
 				}
 			}()
