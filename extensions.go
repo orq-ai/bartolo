@@ -18,6 +18,7 @@ package main
 //	x-bartolo-help-section <- x-cli-help-section
 //	x-bartolo-no-validate  <- x-cli-no-validate
 //	x-bartolo-mcp-ignore   <- x-mcp-ignore
+//	x-bartolo-mcp-hints    <- x-mcp-hints
 //
 // Surface-scoped exclusions:
 //
@@ -113,4 +114,15 @@ func cliIgnored(ext map[string]interface{}) bool {
 // MCP tool surface but still generates a CLI command.
 func mcpIgnored(ext map[string]interface{}) bool {
 	return extPresent(ext, "x-bartolo-mcp-ignore", "x-mcp-ignore")
+}
+
+// mcpHintsExt returns the MCP annotation overrides (x-bartolo-mcp-hints or
+// legacy x-mcp-hints) and the key they were found under, for error messages.
+func mcpHintsExt(ext map[string]interface{}) (key string, value interface{}, ok bool) {
+	for _, key := range []string{"x-bartolo-mcp-hints", "x-mcp-hints"} {
+		if value, ok := extLookup(ext, key); ok {
+			return key, value, true
+		}
+	}
+	return "", nil, false
 }
