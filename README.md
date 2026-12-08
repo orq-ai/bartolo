@@ -102,7 +102,7 @@ What gets generated:
 - Schemas are budgeted for the model's context: a top-level argument keeps up to 600 characters of description, nested ones their first sentence, and structures deeper than six levels keep only their type.
 - An output schema from the first 2xx JSON response. Clients fail a tool call whose result does not match its output schema, after the API call has already happened, so the output schema describes shape only: no `required`, `enum`, `format`, bounds, or descriptions, four levels deep, and nested values may be `null`.
 - Results returned as `structuredContent` (plus a JSON text block). A non-object response is wrapped as `{"result": ...}`. Upstream API errors surface as `isError` tool results with a structured `{status, body}` payload (body redacted like the CLI's) rather than protocol errors.
-- Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE.
+- Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE. `x-bartolo-mcp-hints` can set `destructiveHint` per operation (see [Schema Shaping](#schema-shaping)).
 - Cancelling a tool call (or dropping its HTTP request) aborts the upstream API request.
 - Outbound auth reuses the CLI's existing runtime, so the same env vars and profiles authenticate MCP tool calls.
 
@@ -291,8 +291,9 @@ Bartolo's canonical extension namespace is `x-bartolo-*`. Shared extensions affe
 | --- | --- |
 | `x-bartolo-cli-ignore` | Exclude an operation from the CLI only. The operation still becomes an MCP tool (and its client func is still generated). |
 | `x-bartolo-mcp-ignore` | Exclude an operation from the generated MCP tool surface only. It still generates a CLI command. |
+| `x-bartolo-mcp-hints` | Mark an operation's MCP tool destructive when its HTTP method does not (only PUT, PATCH and DELETE are destructive by default). The only accepted value is `{destructive: true}`. Use it on a delete exposed as POST, so MCP clients ask before calling it: `x-bartolo-mcp-hints: {destructive: true}`. A destructive operation is never read-only, so on a GET it also clears `readOnlyHint`. The hint can only add the flag: `destructive: false` fails generation, so a spec cannot silence the prompt a DELETE or PUT gets. A missing or null `destructive`, any other key, or a non-boolean value also fails generation. |
 
-**Legacy aliases:** the earlier `x-cli-*` names (`x-cli-aliases`, `x-cli-beta`, `x-cli-description`, `x-cli-group`, `x-cli-help-section`, `x-cli-hidden`, `x-cli-ignore`, `x-cli-list`, `x-cli-list-fields`, `x-cli-name`, `x-cli-no-validate`, `x-cli-waiters`) and `x-mcp-ignore` keep working with no runtime warning. Each maps to the matching shared `x-bartolo-*` key (`x-mcp-ignore` → `x-bartolo-mcp-ignore`). When both a canonical `x-bartolo-*` key and its legacy alias appear on the same element, the canonical value wins. `x-bartolo-ignore` always excludes everywhere, regardless of any surface-scoped flag also present.
+**Legacy aliases:** the earlier `x-cli-*` names (`x-cli-aliases`, `x-cli-beta`, `x-cli-description`, `x-cli-group`, `x-cli-help-section`, `x-cli-hidden`, `x-cli-ignore`, `x-cli-list`, `x-cli-list-fields`, `x-cli-name`, `x-cli-no-validate`, `x-cli-waiters`) and `x-mcp-ignore` and `x-mcp-hints` keep working with no runtime warning. Each maps to the matching shared `x-bartolo-*` key (`x-mcp-ignore` → `x-bartolo-mcp-ignore`, `x-mcp-hints` → `x-bartolo-mcp-hints`). When both a canonical `x-bartolo-*` key and its legacy alias appear on the same element, the canonical value wins. `x-bartolo-ignore` always excludes everywhere, regardless of any surface-scoped flag also present.
 
 Collection paths and responses are inferred automatically for GET operations.
 Any method is also inferred as a collection when its 2xx JSON response is a
