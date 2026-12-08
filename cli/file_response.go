@@ -250,18 +250,21 @@ func resolve(path string) string {
 	return path
 }
 
-// stdPaths name stdout and stderr. Matched by name too, because on macOS a
-// stat of /dev/fd/1 does not report the same file as os.Stdout.
-var stdPaths = map[string]bool{
-	"/dev/stdout": true, "/dev/stderr": true, "/dev/fd/1": true, "/dev/fd/2": true,
-	"/proc/self/fd/1": true, "/proc/self/fd/2": true,
+// isFDPath reports a path that names an open file descriptor, such as
+// /dev/stdout or /dev/fd/3. The shell set that file up, often with >>, so it is
+// written in place. Matched by name, because on Linux the path resolves to the
+// redirected file and on macOS its stat does not report that file.
+func isFDPath(path string) bool {
+	return path == "/dev/stdout" || path == "/dev/stderr" ||
+		strings.HasPrefix(path, "/dev/fd/") || strings.HasPrefix(path, "/proc/self/fd/")
 }
 
 // writtenInPlace reports a file that must be written directly instead of
-// replaced: a device or pipe, or the file stdout or stderr is redirected to.
+// replaced: a device or pipe, a file descriptor path, or the file stdout or
+// stderr is redirected to.
 // On Linux /dev/stdout resolves through /proc/self/fd/1 to that file.
 func writtenInPlace(path, target string, info os.FileInfo) bool {
-	if !info.Mode().IsRegular() || stdPaths[path] || stdPaths[target] {
+	if !info.Mode().IsRegular() || isFDPath(path) || isFDPath(target) {
 		return true
 	}
 	for _, std := range []*os.File{os.Stdout, os.Stderr} {

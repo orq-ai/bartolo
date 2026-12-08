@@ -358,13 +358,11 @@ func TestOutputFileInterrupted(t *testing.T) {
 
 // Run as a child with stdout on a file: --output-file /dev/stdout must add to
 // that file, as with >>, and not replace it.
-func TestOutputFileDevStdoutRedirectedToFile(t *testing.T) {
-	if os.Getenv("BARTOLO_WRITE_DEV_STDOUT") == "1" {
-		if err := writeOutputFile("/dev/stdout", bytes.NewBufferString("new\n").WriteTo); err != nil {
-			os.Exit(2)
-		}
-		os.Exit(0)
-	}
+// writeInChild runs writeOutputFile(path) in a child test process with log
+// opened for append, the way a shell sets up >>, as its fd. Only fd 1 and fd 3
+// are supported. It returns what log holds afterwards; log starts as "old\n".
+func writeInChild(t *testing.T, fd int, path func(log string) string) string {
+	t.Helper()
 	if _, err := os.Stat("/dev/stdout"); err != nil {
 		t.Skip("no /dev/stdout")
 	}
@@ -377,14 +375,51 @@ func TestOutputFileDevStdoutRedirectedToFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer out.Close()
-	child := exec.Command(os.Args[0], "-test.run=^TestOutputFileDevStdoutRedirectedToFile$")
-	child.Env = append(os.Environ(), "BARTOLO_WRITE_DEV_STDOUT=1")
-	child.Stdout = out
-	if err := child.Run(); err != nil {
-		t.Fatal(err)
+	child := exec.Command(os.Args[0], "-test.run=^TestWriteInChildHelper$")
+	child.Env = append(os.Environ(), "BARTOLO_WRITE_PATH="+path(log))
+	if fd == 1 {
+		child.Stdout = out
+	} else {
+		child.ExtraFiles = []*os.File{out}
 	}
-	if data, _ := os.ReadFile(log); string(data) != "old\nnew\n" {
-		t.Errorf("log.txt = %q, want %q", data, "old\nnew\n")
+	var stderr bytes.Buffer
+	child.Stderr = &stderr
+	if err := child.Run(); err != nil {
+		t.Fatalf("child: %v %s", err, stderr.String())
+	}
+	data, _ := os.ReadFile(log)
+	return string(data)
+}
+
+// TestWriteInChildHelper is the child process of writeInChild.
+func TestWriteInChildHelper(t *testing.T) {
+	path := os.Getenv("BARTOLO_WRITE_PATH")
+	if path == "" {
+		t.Skip("only run by writeInChild")
+	}
+	if err := writeOutputFile(path, bytes.NewBufferString("new\n").WriteTo); err != nil {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+func TestOutputFileRedirectKeepsEarlierContent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fd   int
+		path func(string) string
+	}{
+		{"/dev/stdout", 1, func(string) string { return "/dev/stdout" }},
+		// Matched only by name: stdout is not log, so os.SameFile does not match.
+		{"/dev/fd/3", 3, func(string) string { return "/dev/fd/3" }},
+		// Matched only by os.SameFile: the redirected file under its own name.
+		{"the file stdout goes to", 1, func(log string) string { return log }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := writeInChild(t, tc.fd, tc.path); got != "old\nnew\n" {
+				t.Errorf("log.txt = %q, want %q", got, "old\nnew\n")
+			}
+		})
 	}
 }
 
