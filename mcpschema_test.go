@@ -518,7 +518,7 @@ paths:
 }
 
 func TestMCPHintsOverrideMethodAnnotations(t *testing.T) {
-	api := ProcessAPI("example", loadTestSpec(t, `
+	api := mustProcessAPI(t, "example", loadTestSpec(t, `
 openapi: 3.1.0
 info: {title: t, version: "1"}
 paths:
@@ -602,7 +602,7 @@ paths:
 					t.Errorf("error should name the operation and say %q, got %q", tc.want, err)
 				}
 			}()
-			ProcessAPI("example", spec)
+			ProcessAPI("example", spec, nil)
 		})
 	}
 }

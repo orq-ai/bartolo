@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -198,32 +197,15 @@ func sortedKeys(set map[string]bool) []string {
 
 // helpSectionOrder resolves the help_sections list from .bartolo.json into the
 // sections the generated Register declares up front, in that order. A listed
-// section no generated command uses is kept, because the consuming CLI may
-// fill it with hand-written commands. It is reported in case it is a typo; if
-// nothing fills it, help hides it.
-func helpSectionOrder(api *OpenAPI, listed []string) []string {
-	used := map[string]bool{}
-	for _, op := range api.CLIOperations() {
-		if op.HelpSection != "" {
-			used[op.HelpSection] = true
-		}
-	}
-	for _, group := range api.CLIGroups() {
-		if group.HelpSection != "" {
-			used[group.HelpSection] = true
-		}
-	}
-
+// section no generated command uses is kept without a warning: the consuming
+// CLI may fill it with its own commands, and help hides it if nothing does.
+func helpSectionOrder(listed []string) []string {
 	var order []string
 	for _, title := range listed {
 		title = strings.TrimSpace(title)
-		if title == "" || slices.Contains(order, title) {
-			continue
+		if title != "" && !slices.Contains(order, title) {
+			order = append(order, title)
 		}
-		if !used[title] {
-			log.Printf("warning: help_sections lists %q, which no generated command uses; help hides it unless the CLI adds commands to it", title)
-		}
-		order = append(order, title)
 	}
 	return order
 }

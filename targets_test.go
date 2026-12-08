@@ -283,8 +283,8 @@ func TestLegacyConfigMigrationNonTTYDefaultsBoth(t *testing.T) {
 	}
 
 	// The persisted config must now record both targets.
-	reloaded := loadProjectConfig()
-	if reloaded == nil {
+	reloaded, err := loadProjectConfig()
+	if err != nil || reloaded == nil {
 		t.Fatal("expected reloaded config")
 	}
 	if got := strings.Join(reloaded.Targets, ","); got != "cli,mcp" {

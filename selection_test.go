@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -410,8 +411,7 @@ paths:
 }
 
 func TestHelpSectionOrderKeepsListedOrder(t *testing.T) {
-	api := selectionAPI(t)
-	got := helpSectionOrder(api, []string{"Utilities", "AI Gateway", " ", "Utilities", "Get started"})
+	got := helpSectionOrder([]string{"Utilities", "AI Gateway", " ", "Utilities", "Get started"})
 	if want := "Utilities|AI Gateway|Get started"; strings.Join(got, "|") != want {
 		t.Fatalf("order %q, want %q", strings.Join(got, "|"), want)
 	}
@@ -488,5 +488,55 @@ func TestProcessAPIAppliesHelpSectionsFromConfig(t *testing.T) {
 	}
 	if got := strings.Join(api.HelpSectionOrder, "|"); got != "Managed agents|AI Gateway" {
 		t.Fatalf("order %q", got)
+	}
+}
+
+// A .bartolo.json Bartolo cannot read exactly must fail: dropping a misspelled
+// commands block would quietly generate the full CLI.
+func TestLoadProjectConfigRejectsWhatItCannotReadExactly(t *testing.T) {
+	cases := map[string]string{
+		"misspelled selector key":  `{"commands": {"include": {"section": ["AI Gateway"]}}}`,
+		"misspelled top-level key": `{"command": {"include": {"sections": ["AI Gateway"]}}}`,
+		"string, not a list":       `{"commands": {"include": {"sections": "AI Gateway"}}}`,
+		"trailing comma":           `{"commands": {"include": {"sections": ["AI Gateway"]}},}`,
+		"data after the object":    `{"app_name": "demo"} {"app_name": "other"}`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile(projectConfigFilename, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			config, err := loadProjectConfig()
+			if err == nil {
+				t.Fatalf("expected an error, got config %+v", config)
+			}
+			if !strings.Contains(err.Error(), projectConfigFilename) {
+				t.Errorf("error should name the file, got %q", err)
+			}
+		})
+	}
+}
+
+func TestLoadProjectConfigWithoutFileIsNil(t *testing.T) {
+	t.Chdir(t.TempDir())
+	config, err := loadProjectConfig()
+	if config != nil || err != nil {
+		t.Fatalf("expected no config and no error, got %+v, %v", config, err)
+	}
+}
+
+func TestLoadProjectConfigReadsAValidSelection(t *testing.T) {
+	t.Chdir(t.TempDir())
+	content := `{"app_name": "demo", "commands": {"include": {"sections": ["AI Gateway"]}, "mcp": "all"}, "help_sections": ["AI Gateway"]}`
+	if err := os.WriteFile(projectConfigFilename, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := loadProjectConfig()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := config.Commands.Include.Sections; len(got) != 1 || got[0] != "AI Gateway" || config.Commands.MCP != "all" {
+		t.Fatalf("selection not read: %+v", config.Commands)
 	}
 }

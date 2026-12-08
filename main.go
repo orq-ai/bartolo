@@ -543,7 +543,7 @@ func ProcessAPI(shortName string, api *openapi3.T, config *ProjectConfig) (*Open
 	if err := b.result.sectionConflicts(); err != nil {
 		return nil, err
 	}
-	b.result.HelpSectionOrder = helpSectionOrder(b.result, sections)
+	b.result.HelpSectionOrder = helpSectionOrder(sections)
 	return b.result, nil
 }
 
@@ -3145,15 +3145,28 @@ func numericJSONValue(value interface{}) (interface{}, bool) {
 	}
 }
 
-func loadProjectConfig() *ProjectConfig {
-	data, err := ioutil.ReadFile(projectConfigFilename)
+// loadProjectConfig reads .bartolo.json, or returns nil when there is none. A
+// file that does not parse, or names a key Bartolo does not know, is an error:
+// a misspelled `commands` selector would otherwise be dropped and quietly
+// generate the full CLI. Bartolo rewrites the file from ProjectConfig, so an
+// unknown key would not survive the next save anyway.
+func loadProjectConfig() (*ProjectConfig, error) {
+	data, err := os.ReadFile(projectConfigFilename)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	var config ProjectConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return nil
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&config); err != nil {
+		return nil, fmt.Errorf("%s: %w", projectConfigFilename, err)
+	}
+	if decoder.More() {
+		return nil, fmt.Errorf("%s: unexpected data after the JSON object", projectConfigFilename)
 	}
 
 	if config.SerializationFormat == "" {
@@ -3161,7 +3174,7 @@ func loadProjectConfig() *ProjectConfig {
 	}
 	config.LegacyDefaultOutputFormat = ""
 
-	return &config
+	return &config, nil
 }
 
 func getCommandName() string {
@@ -4183,7 +4196,10 @@ func generateFromSpec(specPath string) error {
 
 	shortName := normalizeSpecName(specPath)
 
-	config := loadProjectConfig()
+	config, err := loadProjectConfig()
+	if err != nil {
+		return err
+	}
 	templateData, err := ProcessAPI(shortName, swagger, config)
 	if err != nil {
 		return err
@@ -4212,7 +4228,10 @@ func generateFromSpec(specPath string) error {
 }
 
 func syncCmd(cmd *cobra.Command, args []string) {
-	config := loadProjectConfig()
+	config, err := loadProjectConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
 	if config == nil {
 		log.Fatal("missing .bartolo.json; run `bartolo init` first")
 	}

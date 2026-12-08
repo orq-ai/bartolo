@@ -2541,9 +2541,9 @@ func TestLoadProjectConfigReadsTheLegacyFormatKey(t *testing.T) {
 		t.Fatalf("write project config: %v", err)
 	}
 
-	config := loadProjectConfig()
-	if config == nil {
-		t.Fatal("expected a project config")
+	config, err := loadProjectConfig()
+	if err != nil || config == nil {
+		t.Fatalf("expected a project config, got %v", err)
 	}
 	if config.SerializationFormat != "json" {
 		t.Fatalf("expected serialization format json, got %q", config.SerializationFormat)

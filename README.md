@@ -411,8 +411,7 @@ Sections are created in the order they are first seen, unless `help_sections` in
 
 Listed sections are declared in that order before any command registers. `--help` hides a
 section with no commands in it, whether Bartolo or the consuming CLI declared it, so one
-list can serve a full CLI and a subset of it. Generation still warns about a listed
-section no generated command uses, in case the title is a typo. As soon as one command has a
+list can serve a full CLI and a subset of it. As soon as one command has a
 section, every command without one — including `doctor`, `help`, and anything the
 consuming CLI registers itself — is collected under a final `Other` section, so
 Cobra's `Additional Commands` block never shows up next to named sections. Because the heading travels with the spec,
