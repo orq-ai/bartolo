@@ -2745,7 +2745,7 @@ func summarizeRequestSchema(mediaType string, schema *openapi3.Schema) string {
 			fieldType = "value"
 		}
 
-		lines = append(lines, fmt.Sprintf("- `%s` (%s%s)", name, fieldType, required))
+		lines = append(lines, fmt.Sprintf("- `%s` (%s%s)%s", name, fieldType, required, betaSuffix(schema.Properties[name].Value.Extensions)))
 	}
 
 	if len(schema.Required) > 0 {
