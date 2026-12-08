@@ -3694,6 +3694,9 @@ func buildREADMEExamples(api *OpenAPI) []*READMEExample {
 				command += " --help"
 				description = "Start with command help if the operation requires resource identifiers."
 			}
+			if strings.HasSuffix(op.Short, betaMarker) {
+				description += " This command is beta: it may change."
+			}
 			examples = append(examples, &READMEExample{
 				Title:       "Run a grouped command",
 				Command:     command,
@@ -3701,10 +3704,14 @@ func buildREADMEExamples(api *OpenAPI) []*READMEExample {
 			})
 		}
 	} else if op := pickREADMEOperation(api.Operations); op != nil {
+		description := "Use command help to see flags, required args, and request body expectations."
+		if strings.HasSuffix(op.Short, betaMarker) {
+			description += " This command is beta: it may change."
+		}
 		examples = append(examples, &READMEExample{
 			Title:       "Inspect an operation",
 			Command:     binary + " " + op.Use + " --help",
-			Description: "Use command help to see flags, required args, and request body expectations.",
+			Description: description,
 		})
 	}
 
