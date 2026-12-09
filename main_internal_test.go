@@ -3242,3 +3242,73 @@ func TestProcessAPIKeepsEqualUnlabeledHeadersNextToALabel(t *testing.T) {
 		t.Fatalf("expected 3 columns, got %d", got)
 	}
 }
+
+func TestFileResponses(t *testing.T) {
+	for _, c := range []struct {
+		types        []string
+		file, always bool
+	}{
+		{[]string{"application/vnd.acme.v1.json"}, false, false},
+		{[]string{"application/jsonl"}, true, true},
+		{[]string{"text/csv", "application/json"}, true, false},
+		{[]string{"application/json"}, false, false},
+		{[]string{"text/event-stream"}, false, false},
+		{nil, false, false},
+	} {
+		content := openapi3.Content{}
+		for _, mediaType := range c.types {
+			content[mediaType] = &openapi3.MediaType{}
+		}
+		op := &openapi3.Operation{Responses: openapi3.NewResponses(
+			openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Content: content}}),
+			openapi3.WithStatus(400, &openapi3.ResponseRef{Value: &openapi3.Response{Content: openapi3.Content{"text/plain": {}}}}),
+		)}
+		file, always := fileResponses(op)
+		if file != c.file || always != c.always {
+			t.Errorf("%v: file = %v, always = %v", c.types, file, always)
+		}
+	}
+}
+
+// .NET specs repeat the JSON schema under text/plain. That is not a file.
+func TestFileResponsesSkipsDocuments(t *testing.T) {
+	for schemaType, want := range map[string]bool{"object": false, "array": false, "string": true} {
+		content := openapi3.Content{
+			"text/plain":       {Schema: openapi3.NewSchemaRef("", &openapi3.Schema{Type: &openapi3.Types{schemaType}})},
+			"application/json": {},
+		}
+		op := &openapi3.Operation{Responses: openapi3.NewResponses(
+			openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Content: content}}))}
+		if file, _ := fileResponses(op); file != want {
+			t.Errorf("%s: file = %v, want %v", schemaType, file, want)
+		}
+	}
+}
+
+// A file reaches MCP as a string, so a tool must not promise another shape.
+func TestFileResponseMCPOutputSchema(t *testing.T) {
+	for schema, want := range map[string]bool{"{type: object}": false, "{type: string}": true} {
+		api := ProcessAPI("example", loadTestSpec(t, `
+openapi: 3.0.3
+info: {title: T, version: "1"}
+servers: [{url: https://api.example.com}]
+paths:
+  /export:
+    get:
+      operationId: Export
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json: {schema: `+schema+`}
+            text/csv: {schema: {type: string}}
+`))
+		ops := api.Operations
+		for _, g := range api.Groups {
+			ops = append(ops, g.Operations...)
+		}
+		if got := ops[0].MCP.OutputSchema != ""; got != want {
+			t.Errorf("%s: output schema = %q", schema, ops[0].MCP.OutputSchema)
+		}
+	}
+}
