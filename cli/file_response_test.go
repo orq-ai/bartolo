@@ -356,8 +356,6 @@ func TestOutputFileInterrupted(t *testing.T) {
 	}
 }
 
-// Run as a child with stdout on a file: --output-file /dev/stdout must add to
-// that file, as with >>, and not replace it.
 // writeInChild runs writeOutputFile(path) in a child test process with log
 // opened for append, the way a shell sets up >>, as its fd. Only fd 1 and fd 3
 // are supported. It returns what log holds afterwards; log starts as "old\n".
@@ -471,5 +469,34 @@ func TestOutputFileRegularFileUnderDevIsReplaced(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != "new\n" {
 		t.Errorf("out.csv = %q, want %q", data, "new\n")
+	}
+}
+
+// Each name rule of writtenInPlace on its own, with a regular file that is not
+// stdout or stderr. The target rule is the macOS case: there /dev/stdout
+// resolves to /dev/fd/1, while Linux resolves it to the real file.
+func TestWrittenInPlaceByName(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := f.Name()
+	for _, tc := range []struct {
+		name, path, target string
+		want               bool
+	}{
+		{"plain file", plain, plain, false},
+		{"target is an fd path", plain, "/dev/fd/1", true},
+		{"path is an fd path", "/dev/fd/3", plain, true},
+		{"proc fd path", "/proc/self/fd/4", plain, true},
+	} {
+		if got := writtenInPlace(tc.path, tc.target, info); got != tc.want {
+			t.Errorf("%s: writtenInPlace(%q, %q) = %v, want %v", tc.name, tc.path, tc.target, got, tc.want)
+		}
 	}
 }
