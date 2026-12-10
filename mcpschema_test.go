@@ -517,6 +517,96 @@ paths:
 	}
 }
 
+func TestMCPHintsOverrideMethodAnnotations(t *testing.T) {
+	api := ProcessAPI("example", loadTestSpec(t, `
+openapi: 3.1.0
+info: {title: t, version: "1"}
+paths:
+  /bulk-delete:
+    post:
+      operationId: BulkDelete
+      x-mcp-hints: {destructive: true}
+      responses: {"200": {description: ok}}
+  /both:
+    post:
+      operationId: Both
+      x-bartolo-mcp-hints: {destructive: true}
+      x-mcp-hints: {destructive: false}
+      responses: {"200": {description: ok}}
+  /plain:
+    get: {operationId: Plain, responses: {"200": {description: ok}}}
+  /purge:
+    get:
+      operationId: Purge
+      x-mcp-hints: {destructive: true}
+      responses: {"200": {description: ok}}
+  /canonical:
+    post:
+      operationId: Canonical
+      x-bartolo-mcp-hints: {destructive: true}
+      responses: {"200": {description: ok}}
+`))
+
+	cases := []struct {
+		path, method, why                 string
+		readOnly, destructive, idempotent bool
+	}{
+		{"/bulk-delete", "post", "x-mcp-hints destructive on POST", false, true, false},
+		{"/both", "post", "x-bartolo-mcp-hints wins over a malformed x-mcp-hints", false, true, false},
+		{"/canonical", "post", "x-bartolo-mcp-hints alone", false, true, false},
+		{"/plain", "get", "GET without hints keeps the method default", true, false, true},
+		{"/purge", "get", "destructive clears the GET readOnly default", false, true, true},
+	}
+	for _, tc := range cases {
+		op := findOp(api, tc.path, tc.method)
+		if op == nil || op.MCP == nil {
+			t.Fatalf("%s %s missing", tc.method, tc.path)
+		}
+		m := op.MCP
+		if m.ReadOnly != tc.readOnly || m.Destructive != tc.destructive || m.Idempotent != tc.idempotent {
+			t.Errorf("%s: ro=%v dest=%v idem=%v, want %v/%v/%v",
+				tc.why, m.ReadOnly, m.Destructive, m.Idempotent,
+				tc.readOnly, tc.destructive, tc.idempotent)
+		}
+	}
+}
+
+func TestMCPHintsMalformedFailsGeneration(t *testing.T) {
+	cases := []struct{ name, hints, want string }{
+		{"non-boolean value", `{destructive: "yes"}`, "cannot unmarshal string"},
+		{"unknown key", `{dangerous: true}`, `unknown field "dangerous"`},
+		{"other annotation", `{readOnly: true}`, `unknown field "readOnly"`},
+		{"not an object", `true`, "cannot unmarshal bool"},
+		{"empty object", `{}`, "destructive is missing or null"},
+		{"null value", `{destructive: null}`, "destructive is missing or null"},
+		{"false", `{destructive: false}`, "destructive: false is not supported"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := loadTestSpec(t, `
+openapi: 3.1.0
+info: {title: t, version: "1"}
+paths:
+  /bulk-delete:
+    post:
+      operationId: BulkDelete
+      x-mcp-hints: `+tc.hints+`
+      responses: {"200": {description: ok}}
+`)
+			defer func() {
+				err, _ := recover().(error)
+				if err == nil {
+					t.Fatalf("x-mcp-hints: %s should fail generation", tc.hints)
+				}
+				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints accepts only {destructive: true}") || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("error should name the operation and say %q, got %q", tc.want, err)
+				}
+			}()
+			ProcessAPI("example", spec)
+		})
+	}
+}
+
 func TestMCPNamingCollisionDeterminism(t *testing.T) {
 	spec := `
 openapi: 3.1.0
