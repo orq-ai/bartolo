@@ -2116,17 +2116,14 @@ func isDateTimeSchema(effective, original *openapi3.Schema) bool {
 }
 
 // mapValueFlagType picks the flag type for a map by what its values can be.
+// Value shapes that were a string-map before json-map existed (untyped,
+// allOf and multi-branch unions) become json-map, so `key=value` keeps working.
 func mapValueFlagType(value *openapi3.Schema) string {
 	effective, _ := effectiveBodySchema(value)
 	switch {
-	case effective == nil:
-		if unionHasStringBranch(value) {
-			return "json-map"
-		}
-		return "json"
-	case scalarType(effective) == "string":
+	case effective != nil && scalarType(effective) == "string":
 		return "string-map"
-	case effective.Type == nil && len(effective.AllOf) == 0:
+	case effective == nil || effective.Type == nil:
 		return "json-map"
 	default:
 		return "json"
