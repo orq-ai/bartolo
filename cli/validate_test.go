@@ -127,13 +127,9 @@ func TestResolveEnum(t *testing.T) {
 		{"mixed case enum is not shortened", "b", []string{"Kind_A", "KIND_B"}, "", "not one of [Kind_A, KIND_B]"},
 		{"ambiguous case-insensitive match", "ab", []string{"Ab", "aB"}, "", `"ab" is ambiguous, it matches [Ab, aB]`},
 		{"exact beats a looser match", "Ab", []string{"Ab", "aB"}, "Ab", ""},
-		{
-			"ambiguous across steps",
-			"foo_bar",
-			[]string{"FOO_BAR", "FOO_FOO_BAR", "FOO_BAZ"},
-			"",
-			"is ambiguous, it matches [bar, foo_bar]",
-		},
+		{"short form wins over the full value", "foo_bar", []string{"FOO_BAR", "FOO_FOO_BAR", "FOO_BAZ"}, "FOO_FOO_BAR", ""},
+		{"listed short form of the shorter value", "bar", []string{"FOO_BAR", "FOO_FOO_BAR", "FOO_BAZ"}, "FOO_BAR", ""},
+		{"listed short form of a value named like another", "sort_asc", []string{"SORT_ASC", "SORT_DESC", "SORT_SORT_ASC"}, "SORT_SORT_ASC", ""},
 	}
 
 	for _, tt := range tests {

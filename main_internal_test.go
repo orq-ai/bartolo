@@ -3380,7 +3380,7 @@ func TestDurationDetectionIsProtoPatternOnly(t *testing.T) {
 		t.Fatal("POST /runs is missing")
 	}
 
-	wantParamFormats := map[string]string{"window": "duration", "iso": "", "other": "", "opted_out": ""}
+	wantParamFormats := map[string]string{"window": "proto-duration", "iso": "", "other": "", "opted_out": ""}
 	for _, p := range op.AllParams {
 		if got := p.Format; got != wantParamFormats[p.Name] {
 			t.Errorf("parameter %s format = %q, want %q", p.Name, got, wantParamFormats[p.Name])
@@ -3599,4 +3599,60 @@ paths:
       responses: {"200": {description: ok}}
 `
 	expectGenerationPanic(t, `a nested group named "runs"`, func() { ProcessAPI("t", loadTestSpec(t, spec)) })
+}
+
+func TestNoValidateDropsBodyFieldEnum(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+paths:
+  /things:
+    post:
+      operationId: CreateThing
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                checked: {type: string, nullable: true, enum: [A, B]}
+                opted_out: {type: string, nullable: true, enum: [A, B], x-cli-no-validate: true}
+      responses: {"200": {description: ok}}
+`
+	op := operationsByRoute(ProcessAPI("t", loadTestSpec(t, spec)))["POST /things"]
+	if op == nil {
+		t.Fatal("POST /things is missing")
+	}
+
+	wantEnums := map[string]int{"checked": 2, "opted_out": 0}
+	for _, f := range op.BodyFields {
+		if got := len(f.Enum); got != wantEnums[f.Name] {
+			t.Errorf("body field %s has %d enum values, want %d", f.Name, got, wantEnums[f.Name])
+		}
+	}
+}
+
+func TestProcessAPIRejectsListGroupUnderRenamedTag(t *testing.T) {
+	spec := `
+openapi: 3.0.3
+info: {title: t, version: "1"}
+tags:
+  - name: insights
+    x-cli-name: analytics
+paths:
+  /insights:
+    get: {operationId: ListInsights, tags: [insights], responses: {"200": {description: ok}}}
+  /insights/runs:
+    get:
+      operationId: ListInsightRuns
+      x-cli-group: [insights, runs]
+      responses: {"200": {description: ok}}
+`
+	defer func() {
+		err, _ := recover().(error)
+		if err == nil || !strings.Contains(err.Error(), `tag "insights" is renamed to "analytics"`) {
+			t.Errorf("recovered %v, want a renamed-tag error", err)
+		}
+	}()
+	ProcessAPI("t", loadTestSpec(t, spec))
 }

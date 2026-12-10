@@ -31,6 +31,10 @@ func TestNormalizeDuration(t *testing.T) {
 		{" 7D ", "604800s"},
 		{"-90m", "-5400s"},
 		{"-0s", "0s"},
+		{"300000d", "25920000000s"},
+		{"315576000000", "315576000000s"},
+		{"3652425d", "315569520000s"},
+		{".5s", "0.5s"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
@@ -42,7 +46,7 @@ func TestNormalizeDuration(t *testing.T) {
 }
 
 func TestNormalizeDurationRejects(t *testing.T) {
-	for _, in := range []string{"", "  ", "banana", "P1D", "PT30M", "1.0000000001", "315576000001", "99999999999999999999", "--5", "+5", "5x", ".5"} {
+	for _, in := range []string{"", "  ", "banana", "P1D", "PT30M", "1.0000000001", "315576000001", "99999999999999999999", "--5", "+5", "5x", ".5", "315576000000.5", "3652501d", "1h 30m", "1e3", "1."} {
 		t.Run(in, func(t *testing.T) {
 			_, err := NormalizeDuration(in)
 			require.Error(t, err)
@@ -58,11 +62,17 @@ func TestNormalizeDurationFlagNamesTheFlag(t *testing.T) {
 }
 
 func TestNormalizeParamDuration(t *testing.T) {
-	got, err := NormalizeParam("--window", "7d", "duration", nil)
+	got, err := NormalizeParam("--window", "7d", ProtoDurationFormat, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "604800s", got)
 
-	_, err = NormalizeParam("--window", "banana", "duration", nil)
+	_, err = NormalizeParam("--window", "banana", ProtoDurationFormat, nil)
 	var usage *UsageError
 	assert.ErrorAs(t, err, &usage)
+}
+
+func TestNormalizeParamLeavesISODurationAlone(t *testing.T) {
+	got, err := NormalizeParam("--window", "P7D", "duration", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "P7D", got)
 }

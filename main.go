@@ -784,6 +784,8 @@ func (b *irBuilder) checkGroupCollisions() {
 		files[file] = group.CLIName
 	}
 
+	b.checkRenamedTagParents()
+
 	for _, key := range b.groupOrder {
 		group := b.groups[key]
 		for _, child := range group.Children {
@@ -795,6 +797,30 @@ func (b *irBuilder) checkGroupCollisions() {
 					}
 				}
 			}
+		}
+	}
+}
+
+// checkRenamedTagParents fails generation when a list group nests under a tag
+// by its spec name while that tag's x-cli-name gives it another command name:
+// the parent is looked up by the words written, so the one tag would become two
+// top-level commands.
+func (b *irBuilder) checkRenamedTagParents() {
+	for _, key := range b.groupOrder {
+		group := b.groups[key]
+		if len(group.ParentPath()) > 0 {
+			continue
+		}
+		tag := tagByName(b.tagDefs, group.Name)
+		if tag == nil {
+			continue
+		}
+		renamed := extString(tag.Extensions, extKeyName)
+		if renamed == "" || slug(renamed) == group.CLIName {
+			continue
+		}
+		if b.groups[slug(renamed)] != nil {
+			panic(fmt.Errorf("tag %q is renamed to %q by x-cli-name, but a list group nests under it as %q, so it would generate both commands; write %q in the group path", tag.Name, slug(renamed), group.CLIName, slug(renamed)))
 		}
 	}
 }
@@ -1305,7 +1331,7 @@ func requiredArgsHelp(params []*Param) string {
 		if p.Format == "date-time" {
 			desc = bartolocli.WithDateTimeHelp(desc)
 		}
-		if p.Format == "duration" {
+		if p.Format == durationFormat {
 			desc = bartolocli.WithDurationHelp(desc)
 		}
 
@@ -1922,7 +1948,7 @@ func getParams(path *openapi3.PathItem, httpMethod string) []*Param {
 				}
 				if effective, _ := effectiveBodySchema(p.Value.Schema.Value); effective != nil {
 					schemaFormat := effective.Format
-					if schemaFormat == durationFormat {
+					if schemaFormat == isoDurationFormat {
 						// In OpenAPI that means ISO 8601, which is not what the
 						// duration normalization reads.
 						schemaFormat = ""
@@ -2187,8 +2213,13 @@ func getBodyFields(schema *openapi3.Schema) []*BodyField {
 		if fieldType == "" {
 			continue
 		}
-		if extBool(extValueOrNil(ref.Value.Extensions, extKeyNoValidate)) {
+		noValidate := extBool(extValueOrNil(ref.Value.Extensions, extKeyNoValidate))
+		if noValidate {
 			fieldType = withoutDurationNormalization(fieldType)
+		}
+		var enum []string
+		if !noValidate {
+			enum = bodyFieldEnum(ref.Value, fieldType)
 		}
 
 		cliName := slug(name)
@@ -2209,7 +2240,7 @@ func getBodyFields(schema *openapi3.Schema) []*BodyField {
 			GoName:      toGoName("body "+cliName, false),
 			Description: description,
 			Type:        fieldType,
-			Enum:        bodyFieldEnum(ref.Value, fieldType),
+			Enum:        enum,
 		})
 	}
 
@@ -2327,7 +2358,10 @@ func isDateTimeSchema(effective, original *openapi3.Schema) bool {
 
 // durationFormat marks a duration in the generated code. It is not read from
 // the spec: `format: duration` in OpenAPI means ISO 8601, which is not accepted.
-const durationFormat = "duration"
+const durationFormat = bartolocli.ProtoDurationFormat
+
+// isoDurationFormat is OpenAPI's `format: duration`.
+const isoDurationFormat = "duration"
 
 // protoDurationPattern is what protobuf's JSON mapping publishes for a
 // google.protobuf.Duration, which carries no `format`.

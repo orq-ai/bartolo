@@ -30,16 +30,18 @@ func ValidateEnum(label, value string, allowed []string) error {
 // ResolveEnum maps what the user typed to the canonical allowed value, which is
 // the one to send. Proto-derived APIs publish enums such as
 // INSIGHT_RUN_STATUS_COMPLETED, and nobody types that, so after an exact match
-// it tries, together:
+// it tries, in order:
 //
-//   - a case-insensitive match, and
 //   - when every allowed value is SCREAMING_SNAKE_CASE, a case-insensitive match
 //     with the `_`-delimited prefix they all share left off ("completed" for
-//     INSIGHT_RUN_STATUS_COMPLETED).
+//     INSIGHT_RUN_STATUS_COMPLETED), which is the form help lists, and
+//   - a case-insensitive match of the whole value.
 //
-// A value that matches more than one allowed value, in either step, is an error
-// rather than a guess. Other enums are only matched case-insensitively. An empty
-// allowed list means the schema did not constrain the value.
+// The short form goes first so every value help lists resolves to the value it
+// was listed for: in [SORT_ASC, SORT_DESC, SORT_SORT_ASC] help lists
+// SORT_SORT_ASC as "sort_asc", and that is what "sort_asc" picks. A value that
+// matches more than one allowed value within one step is an error rather than
+// a guess. An empty allowed list means the schema did not constrain the value.
 func ResolveEnum(label, value string, allowed []string) (string, error) {
 	if len(allowed) == 0 {
 		return value, nil
@@ -51,10 +53,11 @@ func ResolveEnum(label, value string, allowed []string) (string, error) {
 
 	prefix := enumCommonPrefix(allowed)
 	var matches []string
-	for _, candidate := range allowed {
-		if strings.EqualFold(candidate, value) || (prefix != "" && strings.EqualFold(strings.TrimPrefix(candidate, prefix), value)) {
-			matches = append(matches, candidate)
-		}
+	if prefix != "" {
+		matches = enumMatches(allowed, value, func(candidate string) string { return strings.TrimPrefix(candidate, prefix) })
+	}
+	if len(matches) == 0 {
+		matches = enumMatches(allowed, value, func(candidate string) string { return candidate })
 	}
 
 	switch len(matches) {
@@ -66,6 +69,16 @@ func ResolveEnum(label, value string, allowed []string) (string, error) {
 		return "", fmt.Errorf("%s: %q is ambiguous, it matches [%s]; use one of [%s]",
 			label, value, strings.Join(displayEnumValues(matches, prefix), ", "), strings.Join(EnumDisplayValues(allowed), ", "))
 	}
+}
+
+func enumMatches(allowed []string, value string, form func(string) string) []string {
+	var matches []string
+	for _, candidate := range allowed {
+		if strings.EqualFold(form(candidate), value) {
+			matches = append(matches, candidate)
+		}
+	}
+	return matches
 }
 
 // enumCommonPrefix is the longest run of leading `_`-delimited words, trailing
@@ -205,7 +218,7 @@ func NormalizeParam(label, value, format string, allowed []string) (string, erro
 		value = normalized
 	}
 
-	if format == "duration" {
+	if format == ProtoDurationFormat {
 		normalized, err := NormalizeDuration(value)
 		if err != nil {
 			return "", NewValueError(fmt.Errorf("%s: %w", label, err))
