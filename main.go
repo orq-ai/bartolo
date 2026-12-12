@@ -902,6 +902,9 @@ func bodyFieldsHelp(bodyFields []*BodyField) string {
 		"Scalar, nullable scalar (pass `null` for JSON null), enum, repeatable list (`--field a --field b`), " +
 		"and string map (`--field key=value`) fields use typed flags. " +
 		"Nested objects, arrays of objects, and polymorphic unions accept a JSON string (e.g. `--field '{\"k\":1}'`)."
+	if slices.ContainsFunc(bodyFields, func(f *BodyField) bool { return f != nil && f.Type == "json-map" }) {
+		help += " Map fields whose values are not always strings accept either a JSON object (keeps value types) or `key=value` pairs (sent as strings)."
+	}
 	// An enum or array date-time keeps its own flag type and is sent
 	// as typed, so the syntax must not be promised there.
 	if slices.ContainsFunc(bodyFields, func(f *BodyField) bool {
@@ -2067,14 +2070,10 @@ func bodyFieldType(schema *openapi3.Schema) string {
 		}
 		ap := effective.AdditionalProperties
 		if ap.Schema != nil && ap.Schema.Value != nil {
-			apEffective, _ := effectiveBodySchema(ap.Schema.Value)
-			if apEffective == nil || apEffective.Type == nil || apEffective.Type.Is("string") {
-				return "string-map"
-			}
-			return "json"
+			return mapValueFlagType(ap.Schema.Value)
 		}
 		if ap.Has != nil && *ap.Has {
-			return "string-map"
+			return "json-map"
 		}
 		// Free-form object (no properties, no additionalProperties): JSON.
 		return "json"
@@ -2114,6 +2113,21 @@ func isDateTimeSchema(effective, original *openapi3.Schema) bool {
 		}
 	}
 	return false
+}
+
+// mapValueFlagType picks the flag type for a map by what its values can be.
+// Value shapes that were a string-map before json-map existed (untyped,
+// allOf and multi-branch unions) become json-map, so `key=value` keeps working.
+func mapValueFlagType(value *openapi3.Schema) string {
+	effective, _ := effectiveBodySchema(value)
+	switch {
+	case effective != nil && scalarType(effective) == "string":
+		return "string-map"
+	case effective == nil || effective.Type == nil:
+		return "json-map"
+	default:
+		return "json"
+	}
 }
 
 // unionHasStringBranch reports whether a multi-branch `oneOf`/`anyOf` schema has
