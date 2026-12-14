@@ -174,7 +174,7 @@ func WriteResult(cmd *cobra.Command, decoded interface{}, format func() error) e
 
 	defer file.Body.Close()
 	if viper.GetString("jmespath") != "" {
-		return NewValueError(fmt.Errorf("--jmespath cannot filter a %s file; run the command without it", file.MediaType))
+		return NewValueError(fmt.Errorf("--jmespath cannot filter %s files; run the command without it", file.MediaType))
 	}
 	if path == "" {
 		_, err := file.writeTo(Stdout)
