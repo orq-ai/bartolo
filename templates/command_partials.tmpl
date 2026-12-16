@@ -142,6 +142,9 @@ blocks need is a field on the operation itself (see Operation.PublicPrefix).
 			}
 		{{ end }}
 
+		{{- if .FileResponse }}
+			bartolocli.ExpectFile(req, {{ .AlwaysFile }})
+		{{- end }}
 		bartolocli.HandleBefore(handlerPath, params, req)
 
 		resp, err := req.Do()
@@ -152,7 +155,7 @@ blocks need is a field on the operation itself (see Operation.PublicPrefix).
 		var decoded {{ .ReturnType }}
 
 		if resp.StatusCode < 400 {
-			if err := bartolocli.UnmarshalResponse(resp, &decoded); err != nil {
+			if err := {{ if .FileResponse }}bartolocli.UnmarshalFileResponse(resp, params, &decoded){{ else }}bartolocli.UnmarshalResponse(resp, &decoded){{ end }}; err != nil {
 				return nil, nil, errors.Wrap(err, "unmarshalling response failed")
 			}
 		} else {
@@ -203,13 +206,17 @@ rather than calling log.Fatal so cobra can classify them — a usage error exits
 	}
 	{{- end }}
 
-	{{ if .NeedsResponse }}resp{{ else }}_{{ end }}, decoded, err := {{ .PublicPrefix }}{{ .GoName }}({{ range $x, $param := .RequiredParams }}args[{{ $x }}], {{ end }}params{{ if .CanHaveBody }}, body{{ end }})
+	{{ if .FileResponse }}if err := bartolocli.CheckOutputFile(cmd); err != nil {
+		return err
+	}
+	bartolocli.StreamFiles(params)
+	{{ end }}{{ if .NeedsResponse }}resp{{ else }}_{{ end }}, decoded, err := {{ .PublicPrefix }}{{ .GoName }}({{ range $x, $param := .RequiredParams }}args[{{ $x }}], {{ end }}params{{ if .CanHaveBody }}, body{{ end }})
 	if err != nil {
 		return bartolocli.OperationError(err)
 	}
 
-	if err := bartolocli.{{ if .ListColumns }}FormatListColumns(decoded{{ range .ListColumns }}, bartolocli.ListColumn{Path: "{{ .Path | escapeStr }}", Label: "{{ .Label | escapeStr }}"}{{ end }}){{ else if .IsList }}FormatList(decoded{{ range .ListFields }}, "{{ . | escapeStr }}"{{ end }}){{ else }}Formatter.Format(decoded){{ end }}; err != nil {
-		return errors.Wrap(err, "formatting failed")
+	if err := {{ if .FileResponse }}bartolocli.WriteResult(cmd, decoded, func() error { return {{ end }}bartolocli.{{ if .ListColumns }}FormatListColumns(decoded{{ range .ListColumns }}, bartolocli.ListColumn{Path: "{{ .Path | escapeStr }}", Label: "{{ .Label | escapeStr }}"}{{ end }}){{ else if .IsList }}FormatList(decoded{{ range .ListFields }}, "{{ . | escapeStr }}"{{ end }}){{ else }}Formatter.Format(decoded){{ end }}{{ if .FileResponse }} }){{ end }}; err != nil {
+		return errors.Wrap(err, "{{ if .FileResponse }}writing the result failed{{ else }}formatting failed{{ end }}")
 	}
 
 	{{ if .Waiters }}
@@ -298,6 +305,10 @@ belongs to.
 
 	{{- if eq .Method "Delete" }}
 	bartolocli.AddForceFlag(cmd)
+	{{- end }}
+
+	{{- if .FileResponse }}
+	bartolocli.AddOutputFileFlag(cmd)
 	{{- end }}
 
 	{{- if .CanHaveBody }}

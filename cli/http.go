@@ -290,12 +290,15 @@ func LogMiddleware(useColor bool) {
 				headers += key + ": " + redactHeaderValue(key, val[0]) + "\n"
 			}
 
-			body, newReader, err := getBody(ctx.Response.Body)
-			if err != nil {
-				h.Error(ctx, err)
-				return
+			body := "\n(file body not shown)\n"
+			if !isFileResponse(ctx) {
+				var err error
+				body, ctx.Response.Body, err = getBody(ctx.Response.Body)
+				if err != nil {
+					h.Error(ctx, err)
+					return
+				}
 			}
-			ctx.Response.Body = newReader
 
 			http := fmt.Sprintf("%s %s\n%s\n%s", ctx.Response.Proto, ctx.Response.Status, headers, redactBody(ctx.Response.Header.Get("Content-Type"), body))
 
