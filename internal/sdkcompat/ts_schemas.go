@@ -187,10 +187,20 @@ func (m *tsFile) schemas(d *projection, t *sdkmodel.Type) {
 		m.line("export const %s: z.ZodType<%s, z.ZodTypeDef, %s> = v.codec(() =>", symbol, output, input)
 		m.line("  %s);", m.schemaBody(d, t, out))
 	}
-	if d.To != "" {
-		m.line("export function %s(value: %s): string { return JSON.stringify(%s$outboundSchema.parse(value)); }", d.To, d.Name, d.Name)
+	to, from := d.To, d.From
+	// Newly discovered types and directions have no historical helper name.
+	if d.Role == "" && t.Kind != sdkmodel.KindEnum {
+		if d.Out && to == "" {
+			to = tsName(d.Name) + "ToJSON"
+		}
+		if d.In && from == "" {
+			from = tsName(d.Name) + "FromJSON"
+		}
 	}
-	if d.From != "" {
-		m.line("export function %s(jsonString: string) { return v.read(%s$inboundSchema, jsonString); }", d.From, d.Name)
+	if to != "" {
+		m.line("export function %s(value: %s): string { return JSON.stringify(%s$outboundSchema.parse(value)); }", to, d.Name, d.Name)
+	}
+	if from != "" {
+		m.line("export function %s(jsonString: string) { return v.read(%s$inboundSchema, jsonString); }", from, d.Name)
 	}
 }

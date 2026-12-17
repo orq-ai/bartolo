@@ -22,12 +22,16 @@ async def check():
     def respond(request: httpx.Request):
         assert request.headers["authorization"] == "Bearer test"
         assert request.url.host == "test.invalid"
+        if request.url.path == "/v2/pii/capabilities":
+            return httpx.Response(200, json={"languages": [request.url.params.get("dry_run", "default")]})
         if request.url.path == "/v2/agents/demo":
             assert request.url.params.get_list("extra_fields") == ["cost,usage"]
             return httpx.Response(422, json={"detail": "Unsupported fields"})
         if request.url.path == "/v2/deployments/invoke":
             calls.append(request)
             value = json.loads(request.content)
+            assert request.url.params.get("dry_run") == ("true" if value["key"] == "demo" else None)
+            assert "dry_run" not in value
             assert request.headers["x-check"] == "evolution"
             assert request.headers["x-orq-contact-id"] == "local"
             assert "environment" not in request.headers and value["context"]["environments"] == "test"
@@ -35,6 +39,7 @@ async def check():
                 "client_tag": "alpha",
                 "attemptCount": 4,
                 "mode": "normal",
+                "supported": {"region_entities": {"eu": {"entities": ["email"]}}},
                 "labels": ["one"],
             }
             receipt = value["delivery_options"]
@@ -73,6 +78,8 @@ async def check():
                 client=sync,
                 async_client=asynchronous,
             )
+            assert sdk.pii.capabilities().languages == ["default"]
+            assert (await sdk.pii.capabilities_async(dry_run=False)).languages == ["false"]
             try:
                 await sdk.agents.retrieve_async(agent_key="demo", extra_fields=["cost", "usage"])
             except RetrieveAgentRequestError422 as error:
@@ -83,6 +90,7 @@ async def check():
                 "client_tag": "alpha",
                 "attempt_count": 4,
                 "mode": "normal",
+                "supported": {"region_entities": {"eu": {"entities": ["email"]}}},
                 "labels": ["one"],
             }
             for bad in [
@@ -103,9 +111,12 @@ async def check():
                 raise AssertionError(f"unvalidated request field {bad}")
             assert not calls
             headers = {"x-check": "evolution", "environment": "test", "contactId": "local"}
-            result = sdk.deployments.invoke(key="demo", delivery_options=options, http_headers=headers)
+            result = sdk.deployments.invoke(
+                key="demo", delivery_options=options, dry_run=True, http_headers=headers
+            )
             assert isinstance(result.delivery_receipt, DeliveryOptions)
             assert result.delivery_receipt.attempt_count == 4
+            assert result.delivery_receipt.supported.region_entities["eu"].entities == ["email"]
             try:
                 await sdk.deployments.invoke_async(
                     key="invalid", delivery_options=DeliveryOptions(**options), http_headers=headers

@@ -277,9 +277,11 @@ done
 
 The command preserves the original profile and requires a new output
 directory. It can add typed JSON errors and optional form-style query
-parameters to methods with path or query parameters. For positional
-TypeScript calls, pass additional values in `options.query` to leave the
-existing arguments in place. Python adds keyword arguments.
+parameters. For TypeScript methods with a parameter object, add new
+values to the object. For positional methods, methods without arguments
+and methods that take a body directly, pass new query values in
+`options.query`. Python adds keyword arguments. Existing calls keep their
+original argument order.
 
 Review breaking changes before using `--allow-breaking` for a major
 release. This lets Bartolo retire names for removed fields and schemas.

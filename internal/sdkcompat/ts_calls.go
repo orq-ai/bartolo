@@ -37,7 +37,7 @@ func (g *symbols) tsCall(m method) (tsCall, error) {
 		if fn.Optional {
 			call.parser += ".optional()"
 		}
-		if slices.Equal(m.Arguments, []string{"request"}) {
+		if !fn.BodyArgument && slices.Equal(m.Arguments, []string{"request"}) {
 			typ := render.ref(r, d.id(), false)
 			if fn.Optional {
 				params = append(params, "request?: "+typ+" | undefined")

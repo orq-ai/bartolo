@@ -120,7 +120,7 @@ for dir in published consumer; do
   (
     cd "$dir"
     cp "$repo"/sdk-tests/{consumer.ts,consumer.py,loopback.py,node_helpers.ts} .
-    node_modules/.bin/tsc --strict --target ES2022 --module Node16 --skipLibCheck --noEmitOnError consumer.ts node_helpers.ts
+    node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmitOnError consumer.ts node_helpers.ts
     node_modules/.bin/tsc --strict --target ES2022 --module commonjs --moduleResolution node --skipLibCheck --noEmit consumer.ts node_helpers.ts
     node node_helpers.js
     if [[ $dir == published ]]; then
@@ -138,7 +138,7 @@ mkdir reference
 (cd "$reference" && find . -name '*.d.ts' -print0 | tar --null -cf - -T -) | tar -xf - -C reference
 target="$PWD/node_modules/@orq-ai/node/dist"
 node typescript.cjs "$PWD/reference" "$target"
-node_modules/.bin/tsc --strict --target ES2022 --module Node16 --skipLibCheck --noEmit contract.ts
+node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmit contract.ts
 node node_requests.cjs "$work/locks/typescript/contract.json" "$reference" "$target"
 python3 python_surface.py --capture
 ../candidate/python/bin/python python_surface.py
@@ -163,7 +163,7 @@ done
 cd sdk
 cp "$repo"/sdk-tests/additions.{py,ts} .
 typescript/node_modules/.bin/tsc -p typescript/tsconfig.json --noEmitOnError
-typescript/node_modules/.bin/tsc --strict --target ES2022 --module Node16 --skipLibCheck --noEmitOnError additions.ts
+typescript/node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmitOnError additions.ts
 node additions.js
 PYTHONPATH="$PWD/python/src" ../candidate/python/bin/python additions.py
 echo "Validated new models, constraints, query parameters, typed errors and four additional operations."

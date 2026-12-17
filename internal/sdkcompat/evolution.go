@@ -15,8 +15,9 @@ import (
 // historical spellings, not a closed list of the fields and types in the API.
 // Use a queue so newly added models can refer back to existing ones.
 func (g *symbols) extendModels(lang string) error {
-	for i := 0; i < len(g.models); i++ {
-		d := g.models[i]
+	queue := slices.Clone(g.models)
+	for i := 0; i < len(queue); i++ {
+		d := queue[i]
 		if d.Role != "" {
 			continue
 		}
@@ -24,6 +25,19 @@ func (g *symbols) extendModels(lang string) error {
 		if t == nil {
 			return fmt.Errorf("missing OpenAPI schema for %s", d.id())
 		}
+		// When an existing response becomes part of a request, serializers
+		// are needed down to its leaves. Revisit a model only when it gains
+		// a direction. This also terminates for recursive references.
+		need := func(child *projection) {
+			if lang == sdkclient.TypeScript && child != nil && child.Role == "" &&
+				(d.In && !child.In || d.Out && !child.Out) {
+				child.In = child.In || d.In
+				child.Out = child.Out || d.Out
+				child.Wire = child.Out && g.Keys[child.Origin].Kind != sdkmodel.KindEnum
+				queue = append(queue, child)
+			}
+		}
+		start := len(g.models)
 		seen := map[string]string{}
 		for _, f := range t.Fields {
 			if omit(d, f) {
@@ -42,7 +56,9 @@ func (g *symbols) extendModels(lang string) error {
 			}
 			seen[name] = f.Name
 			if l.Ref == "" {
-				l.Ref = g.discover(lang, d, f.Type)
+				l.Ref = g.discover(lang, d, f.Type, need)
+			} else {
+				need(g.names[l.Ref])
 			}
 			if l != (label{}) {
 				if d.Fields == nil {
@@ -52,7 +68,7 @@ func (g *symbols) extendModels(lang string) error {
 			}
 		}
 		if t.Additional != nil {
-			g.discover(lang, d, *t.Additional)
+			g.discover(lang, d, *t.Additional, need)
 		}
 		if t.Kind == sdkmodel.KindUnion {
 			refs := flattened(t)
@@ -68,12 +84,13 @@ func (g *symbols) extendModels(lang string) error {
 					return fmt.Errorf("%s has no variant at index %d", d.id(), a.Index)
 				}
 				used[a.Index] = true
+				need(g.names[a.Ref])
 			}
 			for index, r := range refs {
 				if used[index] || t.Discriminator != nil && !t.Discriminator.Inferred && index < len(t.Variants) && len(t.Variants[index].Tags) == 0 {
 					continue
 				}
-				id := g.discover(lang, d, r)
+				id := g.discover(lang, d, r, need)
 				if id == "" && r.Type.Declared() {
 					if child := g.resolve(r.Type, d.Out); child != nil {
 						id = child.id()
@@ -85,12 +102,13 @@ func (g *symbols) extendModels(lang string) error {
 				}
 			}
 		}
+		queue = append(queue, g.models[start:]...)
 	}
 	return nil
 }
 
 // Inline literal and homogeneous string alternatives need no exported name.
-func (g *symbols) discover(lang string, owner *projection, r sdkmodel.Ref) string {
+func (g *symbols) discover(lang string, owner *projection, r sdkmodel.Ref, need func(*projection)) string {
 	t := r.Type
 	for t.Kind == sdkmodel.KindArray || t.Kind == sdkmodel.KindMap {
 		if t.Declared() {
@@ -102,12 +120,7 @@ func (g *symbols) discover(lang string, owner *projection, r sdkmodel.Ref) strin
 		return ""
 	}
 	if child := g.resolve(t, owner.Out); child != nil {
-		// A newly added field can use a former request enum in a
-		// response (or vice versa). Emit the newly reachable codec.
-		if lang == sdkclient.TypeScript && t.Kind == sdkmodel.KindEnum {
-			child.In = child.In || owner.In
-			child.Out = child.Out || owner.Out
-		}
+		need(child)
 		// TypeScript may intentionally inline an existing named union.
 		if lang == sdkclient.TypeScript && t.Kind == sdkmodel.KindUnion {
 			return ""

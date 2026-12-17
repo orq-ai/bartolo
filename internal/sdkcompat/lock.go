@@ -76,14 +76,15 @@ type method struct {
 }
 
 type tsBinding struct {
-	Module      string       `json:"module"`
-	Request     string       `json:"request,omitempty"`
-	Optional    bool         `json:"optional,omitempty"`
-	Override    string       `json:"override,omitempty"`
-	AcceptNames []acceptName `json:"acceptNames,omitempty"`
-	BodyKey     string       `json:"bodyKey,omitempty"`
-	Accept      string       `json:"accept"`
-	Results     []tsResult   `json:"results"`
+	Module       string       `json:"module"`
+	Request      string       `json:"request,omitempty"`
+	Optional     bool         `json:"optional,omitempty"`
+	Override     string       `json:"override,omitempty"`
+	AcceptNames  []acceptName `json:"acceptNames,omitempty"`
+	BodyKey      string       `json:"bodyKey,omitempty"`
+	BodyArgument bool         `json:"bodyArgument,omitempty"`
+	Accept       string       `json:"accept"`
+	Results      []tsResult   `json:"results"`
 }
 
 type acceptName struct {

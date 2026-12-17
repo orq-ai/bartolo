@@ -176,3 +176,38 @@ func TestModelEvolution(t *testing.T) {
 		})
 	}
 }
+
+func TestReuseResponseAsRequest(t *testing.T) {
+	m, c := sampleModel()
+	node, child := m.Types[1], m.Types[0]
+	node.Origin, child.Origin = "#/components/schemas/Node", "#/components/schemas/Child"
+	// Both nested types were published before the new request. The recursive
+	// parent reference must not trigger unbounded reprocessing.
+	req := &sdkmodel.Type{Kind: sdkmodel.KindObject, Name: "Input", Origin: "#/components/schemas/Input", Input: true}
+	req.Fields = []*sdkmodel.Field{{Name: "payload", Type: sdkmodel.Ref{Type: node}}}
+	m.Types = append(m.Types, req)
+	c.Models = []projection{
+		{Name: "Child", Area: "components", File: "child", Origin: child.Origin, In: true},
+		{Name: "Node", Area: "components", File: "node", Origin: node.Origin, In: true, From: "readNode",
+			Fields: map[string]label{"data": {Ref: "components.Child"}, "parent": {Ref: "components.Node"}}},
+		{Name: "Input", Area: "components", File: "input", Origin: req.Origin, Out: true, Wire: true},
+	}
+	g, err := c.symbols(m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	if err := g.typescriptModels(files, c); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"node", "child"} {
+		src := string(files["src/models/components/"+name+".ts"])
+		if !strings.Contains(src, "$inboundSchema") || !strings.Contains(src, "$outboundSchema") ||
+			!strings.Contains(src, "function "+name+"ToJSON(") {
+			t.Fatalf("missing codec on %s", name)
+		}
+	}
+	if !strings.Contains(string(files["src/models/components/node.ts"]), "function readNode(") || c.Models[0].Out {
+		t.Fatal("extending the request changed a published name or the source profile")
+	}
+}

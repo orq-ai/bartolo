@@ -153,7 +153,7 @@ func (c *Contract) updateMethod(m *method, old, next *sdkmodel.Model, prior *sym
 	for _, p := range after.Params {
 		if slices.ContainsFunc(before.Params, func(q *sdkmodel.Param) bool { return q.In == p.In && q.Name == p.Name }) {
 			now.Params = append(now.Params, p)
-		} else if p.Required || p.In != "query" || p.Style != "form" || len(before.Params) == 0 {
+		} else if p.Required || p.In != "query" || p.Style != "form" {
 			return fmt.Errorf("cannot infer where to put new %s parameter %q", p.In, p.Name)
 		}
 	}
@@ -165,9 +165,51 @@ func (c *Contract) updateMethod(m *method, old, next *sdkmodel.Model, prior *sym
 			return err
 		}
 	}
+	if len(before.Params) == 0 && len(after.Params) > 0 {
+		if err := c.addRequestModel(m, before.Body != nil); err != nil {
+			return err
+		}
+	}
 	if !maps.Equal(errorLayout(before), errorLayout(after)) {
 		return c.updateErrors(m, after)
 	}
+	return nil
+}
+
+// The first query parameter needs a request object, even on a method
+// that used to take just a body. Keep that transport detail out of the
+// public signature. Nested paths keep Python's flattened keywords intact.
+func (c *Contract) addRequestModel(m *method, hasBody bool) error {
+	name := tsMember(m.ID) + "Parameters"
+	if !moduleName.MatchString(name) {
+		name = tsMember(m.Name) + "Parameters"
+	}
+	d := projection{Name: name, File: strings.ToLower(name), Origin: "req:" + m.key()}
+	if m.TS != nil {
+		d.Area, d.Out, d.Wire = "operations", true, true
+		if hasBody {
+			if m.TS.Request == "" || !slices.Equal(m.Arguments, []string{"request"}) {
+				return fmt.Errorf("cannot preserve the body argument on %s", m.ID)
+			}
+			d.Fields = map[string]label{"requestBody": {Name: "request", Ref: m.TS.Request}}
+			m.TS.BodyArgument = true
+			m.TS.BodyKey = "requestBody"
+		}
+		m.TS.Request = d.id()
+	} else {
+		d.Typed = true
+		if hasBody {
+			if m.Py.Request == "" {
+				return fmt.Errorf("cannot preserve the body keywords on %s", m.ID)
+			}
+			d.Fields = map[string]label{"requestBody": {Name: "request_body", Ref: m.Py.Request}}
+			for arg, path := range m.Py.Paths {
+				m.Py.Paths[arg] = append([]string{"request_body"}, path...)
+			}
+		}
+		m.Py.Request = d.id()
+	}
+	c.Models = append(c.Models, d)
 	return nil
 }
 

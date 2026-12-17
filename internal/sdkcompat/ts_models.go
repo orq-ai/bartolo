@@ -217,6 +217,16 @@ func tsName(key string) string {
 	return strings.Join(parts, "")
 }
 
+// Words are ASCII. Preserve a value that contains only punctuation or
+// non-ASCII characters so tsKey can quote it without splitting a rune.
+func tsMember(key string) string {
+	name := tsName(key)
+	if len(name) > 0 && name[0] >= 'a' && name[0] <= 'z' {
+		return strings.ToUpper(name[:1]) + name[1:]
+	}
+	return name
+}
+
 func omit(d *projection, f *sdkmodel.Field) bool {
 	return d.Out && !d.In && f.ReadOnly || d.In && !d.Out && f.WriteOnly
 }
@@ -343,13 +353,7 @@ func (m *tsFile) declaration(d *projection, t *sdkmodel.Type, wire bool) error {
 			m.line("export const %s = {", name)
 			for _, v := range t.Values {
 				key := fmt.Sprint(v)
-				prop := d.Members[key]
-				if prop == "" {
-					prop = tsName(key)
-					if prop != "" {
-						prop = strings.ToUpper(prop[:1]) + prop[1:]
-					}
-				}
+				prop := cmp.Or(d.Members[key], tsMember(key))
 				m.line("  %s: %s,", tsKey(prop), literal(v))
 			}
 			m.line("} as const;")

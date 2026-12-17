@@ -55,6 +55,7 @@ options = """    DeliveryOptions:
         client_tag: {type: string, minLength: 3, maxLength: 8, pattern: '^[a-z]+$'}
         attemptCount: {type: integer, minimum: 2, maximum: 8, multipleOf: 2}
         mode: {type: string, enum: [normal, fast]}
+        supported: {$ref: "#/components/schemas/CapabilitiesResponse"}
         labels: {type: array, items: {type: string}, minItems: 1, maxItems: 2}
 """
 src = src.replace(
@@ -98,7 +99,23 @@ retrieve = retrieve.replace(
 """,
     1,
 )
-Path("expanded.yaml").write_text(before + marker + retrieve)
+expanded = before + marker + retrieve
+# Add the first query parameter to a method with no request and to one
+# whose public request used to be just a JSON body.
+for operation in ("PIICapabilities", "DeploymentInvoke"):
+    marker = f'      operationId: "{operation}"\n'
+    assert expanded.count(marker) == 1
+    expanded = expanded.replace(
+        marker,
+        marker
+        + """      parameters:
+        - name: dry_run
+          in: query
+          schema: {type: boolean}
+""",
+        1,
+    )
+Path("expanded.yaml").write_text(expanded)
 
 config = Path(".bartolo.json")
 data = json.loads(config.read_text())
