@@ -18,8 +18,9 @@ func (c *Contract) typescript(files map[string][]byte, ops routes, o sdkclient.O
 	pkg := map[string]any{
 		"name": c.Package, "version": o.Version, "main": "./dist/index.js", "types": "./dist/index.d.ts", "files": []string{"dist"},
 		"exports": map[string]any{
-			".":   map[string]string{"types": "./dist/index.d.ts", "default": "./dist/index.js"},
-			"./*": "./dist/*",
+			".":              map[string]string{"types": "./dist/index.d.ts", "default": "./dist/index.js"},
+			"./package.json": "./package.json",
+			"./*":            "./dist/*",
 		},
 		"scripts":         map[string]string{"build": "tsc -p tsconfig.json"},
 		"typesVersions":   map[string]any{"*": map[string][]string{"*": {"dist/*", "*"}}},

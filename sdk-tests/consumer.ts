@@ -11,6 +11,9 @@ import {
 } from "@orq-ai/node/models/operations/index.js";
 
 async function check() {
+  const manifest = require("@orq-ai/node/package.json");
+  assert.equal(manifest.name, "@orq-ai/node");
+  assert.equal(manifest.version, "4.19.18");
   const options = { serverURL: process.argv[2], apiKey: "test-token" };
   const kind: QueryParamType = QueryParamType.Internal;
   const client = new Orq(options);

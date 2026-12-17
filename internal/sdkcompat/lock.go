@@ -88,6 +88,8 @@ type tsBinding struct {
 	Input       string   `json:"input"`
 	Schema      string   `json:"schema,omitempty"`
 	BodyKey     string   `json:"bodyKey,omitempty"`
+	FormJSON    []string `json:"formJSON,omitempty"`
+	HTTPMeta    bool     `json:"httpMeta,omitempty"`
 	Accept      string   `json:"accept"`
 	Matchers    []string `json:"matchers"`
 	ResultTypes []string `json:"resultTypes"`

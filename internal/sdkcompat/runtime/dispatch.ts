@@ -19,6 +19,8 @@ interface Operation {
   timeout: number;
   userAgent?: string;
   content?: string;
+  formJSON?: string[];
+  httpMeta?: boolean;
   required?: boolean;
   public?: boolean;
   pathParams?: string[];
@@ -30,21 +32,26 @@ interface Operation {
 
 type Fields = Record<string, unknown>;
 
-async function multipart(input: Fields): Promise<FormData> {
+async function multipart(input: Fields, jsonFields: string[] = []): Promise<FormData> {
   const data = new FormData();
   for (const [key, value] of Object.entries(input)) {
     if (value == null) continue;
-    if (isBlobLike(value)) {
+    if (jsonFields.includes(key)) {
+      appendForm(data, key, encodeJSON(key, value, { explode: true }));
+    } else if (isBlobLike(value)) {
       appendForm(data, key, await normalizeBlob(value), "name" in value ? String(value.name) : undefined);
     } else if (value && typeof value === "object" && "fileName" in value && "content" in value) {
-      const file = value as { fileName: string; content: Uint8Array | ReadableStream<Uint8Array> };
+      const file = value as {
+        fileName: string;
+        content: Blob | ArrayBuffer | Uint8Array | ReadableStream<Uint8Array>;
+      };
       const content = isReadableStream(file.content)
         ? await readableStreamToArrayBuffer(file.content)
         : file.content;
       const mime = getContentTypeFromFileName(file.fileName) ?? "application/octet-stream";
       appendForm(data, key, bytesToBlob(content, mime), file.fileName);
     } else {
-      appendForm(data, key, typeof value === "object" ? encodeJSON(key, value, { explode: true }) : value);
+      appendForm(data, key, value);
     }
   }
   return data;
@@ -85,7 +92,7 @@ export async function dispatch<T, E>(
   const value = bodyKey ? fields[bodyKey] : parsed.value;
   let body: BodyInit | null = null;
   if (operation.content === "multipart/form-data") {
-    body = await multipart(value as Fields);
+    body = await multipart(value as Fields, operation.formJSON);
   } else if (operation.content) {
     headers.set("Content-Type", operation.content);
     body = encodeJSON("body", value, { explode: true }) ?? null;
@@ -128,6 +135,9 @@ export async function dispatch<T, E>(
   });
   if (!sent.ok) return [sent as Result<T, E>, { status: "request-error", request }];
   const response = sent.value;
-  const [result] = await match(response, request);
+  const metadata = operation.httpMeta
+    ? { extraFields: { HttpMeta: { Response: response, Request: request } } }
+    : undefined;
+  const [result] = await match(response, request, metadata);
   return [result, { status: "complete", request, response }];
 }

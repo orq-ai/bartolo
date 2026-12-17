@@ -120,6 +120,36 @@ function args(m) {
     schema = (ns === "operations" ? ops : components)[symbol];
   }
   const value = sample(schema);
+  // Fill optional path and query values too. Try reserved characters and
+  // a valid cursor before falling back to the required-input sample.
+  if (m.verb === "GET") {
+    while (schema._def.schema) schema = schema._def.schema;
+    for (const [name, field] of Object.entries(schema.shape ?? {})) {
+      let type = field;
+      while (type._def.innerType) type = type._def.innerType;
+      const base = sample(type);
+      let candidates = [base];
+      if (base === "sample") candidates.unshift("a+/b &?x=y", "01ARZ3NDEKTSV4RRFFQ69G5FAV");
+      if (type._def.typeName === "ZodArray")
+        candidates.unshift([sample(type._def.type), sample(type._def.type)]);
+      const item = candidates.find((candidate) => field.safeParse(candidate).success);
+      if (item !== undefined) value[name] = item;
+    }
+  }
+  if (
+    ["createImageEdit", "createImageVariation", "createTranscription", "createTranslation"].includes(m.id)
+  ) {
+    const audio = m.route.includes("/audio/");
+    value[audio ? "file" : "image"] = {
+      fileName: audio ? "sample.mp3" : "sample.png",
+      content: new Uint8Array([0, 7, 42, 255]),
+    };
+    // Both are arrays. The released SDK uses a comma-separated form field
+    // for the codes and a JSON part for the list of fallback objects.
+    value.fallbackOnCodes = [429, 503];
+    value.fallbacks = [{ model: "alternate" }];
+    if (m.id === "createTranscription") value.timestampGranularities = ["word", "segment"];
+  }
   return m.ts.input === "request" ? [value] : m.arguments.slice(1, -1).map((k) => value[k]);
 }
 function errorResponses(m) {
@@ -201,10 +231,14 @@ function client(dir) {
       const type = req.headers.get("content-type")?.split(";")[0];
       let body;
       if (type === "multipart/form-data") {
-        body = Array.from((await req.formData()).entries(), ([k, v]) => [
-          k,
-          typeof v === "string" ? v : v.name,
-        ]).sort();
+        body = [];
+        for (const [k, v] of await req.formData()) {
+          body.push([
+            k,
+            typeof v === "string" ? v : [v.name, v.type, [...new Uint8Array(await v.arrayBuffer())]],
+          ]);
+        }
+        body.sort();
       } else {
         body = await req.text();
         if (body && type === "application/json") body = JSON.parse(body);
@@ -214,6 +248,7 @@ function client(dir) {
         route: url.pathname,
         query: [...url.searchParams].sort(),
         auth: req.headers.get("authorization") === "Bearer fake",
+        userAgent: req.headers.get("user-agent"),
         accept: req.headers.get("accept"),
         type,
         body,

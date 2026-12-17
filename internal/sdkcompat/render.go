@@ -135,6 +135,8 @@ type endpoint struct {
 	Headers    []string          `json:"headers,omitempty"`
 	Aliases    map[string]string `json:"aliases,omitempty"`
 	Content    string            `json:"content,omitempty"`
+	FormJSON   []string          `json:"formJSON,omitempty"`
+	HTTPMeta   bool              `json:"httpMeta,omitempty"`
 	Required   bool              `json:"required,omitempty"`
 	Public     bool              `json:"public,omitempty"`
 	Accept     string            `json:"accept"`
@@ -145,6 +147,8 @@ func describe(op *sdkmodel.Operation, m method, opts sdkclient.Options) endpoint
 	if m.TS != nil {
 		e.Accept = m.TS.Accept
 		e.UserAgent = opts.UserAgent
+		e.FormJSON = m.TS.FormJSON
+		e.HTTPMeta = m.TS.HTTPMeta
 	} else {
 		e.Accept = m.Py.Accept
 	}

@@ -106,6 +106,7 @@ def handle(req):
             route=req.url.path,
             query=sorted(req.url.params.multi_items()),
             auth=req.headers.get("authorization") == "Bearer fake",
+            user_agent=req.headers.get("user-agent"),
             accept=req.headers.get("accept"),
             type=req.headers.get("content-type", "").split(";")[0],
             body=body(req),
@@ -165,6 +166,22 @@ async def run():
                                 kwargs = dict(limit=2, starting_after="cursor+7", type_="internal")
                             if method == "websearch.search":
                                 kwargs = dict(provider="exa", query="test", limit=1)
+                            if method in {
+                                "router.audio.transcriptions.create",
+                                "router.audio.translations.create",
+                                "router.images.edits.create",
+                                "router.images.variations.create",
+                            }:
+                                audio = method.startswith("router.audio.")
+                                kwargs["file" if audio else "image"] = {
+                                    "file_name": "sample.mp3" if audio else "sample.png",
+                                    "content": bytes([0, 7, 42, 255]),
+                                }
+                                kwargs.update(
+                                    fallback_on_codes=[429, 503], fallbacks=[{"model": "alternate"}]
+                                )
+                                if method == "router.audio.transcriptions.create":
+                                    kwargs["timestamp_granularities"] = ["word", "segment"]
                             if reply.get("override"):
                                 accept = typing.get_args(params["accept_header_override"].annotation)[0]
                                 kwargs["accept_header_override"] = accept(reply["media"])
