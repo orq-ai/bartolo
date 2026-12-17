@@ -275,7 +275,13 @@ func TestOrqSchema(t *testing.T) {
 		t.Errorf("%d warnings, the first: %s", len(m.Warnings), m.Warnings[0])
 	}
 	names, origins := map[string]bool{}, map[string]bool{}
+	counts := map[Kind]int{}
+	discriminated := 0
 	for _, typ := range m.Types {
+		counts[typ.Kind]++
+		if typ.Discriminator != nil {
+			discriminated++
+		}
 		if names[typ.Name] || origins[typ.Origin] {
 			t.Fatalf("type %q at %s is declared twice", typ.Name, typ.Origin)
 		}
@@ -290,8 +296,14 @@ func TestOrqSchema(t *testing.T) {
 			t.Errorf("enum %s has no values", typ.Name)
 		}
 	}
-	if len(m.Types) < 500 || len(m.Operations) < 50 {
-		t.Errorf("%d types and %d operations: the schema was not modeled in full", len(m.Types), len(m.Operations))
+	// Keep the snapshot in docs/sdk-generation.md reproducible.
+	if len(m.Operations) != 142 || discriminated != 223 {
+		t.Errorf("got %d operations and %d discriminated unions", len(m.Operations), discriminated)
+	}
+	for kind, want := range map[Kind]int{KindObject: 2359, KindEnum: 1661, KindUnion: 600} {
+		if counts[kind] != want {
+			t.Errorf("%s count = %d, want %d", kind, counts[kind], want)
+		}
 	}
 
 	checked := 0
@@ -308,5 +320,69 @@ func TestOrqSchema(t *testing.T) {
 	// Map iteration must not leak into the result.
 	if again := load(t, "../../testdata/orq/openapi.json"); dump(again) != dump(m) {
 		t.Error("two builds of the same schema differ")
+	}
+}
+
+func TestLoadNormalizesBoundsWithoutSortingProperties(t *testing.T) {
+	doc, err := Load([]byte(`
+openapi: 3.1.0
+info: {title: Bounds, version: "1"}
+paths: {}
+components:
+  schemas:
+    Limits:
+      type: object
+      properties:
+        z: {type: number, exclusiveMinimum: -1.5, exclusiveMaximum: 2}
+        a: {type: string}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := doc.Components.Schemas["Limits"].Value
+	z := s.Properties["z"].Value
+	if z.Min == nil || *z.Min != -1.5 || !z.ExclusiveMin.IsTrue() {
+		t.Fatalf("exclusive minimum not normalized: %+v", z)
+	}
+	if z.Max == nil || *z.Max != 2 || !z.ExclusiveMax.IsTrue() {
+		t.Fatalf("exclusive maximum not normalized: %+v", z)
+	}
+	if got := strings.Join(orderedProperties(s), ","); got != "z,a" {
+		t.Errorf("property order = %q", got)
+	}
+}
+
+func TestRecursiveContainers(t *testing.T) {
+	m := buildData(t, []byte(`
+openapi: 3.1.0
+info: {title: Recursive, version: "1"}
+paths:
+  /tree:
+    get:
+      operationId: getTree
+      responses:
+        "200":
+          description: A tree
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Tree"}
+components:
+  schemas:
+    Tree: {type: object, additionalProperties: {$ref: "#/components/schemas/Tree"}}
+    Links: {type: array, items: {$ref: "#/components/schemas/Map"}}
+    Map: {type: object, additionalProperties: {$ref: "#/components/schemas/Links"}}
+`), Options{Names: map[string]string{"#/components/schemas/Tree": "LockedTree"}})
+	tree := typeNamed(t, m, "LockedTree")
+	if !tree.Output || tree.Elem.Type != tree {
+		t.Fatal("recursive map lost its element type or usage")
+	}
+	if links := typeNamed(t, m, "Links"); links.Elem.Type.Elem.Type != links {
+		t.Fatal("mutual recursion lost")
+	}
+	if got := dump(m); !strings.Contains(got, "application/json (json): LockedTree") {
+		t.Error(got)
+	}
+	if changes := Diff(m, m); len(changes) > 0 {
+		t.Errorf("diff with itself = %v", changes)
 	}
 }

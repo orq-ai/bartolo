@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/orq-ai/bartolo/internal/spec"
 )
 
 // Options configure Build.
@@ -20,9 +21,7 @@ type Options struct {
 // Load parses an OpenAPI document for Build. It records where each element
 // sits in the source, which Build uses to keep properties in document order.
 func Load(data []byte) (*openapi3.T, error) {
-	loader := openapi3.NewLoader()
-	loader.IncludeOrigin = true
-	return loader.LoadFromData(data)
+	return spec.Load(data, true)
 }
 
 // Build models doc. It fails when the document cannot produce a usable SDK:
@@ -39,6 +38,7 @@ func Build(doc *openapi3.T, opts Options) (*Model, error) {
 		names:      names,
 		model:      &Model{},
 		components: map[string]*Type{},
+		active:     map[*openapi3.Schema]*Type{},
 		resolved:   map[string]Ref{},
 		anyType:    &Type{Kind: KindAny},
 	}
@@ -69,8 +69,12 @@ type builder struct {
 	// filled in before the component is built so a recursive reference finds
 	// it; resolved holds the finished reference.
 	components map[string]*Type
-	resolved   map[string]Ref
-	anyType    *Type
+	// An inline property can inherit itself through allOf on its parent.
+	// Only reuse the type while expanding that exact schema, so unrelated
+	// uses of the same inline shape still get their own names.
+	active   map[*openapi3.Schema]*Type
+	resolved map[string]Ref
+	anyType  *Type
 }
 
 const componentPrefix = "#/components/schemas/"
@@ -168,9 +172,14 @@ func (b *builder) component(ref string, s *openapi3.Schema) Ref {
 // schema models s into shell, or into a new type when shell is nil. It
 // returns a different type than shell when s only wraps another schema.
 func (b *builder) schema(s *openapi3.Schema, l loc, shell *Type) Ref {
+	if active := b.active[s]; active != nil {
+		return Ref{Type: active, Nullable: nullable(s)}
+	}
 	if shell == nil {
 		shell = &Type{}
 	}
+	b.active[s] = shell
+	defer delete(b.active, s)
 	null := nullable(s)
 	if override := annotationString(s.Extensions, annType); override != "" {
 		if !strings.EqualFold(override, "any") {
@@ -637,7 +646,7 @@ func (b *builder) collectAll(m *merged, members openapi3.SchemaRefs, l loc, keyw
 		}
 		at := l.through(keyword, strconv.Itoa(i))
 		switch {
-		case objectLike(member.Value):
+		case objectLike(member.Value, map[*openapi3.Schema]bool{}):
 			b.collect(m, member.Value, at, optional)
 		case !shapeless(member.Value):
 			b.warn("%s: not an object, so it is left out of the object it is composed into", at.origin)
@@ -716,7 +725,11 @@ func shapeless(s *openapi3.Schema) bool {
 }
 
 // objectLike reports whether the schema can be flattened into an object.
-func objectLike(s *openapi3.Schema) bool {
+func objectLike(s *openapi3.Schema, seen map[*openapi3.Schema]bool) bool {
+	if seen[s] {
+		return false
+	}
+	seen[s] = true
 	if len(s.Properties) > 0 || s.Type.Includes(openapi3.TypeObject) {
 		return true
 	}
@@ -725,7 +738,7 @@ func objectLike(s *openapi3.Schema) bool {
 	}
 	for _, members := range []openapi3.SchemaRefs{s.AllOf, s.OneOf, s.AnyOf} {
 		for _, member := range members {
-			if member != nil && member.Value != nil && objectLike(member.Value) {
+			if member != nil && member.Value != nil && objectLike(member.Value, seen) {
 				return true
 			}
 		}

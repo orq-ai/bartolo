@@ -181,7 +181,8 @@ CLI:
 so that no generator has to:
 
 - **Declared and structural types.** Objects, enums, and unions get a name and
-  a definition. Primitives, arrays, and maps are written inline. A component
+  a definition. Primitives, arrays, and maps are written inline, except for
+  recursive arrays and maps, which need a name to refer to themselves. A component
   that is only a primitive, or only wraps another schema, is used as what it
   is.
 - **Names.** A component keeps its key. An inline type is named after where
@@ -200,17 +201,25 @@ so that no generator has to:
 - **Usage.** Each type records whether requests, responses, or both use it,
   which strict mode and the breaking-change rules need.
 
-On the current orq.ai schema that is 4,846 declared types (2,705 objects,
-1,599 enums, 542 unions, 180 of them discriminated) and 379 operations, with
-nothing approximated.
+The checked-in `testdata/orq/openapi.json` produces 142 operations and 4,620
+declarations (2,359 objects, 1,661 enums and 600 unions, including 223 with
+discriminators). `TestOrqSchema` checks this snapshot. To inspect another
+revision, run `bartolo sdk model path/to/openapi.json`.
+
+`bartolo sdk diff old.yaml new.yaml --fail-on-breaking` exits nonzero for
+breaking changes and invalid input. It checks all response statuses, parameter
+locations, authentication alternatives and scopes, and language-specific
+method names. Adding an enum value is compatible in the default tolerant
+mode, including on responses. Removing a named value breaks callers that use
+the exported constant.
 
 ## Runtime features, every language
 
 Auth, retries with backoff, timeouts, pagination, SSE streaming, multipart
 upload, typed errors, per-request options, server selection, and request hooks.
 
-The orq.ai schema sets the bar: 355 operations, 219 `oneOf` unions, 110
-discriminators, 7 SSE endpoints, 4 multipart uploads.
+The checked-in orq.ai example includes seven SSE endpoints and five multipart
+uploads.
 
 ## Verification
 

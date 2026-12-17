@@ -36,8 +36,20 @@ object ListWidgetsResponse  # output, #/paths/~1widgets/get/responses/200/conten
 enum ListWidgetsStatus  # input, #/paths/~1widgets/get/parameters/query:status/schema
   string: "active" | "archived"
 
+array NestedList  # unused, #/components/schemas/NestedList
+  element: NestedList
+
 object Orphan  # unused, #/components/schemas/Orphan
   name: string
+
+object Parent  # unused, #/components/schemas/Parent
+  id: string
+  child: ParentChild
+
+object ParentChild  # unused, #/components/schemas/Parent/properties/child
+  id: string
+  child: ParentChild
+  depth: integer
 
 union Shape  # output, #/components/schemas/Shape
   discriminator type
@@ -74,6 +86,9 @@ enum SquareType  # output, #/components/schemas/Square/allOf/1/properties/type
 
 object StreamWidgetEventsResponse  # output, #/paths/~1widgets~1{widget_id}~1events/post/responses/200/content/application~1json/schema
   events: [Event]
+
+map Tree  # unused, #/components/schemas/Tree
+  element: Tree
 
 object UploadFileRequest  # input, #/paths/~1files/post/requestBody/content/multipart~1form-data/schema
   file: string(binary) required

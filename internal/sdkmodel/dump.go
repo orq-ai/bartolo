@@ -66,6 +66,8 @@ func dumpType(w io.Writer, t *Type) {
 	switch t.Kind {
 	case KindObject:
 		dumpObject(w, t)
+	case KindArray, KindMap:
+		fmt.Fprintf(w, "  element: %s\n", spell(t.Elem, true))
 	case KindEnum:
 		values := make([]string, len(t.Values))
 		for i, value := range t.Values {

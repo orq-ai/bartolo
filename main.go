@@ -27,9 +27,9 @@ import (
 	surveyterminal "github.com/AlecAivazis/survey/v2/terminal"
 	"github.com/getkin/kin-openapi/openapi3"
 	bartolocli "github.com/orq-ai/bartolo/cli"
+	"github.com/orq-ai/bartolo/internal/spec"
 	"github.com/orq-ai/bartolo/shorthand"
 	"github.com/spf13/cobra"
-	yamlv3 "gopkg.in/yaml.v3"
 )
 
 //go:embed templates/*
@@ -3350,120 +3350,7 @@ func writeProjectConfig(config *ProjectConfig) {
 }
 
 func loadOpenAPIDocument(data []byte) (*openapi3.T, error) {
-	loader := openapi3.NewLoader()
-
-	// kin-openapi keeps OpenAPI 3.1 numeric exclusive bounds out of Schema.Min/Max,
-	// so rewrite them to the 3.0 boolean form before loading.
-	if normalized, changed, err := normalizeOpenAPI31Data(data); err == nil && changed {
-		if swagger, err := loader.LoadFromData(normalized); err == nil {
-			return swagger, nil
-		}
-	}
-
-	return loader.LoadFromData(data)
-}
-
-func normalizeOpenAPI31Data(data []byte) ([]byte, bool, error) {
-	var decoded interface{}
-	if err := yamlv3.Unmarshal(data, &decoded); err != nil {
-		return nil, false, err
-	}
-
-	normalized, changed := normalizeOpenAPI31Value(decoded)
-	if !changed {
-		return data, false, nil
-	}
-
-	encoded, err := json.Marshal(normalized)
-	if err != nil {
-		return nil, false, err
-	}
-
-	return encoded, true, nil
-}
-
-func normalizeOpenAPI31Value(value interface{}) (interface{}, bool) {
-	switch typed := value.(type) {
-	case map[string]interface{}:
-		changed := false
-		normalized := make(map[string]interface{}, len(typed))
-		for key, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[key] = next
-			changed = changed || nextChanged
-		}
-
-		if numeric, ok := numericJSONValue(normalized["exclusiveMinimum"]); ok {
-			if _, exists := normalized["minimum"]; !exists {
-				normalized["minimum"] = numeric
-			}
-			normalized["exclusiveMinimum"] = true
-			changed = true
-		}
-
-		if numeric, ok := numericJSONValue(normalized["exclusiveMaximum"]); ok {
-			if _, exists := normalized["maximum"]; !exists {
-				normalized["maximum"] = numeric
-			}
-			normalized["exclusiveMaximum"] = true
-			changed = true
-		}
-
-		return normalized, changed
-	case map[interface{}]interface{}:
-		normalized := make(map[string]interface{}, len(typed))
-		changed := false
-		for key, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[fmt.Sprint(key)] = next
-			changed = changed || nextChanged
-		}
-
-		next, nextChanged := normalizeOpenAPI31Value(normalized)
-		return next, changed || nextChanged
-	case []interface{}:
-		changed := false
-		normalized := make([]interface{}, len(typed))
-		for i, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[i] = next
-			changed = changed || nextChanged
-		}
-		return normalized, changed
-	default:
-		return value, false
-	}
-}
-
-func numericJSONValue(value interface{}) (interface{}, bool) {
-	switch typed := value.(type) {
-	case int:
-		return typed, true
-	case int8:
-		return typed, true
-	case int16:
-		return typed, true
-	case int32:
-		return typed, true
-	case int64:
-		return typed, true
-	case uint:
-		return typed, true
-	case uint8:
-		return typed, true
-	case uint16:
-		return typed, true
-	case uint32:
-		return typed, true
-	case uint64:
-		return typed, true
-	case float32:
-		return typed, true
-	case float64:
-		return typed, true
-	default:
-		return nil, false
-	}
+	return spec.Load(data, false)
 }
 
 // loadProjectConfig reads .bartolo.json, or returns nil when there is none. A
@@ -4630,5 +4517,7 @@ func main() {
 	})
 	root.AddCommand(sdkCommand())
 
-	root.Execute()
+	if err := root.Execute(); err != nil {
+		os.Exit(1)
+	}
 }

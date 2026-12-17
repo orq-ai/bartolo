@@ -270,3 +270,21 @@ components:
       type: object
       properties:
         name: { type: string }
+    # Structural types need a declaration when they refer to themselves.
+    Tree:
+      type: object
+      additionalProperties: { $ref: "#/components/schemas/Tree" }
+    NestedList:
+      type: array
+      items: { $ref: "#/components/schemas/NestedList" }
+    # The inline child inherits its own definition through the parent.
+    Parent:
+      type: object
+      properties:
+        id: { type: string }
+        child:
+          allOf:
+            - $ref: "#/components/schemas/Parent"
+            - type: object
+              properties:
+                depth: { type: integer }

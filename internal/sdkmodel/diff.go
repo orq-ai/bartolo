@@ -1,8 +1,9 @@
 package sdkmodel
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -35,7 +36,13 @@ func Diff(old, updated *Model) []Change {
 	d := &differ{}
 	d.operations(old, updated)
 	d.types(old, updated)
-	sort.SliceStable(d.changes, func(i, j int) bool { return d.changes[i].Subject < d.changes[j].Subject })
+	slices.SortFunc(d.changes, func(a, b Change) int {
+		return cmp.Or(
+			strings.Compare(a.Subject, b.Subject),
+			strings.Compare(string(a.Severity), string(b.Severity)),
+			strings.Compare(a.Message, b.Message),
+		)
+	})
 	return d.changes
 }
 
@@ -86,9 +93,9 @@ func (d *differ) operations(old, updated *Model) {
 		}
 		d.params(subject, was, now)
 		d.body(subject, was, now)
-		if a, b := result(was), result(now); a != b {
-			d.add(Breaking, subject, "returns %s, was %s", b, a)
-		}
+		d.responses(subject, was, now)
+		d.overrides(subject, was, now)
+		d.security(subject, was.Security, now.Security)
 		if now.Deprecated && !was.Deprecated {
 			d.add(Compatible, subject, "deprecated")
 		}
@@ -96,28 +103,24 @@ func (d *differ) operations(old, updated *Model) {
 }
 
 func (d *differ) params(subject string, was, now *Operation) {
-	before := map[string]*Param{}
+	type key struct{ in, name string }
+	before := map[key]*Param{}
 	for _, p := range was.Params {
-		before[p.Name] = p
+		before[key{in: p.In, name: p.Name}] = p
 	}
-	after := map[string]*Param{}
 	for _, p := range now.Params {
-		after[p.Name] = p
-		if _, existed := before[p.Name]; existed {
-			continue
-		}
-		if p.Required {
-			d.add(Breaking, subject, "required parameter %q added", p.Name)
+		k := key{in: p.In, name: p.Name}
+		if previous, ok := before[k]; ok {
+			d.param(subject, previous, p)
+			delete(before, k)
+		} else if p.Required {
+			d.add(Breaking, subject, "required %s parameter %q added", p.In, p.Name)
 		} else {
-			d.add(Compatible, subject, "optional parameter %q added", p.Name)
+			d.add(Compatible, subject, "optional %s parameter %q added", p.In, p.Name)
 		}
 	}
-	for name, p := range before {
-		if q, exists := after[name]; exists {
-			d.param(subject, p, q)
-		} else {
-			d.add(Breaking, subject, "parameter %q removed", name)
-		}
+	for _, p := range before {
+		d.add(Breaking, subject, "%s parameter %q removed", p.In, p.Name)
 	}
 }
 
@@ -125,11 +128,12 @@ func (d *differ) params(subject string, was, now *Operation) {
 func (d *differ) param(subject string, was, now *Param) {
 	switch {
 	case signature(was.Type) != signature(now.Type):
-		d.add(Breaking, subject, "parameter %q is %s, was %s", now.Name, signature(now.Type), signature(was.Type))
+		d.add(Breaking, subject, "%s parameter %q is %s, was %s", now.In, now.Name,
+			signature(now.Type), signature(was.Type))
 	case now.Required && !was.Required:
-		d.add(Breaking, subject, "parameter %q is now required", now.Name)
+		d.add(Breaking, subject, "%s parameter %q is now required", now.In, now.Name)
 	case was.Required && !now.Required:
-		d.add(Compatible, subject, "parameter %q is now optional", now.Name)
+		d.add(Compatible, subject, "%s parameter %q is now optional", now.In, now.Name)
 	}
 }
 
@@ -150,19 +154,87 @@ func (d *differ) body(subject string, was, now *Operation) {
 		}
 		if now.Body.Required && !was.Body.Required {
 			d.add(Breaking, subject, "request body is now required")
+		} else if was.Body.Required && !now.Body.Required {
+			d.add(Compatible, subject, "request body is now optional")
 		}
 	}
 }
 
-// result spells out what a call returns: the body of its first successful
-// response.
-func result(op *Operation) string {
-	for _, r := range op.Responses {
-		if r.Success() {
-			return contentSignature(r.Contents)
+// A second success body and a typed error are part of the SDK too.
+func (d *differ) responses(subject string, was, now *Operation) {
+	before := map[string]string{}
+	for _, r := range was.Responses {
+		before[r.Status] = contentSignature(r.Contents)
+	}
+	for _, r := range now.Responses {
+		old, exists := before[r.Status]
+		current := contentSignature(r.Contents)
+		switch {
+		case !exists:
+			d.add(Compatible, subject, "response %s added", r.Status)
+		case current != old:
+			d.add(Breaking, subject, "response %s returns %s, was %s", r.Status, current, old)
+		}
+		delete(before, r.Status)
+	}
+	for status := range before {
+		d.add(Breaking, subject, "response %s removed", status)
+	}
+}
+
+func (d *differ) overrides(subject string, was, now *Operation) {
+	for _, language := range Languages {
+		old, current := was.ForLanguage(language), now.ForLanguage(language)
+		switch {
+		case old == nil && current != nil:
+			d.add(Compatible, subject, "%s method %s added", language, operationKey(current))
+		case old != nil && current == nil:
+			d.add(Breaking, subject, "%s method %s removed", language, operationKey(old))
+		case old != nil && current != nil && operationKey(old) != operationKey(current):
+			d.add(Breaking, subject, "%s method is %s, was %s", language, operationKey(current), operationKey(old))
 		}
 	}
-	return "nothing"
+}
+
+func (d *differ) security(subject string, was, now []SecurityRequirement) {
+	switch {
+	case !acceptsAll(now, was):
+		d.add(Breaking, subject, "authentication requirements tightened")
+	case !acceptsAll(was, now):
+		d.add(Compatible, subject, "authentication requirements relaxed")
+	}
+}
+
+// acceptsAll reports whether each previously valid set of credentials still
+// satisfies at least one alternative, including the anonymous alternative.
+func acceptsAll(current, previous []SecurityRequirement) bool {
+	if len(current) == 0 {
+		return true
+	}
+	if len(previous) == 0 {
+		previous = []SecurityRequirement{{}}
+	}
+	for _, credentials := range previous {
+		if !slices.ContainsFunc(current, credentials.satisfies) {
+			return false
+		}
+	}
+	return true
+}
+
+func (credentials SecurityRequirement) satisfies(required SecurityRequirement) bool {
+	for scheme, scopes := range required {
+		have, ok := credentials[scheme]
+		if !ok {
+			return false
+		}
+		for _, scope := range scopes {
+			if !slices.Contains(have, scope) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func contentSignature(contents []*Content) string {
@@ -201,6 +273,11 @@ func (d *differ) types(old, updated *Model) {
 			d.add(Breaking, subject, "is %s, was %s", now.Kind, was.Kind)
 		case now.Kind == KindObject:
 			d.fields(subject, was, now)
+			d.additional(subject, was, now)
+		case now.Kind == KindArray || now.Kind == KindMap:
+			if a, b := signature(was.Elem), signature(now.Elem); a != b {
+				d.add(Breaking, subject, "element is %s, was %s", b, a)
+			}
 		case now.Kind == KindEnum:
 			d.members(subject, "value", enumValues(was), enumValues(now))
 		case now.Kind == KindUnion:
@@ -236,10 +313,28 @@ func (d *differ) fields(subject string, was, now *Type) {
 	}
 }
 
+func (d *differ) additional(subject string, was, now *Type) {
+	switch {
+	case was.Additional != nil && now.Additional != nil:
+		if a, b := signature(*was.Additional), signature(*now.Additional); a != b {
+			d.add(Breaking, subject, "additional properties are %s, were %s", b, a)
+		}
+	case was.Additional != nil:
+		d.add(Breaking, subject, "additional properties removed")
+	case now.Additional != nil:
+		d.add(Compatible, subject, "additional properties added")
+	case now.Closed && !was.Closed && now.Input:
+		d.add(Breaking, subject, "additional properties forbidden")
+	}
+}
+
 // field compares a field both models have. Whether a change in `required`
 // breaks depends on which side builds the value: the caller for a request
 // type, the API for a response type.
 func (d *differ) field(subject string, owner *Type, was, now *Field) {
+	if a, b := cmp.Or(was.SDKName, was.Name), cmp.Or(now.SDKName, now.Name); a != b {
+		d.add(Breaking, subject, "field %q renamed to %q", a, b)
+	}
 	severity := func(breaks bool) Severity {
 		if breaks {
 			return Breaking

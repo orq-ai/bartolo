@@ -10,7 +10,7 @@ import (
 // references at their targets, tidying unions, marking which types requests
 // and responses use, and ordering the result.
 func (b *builder) finish() {
-	b.eachRef(resolveAlias)
+	b.resolveReferences()
 	b.collapseUnions()
 	for _, t := range b.model.Types {
 		if t.Kind == KindUnion {
@@ -37,6 +37,40 @@ func (b *builder) finish() {
 	sort.Strings(b.model.Warnings)
 }
 
+// A recursive array or map needs a name. Without one, neither a signature
+// nor a generated declaration can ever finish spelling its element type.
+// Repeat after collapsing unions, which can expose another structural cycle.
+func (b *builder) resolveReferences() {
+	b.eachRef(resolveAlias)
+	for _, origin := range sortedKeys(b.resolved) {
+		r := b.resolved[origin]
+		resolveAlias(&r)
+		t := r.Type
+		if !recursiveContainer(t) {
+			continue
+		}
+		t.Origin = origin
+		t.Name = b.names.name(origin, origin[strings.LastIndex(origin, "/")+1:])
+		b.model.Types = append(b.model.Types, t)
+	}
+}
+
+// A named type already terminates the spelling of a reference. Only name
+// a container on the cycle, never another container that points into it.
+func recursiveContainer(start *Type) bool {
+	seen := map[*Type]bool{}
+	for t := start; t != nil && !t.Declared(); t = t.Elem.Type {
+		if t.Kind != KindArray && t.Kind != KindMap {
+			return false
+		}
+		if seen[t] {
+			return t == start
+		}
+		seen[t] = true
+	}
+	return false
+}
+
 // collapseUnions merges the variants of each union that are one type, and
 // replaces a union left with a single variant by that variant: `oneOf` of a
 // date-time string and a date-time string is a date-time string. Collapsing
@@ -59,7 +93,7 @@ func (b *builder) collapseUnions() {
 		}
 		b.model.Types = kept
 		if changed {
-			b.eachRef(resolveAlias)
+			b.resolveReferences()
 		}
 	}
 }

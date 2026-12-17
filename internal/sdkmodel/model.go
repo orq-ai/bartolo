@@ -51,8 +51,8 @@ type SecurityScheme struct {
 type Kind string
 
 // The kinds of Type. Object, Enum, and Union are declared: they have a name
-// and a generator emits a definition for each. The rest are structural and
-// written inline wherever they are used.
+// and a generator emits a definition for each. Maps and arrays are declared
+// only to express recursion. The rest are written inline.
 const (
 	KindString  Kind = "string"
 	KindInteger Kind = "integer"
@@ -185,13 +185,37 @@ type Operation struct {
 	Responses []*Response
 	// Timeout overrides Model.Timeout, zero when the operation sets none.
 	Timeout time.Duration
-	// Security names the schemes that may authenticate the call. Public
-	// reports that the operation explicitly needs none.
-	Security []string
+	// Security lists alternatives in preference order. All schemes in one
+	// requirement must be satisfied together. An empty requirement permits
+	// anonymous access. Public records an explicit security: [].
+	Security []SecurityRequirement
 	Public   bool
 	// Overrides holds per-language settings (x-sdk-<language>), keyed by
 	// language.
 	Overrides map[string]Override
+}
+
+// SecurityRequirement maps each required scheme to its scopes.
+type SecurityRequirement map[string][]string
+
+// ForLanguage applies overrides without mutating the shared model. It returns
+// nil for operations excluded from this language.
+func (op *Operation) ForLanguage(language string) *Operation {
+	override, ok := op.Overrides[language]
+	if !ok {
+		return op
+	}
+	if override.Ignore {
+		return nil
+	}
+	out := *op
+	if override.Name != "" {
+		out.Name = override.Name
+	}
+	if len(override.Group) > 0 {
+		out.Group = override.Group
+	}
+	return &out
 }
 
 // Override is what one language changes about an operation.

@@ -282,16 +282,9 @@ func (b *builder) security(out *Operation, op *openapi3.Operation) {
 		requirements = *op.Security
 		out.Public = len(requirements) == 0
 	}
-	seen := map[string]bool{}
 	for _, requirement := range requirements {
-		for _, name := range sortedKeys(requirement) {
-			if !seen[name] {
-				seen[name] = true
-				out.Security = append(out.Security, name)
-			}
-		}
+		out.Security = append(out.Security, SecurityRequirement(requirement))
 	}
-	sort.Strings(out.Security)
 }
 
 // timeout reads a timeout annotation, in milliseconds.

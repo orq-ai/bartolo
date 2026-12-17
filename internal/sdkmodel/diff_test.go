@@ -101,7 +101,7 @@ func TestDiff(t *testing.T) {
 				"- {name: limit, in: query, schema: {type: integer}}",
 				"- {name: limit, in: query, schema: {type: integer}}\n        - {name: after, in: query, schema: {type: string}}",
 			},
-			want: []string{`compatible: operation things.list: optional parameter "after" added`},
+			want: []string{`compatible: operation things.list: optional query parameter "after" added`},
 			bump: "minor",
 		},
 		{
@@ -110,7 +110,7 @@ func TestDiff(t *testing.T) {
 				"- {name: limit, in: query, schema: {type: integer}}",
 				"- {name: limit, in: query, required: true, schema: {type: string}}",
 			},
-			want: []string{`breaking: operation things.list: parameter "limit" is string, was integer`},
+			want: []string{`breaking: operation things.list: query parameter "limit" is string, was integer`},
 			bump: "major",
 		},
 		{
@@ -125,7 +125,7 @@ func TestDiff(t *testing.T) {
 				`schema: {type: array, items: {$ref: "#/components/schemas/Thing"}}`,
 				`schema: {$ref: "#/components/schemas/Thing"}`,
 			},
-			want: []string{"breaking: operation things.list: returns Thing, was [Thing]"},
+			want: []string{"breaking: operation things.list: response 200 returns Thing, was [Thing]"},
 			bump: "major",
 		},
 		{
@@ -161,8 +161,8 @@ func TestDiff(t *testing.T) {
 				"oneOf: [{type: string}, {type: integer}]", "oneOf: [{type: string}, {type: boolean}]",
 			},
 			want: []string{
-				"compatible: type ThingSize: variant boolean added",
 				"breaking: type ThingSize: variant integer removed",
+				"compatible: type ThingSize: variant boolean added",
 				`breaking: type ThingState: value "off" removed`,
 			},
 			bump: "major",
