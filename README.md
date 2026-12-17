@@ -1,6 +1,6 @@
 # Bartolo
 
-Bartolo generates a Go CLI, an MCP server and a [Go SDK](docs/go-sdk.md) from one OpenAPI schema. You can ship them together or separately.
+Bartolo generates a Go CLI, an MCP server and SDKs for [Go](docs/go-sdk.md), [TypeScript and Python](docs/sdk-packages.md) from one OpenAPI schema. You can ship them together or separately.
 
 It is designed for teams that want more than a thin REST wrapper. The generated CLIs are readable for humans, stable for agents, and practical to ship inside real product workflows.
 
@@ -213,18 +213,31 @@ Some operations are not bridged as tools and are reported (with reasons) in the 
 - `deprecated: true` operations.
 - Operations marked `x-bartolo-mcp-ignore` (or the legacy `x-mcp-ignore`).
 
-Cookie parameters are not exposed as MCP tool arguments. The Go SDK supports cookie parameters.
+Cookie parameters are not exposed as MCP tool arguments. Native SDKs support cookie parameters.
 
 ## Go SDK
 
 Generate a standalone Go module in one command. The generated library uses only the Go standard library and requires Go 1.24 or newer.
 
 ```sh
-bartolo sdk generate openapi.yaml --module example.com/acme-go --package acme --output sdk/go
+bartolo sdk generate openapi.yaml --language go --module example.com/acme-go --package acme --output sdk/go
 (cd sdk/go && go test ./...)
 ```
 
 The client includes typed requests and responses, nested services, authentication, retries, pagination, streaming, multipart uploads and typed API errors. Add your own methods alongside generated files. See the [Go SDK guide](docs/go-sdk.md) for a working example and [the SDK plan](docs/sdk-generation.md) for model inspection and compatibility checks.
+
+## TypeScript and Python SDKs
+
+Generate both packages together or use `bartolo sdk generate openapi.yaml --language typescript` or `--language python` for a single target.
+
+```sh
+bartolo init acme --sdk-languages typescript,python
+bartolo generate openapi.yaml
+(cd sdk/typescript && npm install && npm run build)
+python3 -m pip wheel --no-deps --wheel-dir dist ./sdk/python
+```
+
+The [package guide](docs/sdk-packages.md) covers typed clients, sync and async Python methods, streaming, pagination and customization. To preserve the published Orq SDK signatures, models and integrations, [import a release contract](docs/sdk-packages.md#migrate-a-published-sdk) with `bartolo sdk lock`.
 
 ## Generation Targets
 
@@ -234,7 +247,7 @@ Choose targets in the interactive wizard or pass a comma-separated list to `init
 bartolo init my-cli --targets cli
 bartolo init my-mcp --targets mcp
 bartolo init my-sdk --targets sdk --module-path example.com/my-sdk
-bartolo init my-app --targets cli,mcp,sdk
+bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python
 ```
 
 The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}` or `"sdk": {}` to use the corresponding defaults. Omit a block to disable that target.
@@ -242,7 +255,7 @@ The project records each enabled target as a block in `.bartolo.json`. Set `"cli
 - **cli + mcp** (default) generates CLI commands and an `mcp` subcommand.
 - **cli only** omits `mcp_tools.go` and the `mcp` command. `go mod tidy` prunes the MCP SDK dependency.
 - **mcp only** generates a standalone MCP server. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential setup.
-- **sdk** generates a Go module under `sdk/go` by default. SDK-only projects skip CLI scaffolding. When combining targets, configure the SDK module and package under `sdk.languages.go`.
+- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of `go`, `typescript` and `python`. SDK-only projects skip CLI scaffolding.
 
 The next successful `generate` or `sync` migrates a legacy `targets` list to blocks. If a block is present but its target is absent from the list, add the target or remove the block. Projects with neither a list nor any blocks get both CLI and MCP. A project with only an `mcp` block generates only MCP. Add `"cli": {}` to keep both.
 
@@ -514,6 +527,8 @@ make verify
 
 - `make smoke` builds Bartolo, scaffolds a fresh temporary CLI, generates commands, and confirms the result builds.
 - `make test-sdk` regenerates, tests and vets isolated Go SDK modules, including the checked-in orq.ai schema.
+- `make test-sdk-packages` exercises native TypeScript and Python clients with mock transports.
+- `make test-sdk-compatibility` compares packed candidates against the pinned npm and PyPI releases using isolated consumers and a local HTTP server.
 - `make verify` runs smoke, the full Go test suite and `make test-sdk`.
 
 ## Releasing
@@ -591,4 +606,4 @@ decision come from one binary.
 
 ## Positioning
 
-Use the CLI for interactive work and scripts, the MCP server for tools, and the Go SDK for typed application code. Each target has its own naming and selection rules so they can evolve independently against the same API.
+Use the CLI for interactive work and scripts, the MCP server for tools, and SDKs for typed application code. Each target has its own naming and selection rules so they can evolve independently against the same API.

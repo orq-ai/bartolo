@@ -1,6 +1,6 @@
 # Rust SDK proposal
 
-Bartolo currently generates [Go SDKs](go-sdk.md). The design below describes
+Bartolo generates [Go](go-sdk.md), [TypeScript and Python](sdk-packages.md) SDKs. The design below describes
 a future Rust target. The current CLI rejects a `rust` language block.
 The first milestone is a small, compilable crate that exercises the same
 [widget schema](../internal/sdkmodel/testdata/fixture.yaml) as Go.

@@ -5,12 +5,13 @@ The generated library requires Go 1.24 or newer. From a Bartolo checkout,
 try the [widgets fixture](../internal/sdkmodel/testdata/fixture.yaml).
 
 ```sh
-go run . sdk generate internal/sdkmodel/testdata/fixture.yaml \
+go run . sdk generate internal/sdkmodel/testdata/fixture.yaml --language go \
   --module example.com/fixture --package demo --output ./widgets-go
 (cd widgets-go && go test ./... && go doc WidgetsService)
 ```
 
-With Bartolo installed, use `bartolo sdk generate` and your own schema.
+With Bartolo installed, use `bartolo sdk generate openapi.yaml --language go`.
+For multi-language projects, see the [package guide](sdk-packages.md).
 This command reads the current project's SDK settings when present. Its
 flags apply to this run only. It leaves the project config, CLI and MCP
 output alone.

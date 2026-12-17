@@ -1,18 +1,21 @@
 # SDK generation plan
 
-Phases 1 and 2 are implemented. Start with the [Go SDK guide](go-sdk.md)
-to generate a standalone client, configure an existing project or add a custom
-method. The [Rust SDK design](rust-sdk.md) is a proposal.
+Bartolo generates [Go](go-sdk.md), [TypeScript and Python](sdk-packages.md)
+clients. For the Orq replacement workflow, start with
+[migrating a published SDK](sdk-packages.md#migrate-a-published-sdk).
+The [Rust SDK design](rust-sdk.md) is a proposal.
 
 ```sh
 bartolo sdk model openapi.yaml
 bartolo sdk diff old.yaml new.yaml --fail-on-breaking
-bartolo sdk generate openapi.yaml --module example.com/acme-go --package acme
+bartolo sdk generate openapi.yaml --language go --module example.com/acme-go --package acme
+bartolo sdk generate openapi.yaml --language typescript
+bartolo sdk generate openapi.yaml --language python
 ```
 
 The same OpenAPI schema drives the CLI, MCP server and SDK. The first SDK
-consumer is the orq.ai API. Replacing the existing TypeScript and Python
-libraries depends on a later compatibility check against their public APIs.
+consumer is the orq.ai API. CI compares newly packed TypeScript and Python
+clients with `@orq-ai/node` and `orq-ai-sdk` version `4.19.18`.
 
 ## Goals
 
@@ -25,19 +28,19 @@ libraries depends on a later compatibility check against their public APIs.
 
 | Decision | Choice |
 | --- | --- |
-| Languages | Go is available. TypeScript and Python are planned. Rust is under consideration. All use the shared model. |
-| Speakeasy compatibility | Target matching method names, groups, parameters and exported type names for TypeScript and Python. |
-| Response validation | Types only, with tolerant parsing. A strict mode (zod, strict pydantic) comes later, opt-in. |
+| Languages | Go, TypeScript and Python use the shared model. Rust remains a proposal. |
+| Speakeasy compatibility | An optional release lock preserves published SDK names, call signatures, model modules and codecs. |
+| Response validation | Native TypeScript uses static types. Python uses Pydantic. Migrated clients retain the published Zod or Pydantic codecs. |
 | Annotations | `x-sdk-*` first, `x-speakeasy-*` as fallback. |
 | Hand-written code | Keep custom methods and libraries inside the SDK, in user-owned files. |
 | Prerelease SDKs | Same flow as the MCP repository's `staging` branch. |
-| Config | Enable each target with a block in `.bartolo.json`. Use `sdk.languages.go` for Go settings. |
+| Config | Enable each target with a block in `.bartolo.json`. Language settings live under `sdk.languages`. |
 | `sdk-factory` | Superseded prototype. |
 
 ## Configuration
 
-Each block enables a target. An empty block uses its defaults. Only Go is
-available for SDK generation. Unknown language keys fail validation.
+Each block enables a target. An empty `sdk` block selects Go. Unknown
+language keys fail validation.
 
 ```json
 {
@@ -48,18 +51,23 @@ available for SDK generation. Unknown language keys fail validation.
   "sdk": {
     "name": "orq",
     "languages": {
-      "go": { "module": "github.com/orq-ai/orq-go", "output": "../orq-go" }
+      "go": { "module": "github.com/orq-ai/orq-go", "output": "../orq-go" },
+      "typescript": { "package": "@orq-ai/node" },
+      "python": { "package": "orq_ai_sdk", "distribution": "orq-ai-sdk" }
     }
   }
 }
 ```
 
-Use `bartolo init --targets cli,mcp,sdk` to enable all three. Each successful
+This example generates new clients with native signatures. Use
+`bartolo init orq --targets cli,mcp,sdk --sdk-languages go,typescript,python`
+to enable all targets. Each successful
 `generate` or `sync` migrates a legacy `targets` list to blocks and preserves
 the settings of enabled targets. If the list omits a configured block,
 Bartolo stops before writing. Add the target to the list or remove the block.
 Without a list or any blocks, the default is CLI and MCP. An `mcp` block by
-itself now means MCP only. Add `"cli": {}` to generate both.
+itself now means MCP only. Bartolo warns before removing previously generated
+CLI commands in that migration. Add `"cli": {}` to generate both.
 
 The `commands` filter, `x-bartolo-group` nesting and `x-bartolo-beta` markers
 remain specific to command generation and help. For SDKs, use `sdk.operations`
@@ -74,7 +82,7 @@ Speakeasy equivalent.
 | Annotation | Falls back to | Purpose |
 | --- | --- | --- |
 | `x-sdk-group` | `x-speakeasy-group` | Service path as a dotted string or list |
-| `x-sdk-name` | `x-speakeasy-name-override` | SDK name for a method or field |
+| `x-sdk-name` | `x-speakeasy-name-override` | SDK name for a method, parameter or field |
 | `x-sdk-type` | `x-speakeasy-type-override` | Use `any` for an untyped schema. Other overrides produce a warning and fall back to `any`. |
 | `x-sdk-ignore` | `x-speakeasy-ignore` | Omit from the SDK |
 | `x-sdk-sse-sentinel` | `x-speakeasy-sse-sentinel` | Payload that ends an event stream |
@@ -105,28 +113,18 @@ from every surface, the SDK included.
 
 ## Type-name compatibility
 
-`orq-node` exports about 6,500 types and `orq-python` about 3,000 pydantic
-models with a `TypedDict` twin each. Many names come from Speakeasy's collision
-handling, for example
-`CreatePromptResponseFormatPromptsResponse200ApplicationJSONResponseBodyType`.
-Those names depend on the order Speakeasy met the schemas in, so no clean
-algorithm reproduces them. A proposed lock file would preserve these names.
+For new clients, pin individual type names with `type_names` keyed by the
+origins printed by `bartolo sdk model`. To preserve an existing Orq SDK,
+`bartolo sdk lock` captures its public bindings and the trusted model,
+transport and integration sources they need. The resulting directory is
+versioned as code by the SDK owner. It contains no endpoint implementations.
 
-1. `bartolo sdk lock --from <existing sdk>` reads the current SDK's exports and
-   records, per schema location, the name each type has today.
-2. The generator uses the locked name for every schema location in the file,
-   and its own readable naming for new ones.
-3. The lock file is committed in the SDK repository. A name in it never changes
-   unless someone edits it.
-
-The lock command and compatibility gate are planned. Go already accepts
-explicit `type_names` overrides keyed by the origins in `bartolo sdk model`.
-
-The proposed Python client keeps Pydantic models because callers use them by
-name. By default it accepts unknown fields and enum values. Strict mode turns
-that tolerance off. The TypeScript proposal keeps types by default and
-exports Zod schemas such as `Foo$inboundSchema` only in strict mode. The
-compatibility gate must account for these exports before release.
+`internal/sdkcompat` renders services and calls from the release bindings
+and current OpenAPI routes. Fingerprints guard published operations and
+the models reachable from them. New operations use the native renderer.
+Changes to locked graphs require explicit review, even for an additive field.
+The [migration guide](sdk-packages.md#migrate-a-published-sdk) describes
+the supported profile and the release comparison.
 
 ## Hand-written code
 
@@ -137,8 +135,9 @@ Subpackages and dependencies remain under the user's control. The
 [example custom method](../internal/sdkgen/testdata/custom.go) is compiled
 and tested again after regeneration.
 
-Future compatibility checks should include exports from hand-written
-integrations, such as the ones in `orq-node`.
+For TypeScript and Python, keep custom modules beside generated sources.
+The compatibility check compares Node's LangChain exports and verifies
+that Python integration modules are preserved in the candidate wheel.
 
 ## Phases
 
@@ -147,13 +146,13 @@ integrations, such as the ones in `orq-node`.
 2. **Go SDK** (implemented). `internal/sdkgen` resolves settings and writes
    output. `internal/gosdk` renders a standalone module from the model and
    includes the tested HTTP runtime from `internal/gosdk/runtime`.
-3. **TypeScript SDK.** Replaces `orq-node`.
-4. **Python SDK.** Replaces `orq-python` with Pydantic models, sync and async
-   clients.
-5. **Compatibility gate.** A tool diffs a generated SDK's public surface
-   (methods, parameters, exported types) against the current Speakeasy SDK.
-   Unexplained differences fail CI.
-6. **Release.** Each SDK repository gets the schema-sync workflow the MCP
+3. **TypeScript SDK** (implemented). `internal/sdkclient` renders models,
+   nested services, a Fetch runtime and an npm package.
+4. **Python SDK** (implemented). The same package renders a Python distribution
+   with Pydantic models, `TypedDict` inputs and sync and async HTTPX clients.
+5. **Compatibility gate** (implemented for Orq 4.19.18). CI builds isolated
+   packages and checks declarations, requests, errors and unchanged consumers.
+6. **Release** (planned). Each SDK repository gets the schema-sync workflow the MCP
    repository uses, plus the breaking-change diff as a version guard.
    Prereleases use a `staging` branch regenerated from the prerelease schema.
 
@@ -169,7 +168,7 @@ integrations, such as the ones in `orq-node`.
 - **Names.** A component keeps its key. An inline type is named after where
   it sits. Typical names include `<Operation>Request`, `<Operation>Response`, `<Parent><Property>`,
   `<Union><value that selects the variant>`. Each name is recorded under the
-  schema's location, which is the key the lock file uses.
+  schema's location, which is the key used in `type_names`.
 - **Nullability and presence.** Each use of a type records its nullability.
   Each field also records whether it is required. `type: [X, "null"]`, `nullable: true`,
   a null enum member, and `anyOf: [X, null]` all mean a nullable `X`.
@@ -188,7 +187,8 @@ discriminators). `TestOrqSchema` checks this snapshot. To inspect another
 revision, run `bartolo sdk model path/to/openapi.json`. The 379-operation
 snapshot used in planning produced 4,838 declarations (2,705 objects, 1,599
 enums and 534 unions, including 180 with discriminators). Counts depend on
-the input schema.
+the input schema. The SDK release tested by `make test-sdk-compatibility`
+contains 398 operations and is fetched by checksum during the test.
 
 `bartolo sdk diff old.yaml new.yaml --fail-on-breaking` exits nonzero for
 breaking changes and invalid input. It checks all response statuses, parameter
@@ -197,10 +197,12 @@ method names. Adding an enum value is compatible in the default tolerant
 mode, including on responses. Removing a named value breaks callers that use
 the exported constant.
 
-## Runtime features, every language
+## Runtime features
 
-Auth, retries with backoff, timeouts, pagination, SSE streaming, multipart
-upload, typed errors, per-request options, server selection, and request hooks.
+Native clients support authentication, retries with backoff, timeouts, cursor
+pagination, SSE, JSON Lines, multipart upload, API errors, per-request
+options and a base URL override. Go exposes hooks. TypeScript and Python
+accept injected transports. Migrated operations retain their published APIs.
 
 The checked-in orq.ai example includes seven SSE endpoints and five multipart
 uploads.
@@ -216,5 +218,10 @@ uploads.
 - `BARTOLO_SDK_SPEC=/absolute/path/to/openapi.yaml make test-sdk` adds a
   local schema without copying it into the repository. Set `BARTOLO_SDK_RACE=1`
   to enable the race detector in the fixture consumers.
-- Review golden changes with `go test ./internal/sdkgen -update` and
-  `git diff`. TypeScript and Python will also need the compatibility gate.
+- `make test-sdk-packages` exercises native TypeScript and Python clients.
+- `make test-sdk-compatibility` builds the full release schema with and
+  without locks. It compares 398 Node methods and standalone functions,
+  5,008 exported TypeScript declarations, 796 Python methods and 9,140
+  Python model exports. It also checks runtime exports, HTTP behavior and
+  new operations as described in the [package guide](sdk-packages.md#verify-replacement-candidates).
+- Review golden changes with `go test ./internal/sdkgen -update` and `git diff`.
