@@ -72,6 +72,9 @@ func (g *generator) wire(op *method) operation {
 				case "apiKey":
 					c.In, c.Name = scheme.In, scheme.ParamName
 				case "http", "oauth2", "openIdConnect":
+					if scheme.Type == "http" && !strings.EqualFold(scheme.Scheme, "basic") && !strings.EqualFold(scheme.Scheme, "bearer") {
+						continue
+					}
 					c.In, c.Name = "header", "Authorization"
 					c.Scheme = "Bearer"
 					if strings.EqualFold(scheme.Scheme, "basic") {

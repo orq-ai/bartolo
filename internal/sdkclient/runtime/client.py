@@ -5,8 +5,9 @@ import base64
 import json
 import time
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from functools import lru_cache
-from typing import Any, AsyncIterator, Callable, Generic, Iterator, Mapping, TypeVar
+from typing import Any, AsyncIterator, Callable, Iterator, Mapping
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
@@ -15,7 +16,6 @@ from pydantic import TypeAdapter
 from . import models
 
 UNSET: Any = object()
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -24,13 +24,6 @@ class RequestOptions:
     headers: Mapping[str, str] | None = None
     timeout_ms: int | None = None
     retries: int | None = None
-
-
-@dataclass(frozen=True)
-class ServerEvent(Generic[T]):
-    data: T
-    event: str | None
-    id: str | None
 
 
 class APIError(Exception):
@@ -95,7 +88,9 @@ def _body(content: dict, value: Any, headers: httpx.Headers) -> dict:
         return {"files": files}
     headers["content-type"] = content["media"]
     if encoding == "json":
-        return {"content": json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()}
+        return {
+            "content": json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        }
     if encoding == "form":
         return {"data": value}
     return {"content": value}
@@ -108,6 +103,7 @@ class _Decoder:
         self.data: list[str] = []
         self.event: str | None = None
         self.id: str | None = None
+        self.retry: int | None = None
         self.done = False
 
     def feed(self, line: str) -> Any:
@@ -122,8 +118,10 @@ class _Decoder:
                 self.data.append(value)
             elif key == "event":
                 self.event = value
-            elif key == "id":
+            elif key == "id" and "\0" not in value:
                 self.id = value
+            elif key == "retry" and value.isascii() and value.isdigit():
+                self.retry = int(value)
             return UNSET
         if not self.data:
             self.event = None
@@ -139,9 +137,17 @@ class _Decoder:
             if self.media["encoding"] == "json-lines":
                 raise
             value = raw
-        payload = _adapter(self.typ).validate_python(value)
         event, self.event = self.event, None
-        return ServerEvent(payload, event, self.id) if self.media.get("envelope") else payload
+        if self.media.get("envelope"):
+            frame = {"data": value}
+            if event:
+                frame["event"] = event
+            if self.id:
+                frame["id"] = self.id
+            if self.retry is not None:
+                frame["retry"] = self.retry
+            value = frame
+        return _adapter(self.typ).validate_python(value)
 
     def read(self, response: httpx.Response) -> Iterator:
         try:
@@ -191,12 +197,35 @@ def _decode(response: httpx.Response, media: dict, typ: Any) -> Any:
     return response.content
 
 
+def _retry_delay(response: httpx.Response, attempt: int) -> float | None:
+    if response.status_code not in (408, 429, 500, 502, 503, 504):
+        return None
+    header = response.headers.get("retry-after", "").strip()
+    if header:
+        try:
+            if header.isascii() and header.isdigit():
+                delay = float(header)
+            else:
+                delay = parsedate_to_datetime(header).timestamp() - time.time()
+            return None if delay > 60 else max(0, delay)
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
+    return min(0.1 * 2 ** min(attempt, 6), 5)
+
+
 class Runtime:
     def __init__(
-        self, api_key: str | Callable[[], str] | None, server_url: str, user_agent: str,
-        credentials: Mapping[str, str] | None, headers: Mapping[str, str] | None,
-        timeout_ms: int | None, default_timeout: int, retries: int,
-        client: httpx.Client | None, async_client: httpx.AsyncClient | None,
+        self,
+        api_key: str | Callable[[], str] | None,
+        server_url: str,
+        user_agent: str,
+        credentials: Mapping[str, str] | None,
+        headers: Mapping[str, str] | None,
+        timeout_ms: int | None,
+        default_timeout: int,
+        retries: int,
+        client: httpx.Client | None,
+        async_client: httpx.AsyncClient | None,
     ):
         self.api_key = api_key
         self.server_url = server_url
@@ -259,7 +288,9 @@ class Runtime:
         if "{" in path or "}" in path:
             raise ValueError("Unresolved path parameter")
         for group in op.get("security", [[]]):
-            if not all(c["in"] and (c["id"] in self.credentials or (len(group) == 1 and self.api_key)) for c in group):
+            if not all(
+                c["in"] and (c["id"] in self.credentials or (len(group) == 1 and self.api_key)) for c in group
+            ):
                 continue
             for c in group:
                 token = self.credentials.get(c["id"]) or self.api_key
@@ -291,8 +322,14 @@ class Runtime:
         if op["method"] not in ("GET", "HEAD", "OPTIONS", "PUT", "DELETE"):
             retries = 0
         url = urlunsplit((base.scheme, base.netloc, base.path.rstrip("/") + path, "", ""))
-        kwargs = dict(method=op["method"], url=url, headers=headers, params=query,
-                      timeout=timeout / 1000 if timeout else None, **body)
+        kwargs = dict(
+            method=op["method"],
+            url=url,
+            headers=headers,
+            params=query,
+            timeout=timeout / 1000 if timeout else None,
+            **body,
+        )
         return kwargs, max(0, retries)
 
     def call(self, op: dict, args: dict, types: dict, options: RequestOptions | None) -> Any:
@@ -301,10 +338,11 @@ class Runtime:
             self.client = httpx.Client()
         for attempt in range(retries + 1):
             response = self.client.send(self.client.build_request(**kwargs), stream=True)
-            if attempt >= retries or response.status_code not in (429, 500, 502, 503, 504):
+            delay = _retry_delay(response, attempt)
+            if attempt >= retries or delay is None:
                 break
             response.close()
-            time.sleep(min(0.1 * 2 ** attempt, 5))
+            time.sleep(delay)
         media, typ = _result(op, types, response)
         if response.is_success and media.get("encoding") in ("event-stream", "json-lines"):
             return _Decoder(media, typ).read(response)
@@ -320,10 +358,11 @@ class Runtime:
             self.async_client = httpx.AsyncClient()
         for attempt in range(retries + 1):
             response = await self.async_client.send(self.async_client.build_request(**kwargs), stream=True)
-            if attempt >= retries or response.status_code not in (429, 500, 502, 503, 504):
+            delay = _retry_delay(response, attempt)
+            if attempt >= retries or delay is None:
                 break
             await response.aclose()
-            await asyncio.sleep(min(0.1 * 2 ** attempt, 5))
+            await asyncio.sleep(delay)
         media, typ = _result(op, types, response)
         if response.is_success and media.get("encoding") in ("event-stream", "json-lines"):
             return _Decoder(media, typ).read_async(response)

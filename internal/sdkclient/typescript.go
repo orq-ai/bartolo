@@ -1,7 +1,9 @@
 package sdkclient
 
 import (
+	"bytes"
 	_ "embed"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -12,6 +14,18 @@ import (
 //go:embed runtime/client.ts
 var tsRuntime string
 
+// PackageJSON produces an editable manifest on the first generation.
+func PackageJSON(pkg map[string]any) []byte {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(pkg); err != nil {
+		panic(err)
+	}
+	return out.Bytes()
+}
+
 func (g *generator) typescript() map[string][]byte {
 	pkg := map[string]any{
 		"name": g.Package, "version": g.Version, "main": "./dist/index.js", "types": "./dist/index.d.ts",
@@ -21,7 +35,7 @@ func (g *generator) typescript() map[string][]byte {
 		"devDependencies": map[string]string{"typescript": "^5.9.3"},
 	}
 	files := map[string][]byte{
-		"package.json": []byte(literal(pkg) + "\n"),
+		"package.json": PackageJSON(pkg),
 		"tsconfig.json": []byte(`{
   "compilerOptions": {
     "target": "ES2022", "module": "Node16", "moduleResolution": "Node16",
@@ -33,15 +47,17 @@ func (g *generator) typescript() map[string][]byte {
 `),
 		"src/index.ts": []byte(TSHeader + `export * from "./client.js";
 export * from "./models.js";
-export { APIError, type ClientOptions, type RequestOptions, type ServerEvent } from "./runtime.js";
+export { APIError, type ClientOptions, type RequestOptions } from "./runtime.js";
 `),
 		"src/runtime.ts": []byte(TSHeader + tsRuntime),
 	}
 	var models, client source
 	models.WriteString(TSHeader)
+	// APIs returning only primitives still need an importable module.
+	models.line("export {};")
 	client.WriteString(TSHeader)
 	client.line(`import type * as models from "./models.js";`)
-	client.line(`import { Runtime, type ClientOptions, type RequestOptions, type ServerEvent, type Codecs } from "./runtime.js";`)
+	client.line(`import { Runtime, type ClientOptions, type RequestOptions, type Codecs } from "./runtime.js";`)
 	codecs := map[string]any{}
 	for _, t := range g.model.Types {
 		g.tsDeclaration(&models, t, codecs)
@@ -201,6 +217,9 @@ func (g *generator) tsService(b *source, s *service) {
 		b.line("  %s(%soptions: RequestOptions = {}): Promise<%s> {", m.name, arg, tsUnion(returns))
 		b.line("    return this.runtime.call(%s, %s, options);", literal(g.wire(m)), value)
 		b.line("  }")
+		if m.page != nil {
+			g.tsPagination(b, m, arg, tsUnion(returns))
+		}
 	}
 	b.line("}")
 }
@@ -220,9 +239,6 @@ func (g *generator) tsContent(c *sdkmodel.Content, input bool) string {
 	}
 	typ := g.tsRef(c.Type, "models.")
 	if streaming(c) {
-		if c.Envelope {
-			typ = "ServerEvent<" + typ + ">"
-		}
 		typ = "AsyncIterable<" + typ + ">"
 	}
 	return typ

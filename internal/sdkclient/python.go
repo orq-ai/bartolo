@@ -35,7 +35,7 @@ where = ["src"]
 		pkg + "py.typed": {},
 		pkg + "__init__.py": []byte(PyHeader + fmt.Sprintf(`from . import models as models
 from .client import %s as %s
-from ._runtime import APIError as APIError, RequestOptions as RequestOptions, ServerEvent as ServerEvent
+from ._runtime import APIError as APIError, RequestOptions as RequestOptions
 
 __version__ = %s
 `, g.ClientName, g.ClientName, literal(g.Version))),
@@ -58,7 +58,7 @@ from typing import Any, AsyncIterator, Callable, Iterator, Mapping, Optional, Un
 import httpx
 
 from . import models
-from ._runtime import RequestOptions, Runtime, ServerEvent, UNSET
+from ._runtime import RequestOptions, Runtime, UNSET
 `)
 	var exports []string
 	for _, t := range g.model.Types {
@@ -279,9 +279,6 @@ func (g *generator) pyMethod(b *source, s *service, m *method, async bool) {
 		typ := g.pyContent(c, false)
 		types = append(types, literal(status)+": "+typ)
 		if streaming(c) {
-			if c.Envelope {
-				typ = "ServerEvent[" + typ + "]"
-			}
 			typ = iterator + "[" + typ + "]"
 		}
 		returns = append(returns, typ)
@@ -293,6 +290,9 @@ func (g *generator) pyMethod(b *source, s *service, m *method, async bool) {
 	b.line("        %s", literal(summary(m.op)))
 	b.line("        return %sself._runtime.call%s(", await, suffix)
 	b.line("            _%s_%s, {%s},\n            {%s}, options,\n        )", s.class, m.name, strings.Join(args, ", "), strings.Join(types, ", "))
+	if m.page != nil {
+		g.pyPagination(b, m, prefix, suffix, await, iterator, pyUnion(returns))
+	}
 }
 
 func (g *generator) pyContent(c *sdkmodel.Content, input bool) string {

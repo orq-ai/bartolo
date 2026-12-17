@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/orq-ai/bartolo/internal/sdkmodel"
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -34,7 +35,8 @@ var (
 	identifier   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 	npmName      = regexp.MustCompile(`^(@[a-z0-9][a-z0-9_.-]*/)?[a-z0-9][a-z0-9_.-]*$`)
 	distribution = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?$`)
-	version      = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+([+-][A-Za-z0-9.-]+)?$`)
+	npmVersion   = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+([-+].+)?$`)
+	pyVersion    = regexp.MustCompile(`(?i)^[0-9]+[.][0-9]+[.][0-9]+([.-]?(a|b|rc)[0-9]+)?([.]post[0-9]+)?([.]dev[0-9]+)?([+][a-z0-9]+([.-][a-z0-9]+)*)?$`)
 	initialism   = regexp.MustCompile(`([A-Z]+)([A-Z][a-z])`)
 	capitals     = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 	separators   = regexp.MustCompile(`[^a-zA-Z0-9]+`)
@@ -60,17 +62,23 @@ func (s scope) claim(base string) string {
 }
 
 var pythonKeywords = reserve("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield")
+var tsKeywords = reserve("abstract any arguments await boolean break case catch class const continue debugger declare default delete do else enum eval export extends false finally for function if implements import in instanceof interface let module namespace never new null number object package private protected public return static string super switch symbol this throw true try typeof undefined unknown var void while with yield")
 var modelMembers = reserve("copy dict json schema validate construct from_orm parse_file parse_obj parse_raw schema_json update_forward_refs model_config model_fields model_extra model_dump model_dump_json model_validate model_validate_json model_json_schema model_post_init model_copy model_rebuild model_construct model_fields_set model_computed_fields")
-var runtimeNames = reserve("APIError BaseModel ConfigDict Field Literal TypedDict NotRequired Optional Union TypeAlias Any Iterator AsyncIterator TypeAdapter CallOptions ClientOptions Service RequestOptions Runtime Record Date Uint8Array Uint8ClampedArray Blob File Promise Array AsyncIterable Request Response ReadableStream Object String Number JSON URL Error Map Set Headers Self str int float bool bytes list tuple dict set type object models httpx typing")
+var runtimeNames = reserve("APIError BaseModel ConfigDict Field Literal TypedDict NotRequired Optional Union TypeAliasType Any Iterator AsyncIterator TypeAdapter Callable Mapping Codecs ClientOptions Service RequestOptions Runtime Record Date Uint8Array Blob File Promise Array AsyncIterable Request Response ReadableStream Object String Number JSON URL Error Map Set Headers UNSET str int float bool bytes list tuple dict set type object models httpx typing json")
 
 func (o Options) Check() error {
+	keywords := pythonKeywords
 	switch o.Language {
 	case TypeScript:
+		keywords = tsKeywords
 		if !npmName.MatchString(o.Package) || len(o.Package) > 214 || o.Package == "node_modules" {
 			return fmt.Errorf("invalid npm package %q", o.Package)
 		}
 		if o.Distribution != "" {
 			return fmt.Errorf("distribution is only supported for Python")
+		}
+		if !npmVersion.MatchString(o.Version) || !semver.IsValid("v"+o.Version) {
+			return fmt.Errorf("invalid npm package version %q", o.Version)
 		}
 	case Python:
 		if !identifier.MatchString(o.Package) || pythonKeywords[o.Package] {
@@ -79,20 +87,21 @@ func (o Options) Check() error {
 		if !distribution.MatchString(o.Distribution) {
 			return fmt.Errorf("invalid Python distribution %q", o.Distribution)
 		}
+		if !pyVersion.MatchString(o.Version) {
+			return fmt.Errorf("invalid Python package version %q", o.Version)
+		}
 	default:
 		return fmt.Errorf("unsupported SDK language %q", o.Language)
 	}
-	if !version.MatchString(o.Version) {
-		return fmt.Errorf("invalid package version %q", o.Version)
-	}
 	reserved := maps.Clone(runtimeNames)
-	if !identifier.MatchString(o.ClientName) || reserved[o.ClientName] || pythonKeywords[o.ClientName] {
+	maps.Copy(reserved, keywords)
+	if !identifier.MatchString(o.ClientName) || reserved[o.ClientName] {
 		return fmt.Errorf("invalid client_name %q", o.ClientName)
 	}
 	reserved[o.ClientName] = true
 	for _, origin := range slices.Sorted(maps.Keys(o.TypeNames)) {
 		name := o.TypeNames[origin]
-		if !identifier.MatchString(name) || pythonKeywords[name] || reserved[name] {
+		if !identifier.MatchString(name) || reserved[name] {
 			return fmt.Errorf("invalid or duplicate type_names entry %q for %s", name, origin)
 		}
 		reserved[name] = true
@@ -149,6 +158,8 @@ type service struct {
 
 type method struct {
 	name     string
+	pages    string
+	page     *sdkmodel.Page
 	op       *sdkmodel.Operation
 	params   []argument
 	body     *sdkmodel.Content
@@ -177,8 +188,19 @@ func makeService(name, class, path string) *service {
 }
 
 func Render(model *sdkmodel.Model, o Options) (map[string][]byte, error) {
+	files, _, err := RenderWithLayout(model, o)
+	return files, err
+}
+
+// Service describes public member names after language-specific naming and
+// collision handling. The migration renderer uses it to extend existing groups.
+type Service struct {
+	Path, Children, Methods []string
+}
+
+func RenderWithLayout(model *sdkmodel.Model, o Options) (map[string][]byte, []Service, error) {
 	if err := o.Check(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	g := &generator{
 		Options: o, model: model, names: maps.Clone(runtimeNames),
@@ -239,10 +261,40 @@ func Render(model *sdkmodel.Model, o Options) (map[string][]byte, error) {
 		}
 		g.addMethods(s, op)
 	}
-	if g.Language == Python {
-		return g.python(), nil
+	var layout []Service
+	var visit func(*service, []string)
+	visit = func(s *service, path []string) {
+		entry := Service{Path: path}
+		for _, child := range s.children {
+			entry.Children = append(entry.Children, child.name)
+			visit(child, append(slices.Clone(path), child.name))
+		}
+		for _, m := range s.methods {
+			// Reserve real operations first, then claim helper names.
+			if c := first(m.results); c != nil && len(m.results) == 1 && m.body == nil {
+				m.page = m.op.Pagination(c)
+			}
+			entry.Methods = append(entry.Methods, m.name)
+			if g.Language == Python {
+				entry.Methods = append(entry.Methods, m.name+"_async")
+			}
+			if m.page != nil {
+				if g.Language == Python {
+					m.pages = s.claimMethod(m.name+"_pages", true)
+					entry.Methods = append(entry.Methods, m.pages, m.pages+"_async")
+				} else {
+					m.pages = s.claimMethod(m.name+"Pages", false)
+					entry.Methods = append(entry.Methods, m.pages)
+				}
+			}
+		}
+		layout = append(layout, entry)
 	}
-	return g.typescript(), nil
+	visit(root, nil)
+	if g.Language == Python {
+		return g.python(), layout, nil
+	}
+	return g.typescript(), layout, nil
 }
 
 func (g *generator) addMethods(s *service, op *sdkmodel.Operation) {
@@ -301,16 +353,20 @@ func (g *generator) addMethods(s *service, op *sdkmodel.Operation) {
 		for _, status := range empty {
 			m.results[status] = nil
 		}
-		base := nameOf(name, g.Language)
-		m.name = s.taken.claim(base)
-		if g.Language == Python {
-			for s.taken[m.name+"_async"] {
-				m.name = s.taken.claim(base)
-			}
-			s.taken[m.name+"_async"] = true
-		}
+		m.name = s.claimMethod(nameOf(name, g.Language), g.Language == Python)
 		s.methods = append(s.methods, m)
 	}
+}
+
+func (s *service) claimMethod(base string, paired bool) string {
+	name := s.taken.claim(base)
+	if paired {
+		for s.taken[name+"_async"] {
+			name = s.taken.claim(base)
+		}
+		s.taken[name+"_async"] = true
+	}
+	return name
 }
 
 func first(results map[string]*sdkmodel.Content) *sdkmodel.Content {
@@ -337,7 +393,7 @@ func (m *method) required() bool {
 type source struct{ strings.Builder }
 
 func (s *source) line(pattern string, args ...any) {
-	fmt.Fprintf(s, pattern+"\n", args...)
+	_, _ = fmt.Fprintf(s, pattern+"\n", args...)
 }
 func literal(v any) string {
 	// All callers pass primitives, schema literals, or acyclic wire metadata.
