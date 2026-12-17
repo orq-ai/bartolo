@@ -3605,8 +3605,8 @@ func targetSelectOptions() []selectOption {
 		{Value: "cli+mcp", Label: "CLI + MCP server (recommended)", Description: "Generate both the command-line surface and the MCP server."},
 		{Value: "cli", Label: "CLI only", Description: "Generate only the command-line surface."},
 		{Value: "mcp", Label: "MCP server only", Description: "Generate an MCP-first binary (bare invocation serves stdio)."},
-		{Value: "sdk", Label: "Go SDK only", Description: "Generate a standalone Go client library."},
-		{Value: "all", Label: "CLI, MCP and Go SDK", Description: "Generate all three from the same API."},
+		{Value: "sdk", Label: "SDK only", Description: "Generate client libraries. Go is the default language."},
+		{Value: "all", Label: "CLI, MCP and SDK", Description: "Generate all three from the same API."},
 	}
 }
 
@@ -3786,6 +3786,7 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 	}
 
 	targetsFlag, _ := cmd.Flags().GetString("targets")
+	languages, _ := cmd.Flags().GetStringSlice("sdk-languages")
 	var targets []string
 
 	interactive, _ := cmd.Flags().GetBool("interactive")
@@ -3886,6 +3887,9 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 	}
 
 	if targets == nil {
+		if len(languages) > 0 && targetsFlag == "" {
+			targetsFlag = targetSDK
+		}
 		var err error
 		targets, err = parseTargetsFlag(targetsFlag)
 		if err != nil {
@@ -3919,9 +3923,21 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 		APIKeyEnvVar:        apiKeyEnvVar,
 		Targets:             targets,
 	}
-	if len(targets) == 1 && targets[0] == targetSDK && cmd.Flags().Changed("module-path") {
-		config.SDK = sdkgen.DefaultConfig(name)
-		config.SDK.Languages.Go.Module = modulePath
+	if len(languages) > 0 && !slices.Contains(targets, targetSDK) {
+		return nil, fmt.Errorf("--sdk-languages requires sdk in --targets")
+	}
+	if slices.Contains(targets, targetSDK) {
+		sdk, err := sdkgen.InitConfig(name, languages)
+		if err != nil {
+			return nil, err
+		}
+		if len(targets) == 1 && cmd.Flags().Changed("module-path") {
+			if sdk.Languages.Go == nil {
+				return nil, fmt.Errorf("--module-path requires a Go SDK, CLI or MCP target")
+			}
+			sdk.Languages.Go.Module = modulePath
+		}
+		config.SDK = sdk
 	}
 	return config, nil
 }
@@ -4600,6 +4616,7 @@ func main() {
 	initCommand.Flags().String("api-key-env-var", "", "Custom API key environment variable for generated CLIs")
 	initCommand.Flags().String("serialization-format", "json", fmt.Sprintf("What generated CLIs serialize to when not rendering a table [%s]", strings.Join(serializationFormats, ", ")))
 	initCommand.Flags().String("targets", "", "Comma-separated generation targets [cli, mcp, sdk] (default cli,mcp)")
+	initCommand.Flags().StringSlice("sdk-languages", nil, "SDK languages [go, typescript, python] (implies --targets sdk unless targets are specified)")
 	root.AddCommand(initCommand)
 
 	root.AddCommand(&cobra.Command{

@@ -14,6 +14,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/orq-ai/bartolo/internal/gosdk"
 	"github.com/orq-ai/bartolo/internal/sdkclient"
+	"github.com/orq-ai/bartolo/internal/sdkcompat"
 	"github.com/orq-ai/bartolo/internal/sdkmodel"
 	"golang.org/x/mod/module"
 )
@@ -47,6 +48,7 @@ type PackageConfig struct {
 	Settings
 	Package      string            `json:"package,omitempty"`
 	Distribution string            `json:"distribution,omitempty"`
+	Lock         string            `json:"lock,omitempty"`
 	Version      string            `json:"version,omitempty"`
 	Output       string            `json:"output,omitempty"`
 	TypeNames    map[string]string `json:"type_names,omitempty"`
@@ -111,6 +113,29 @@ func DefaultConfig(name string) *Config {
 	}
 }
 
+// InitConfig lets init write a multi-language project without a Go target.
+func InitConfig(name string, languages []string) (*Config, error) {
+	cfg := DefaultConfig(name)
+	if len(languages) == 0 {
+		return cfg, nil
+	}
+	g := cfg.Languages.Go
+	cfg.Languages = &Languages{}
+	for _, lang := range languages {
+		switch strings.TrimSpace(lang) {
+		case "go":
+			cfg.Languages.Go = g
+		case sdkclient.TypeScript:
+			cfg.Languages.TypeScript = &PackageConfig{}
+		case sdkclient.Python:
+			cfg.Languages.Python = &PackageConfig{}
+		default:
+			return nil, fmt.Errorf("unknown SDK language %q (go, typescript, python)", lang)
+		}
+	}
+	return cfg, cfg.Check()
+}
+
 func packageName(raw string) string {
 	name := strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
@@ -164,6 +189,9 @@ func (c *Config) Check() error {
 		p := c.Languages.PackageConfig(lang)
 		if err := p.check(); err != nil {
 			return fmt.Errorf("sdk.languages.%s: %w", lang, err)
+		}
+		if p.Lock != "" && (len(p.TypeNames) > 0 || c.Operations != nil) {
+			return fmt.Errorf("sdk.languages.%s: a lock pins the complete published API, omit type_names and sdk.operations", lang)
 		}
 		if p.Output != "" && strings.TrimSpace(p.Output) == "" {
 			return fmt.Errorf("sdk.languages.%s.output cannot be blank", lang)
@@ -306,7 +334,24 @@ func (c *Config) prepareLanguage(app string, doc *openapi3.T, lang string) (*Pla
 		plan.module = opts.Module
 	} else {
 		opts := c.packageOptions(lang, app, model)
-		plan.files, err = sdkclient.Render(model, opts)
+		p := c.Languages.PackageConfig(lang)
+		if p.Lock != "" {
+			plan.Lock = p.Lock
+			contract, loadErr := sdkcompat.Load(p.Lock, lang)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			if cmp.Or(p.Package, contract.Package) != contract.Package || cmp.Or(p.Distribution, contract.Distribution) != contract.Distribution || cmp.Or(p.ClientName, c.ClientName, contract.Client) != contract.Client {
+				return nil, fmt.Errorf("package, distribution or client name conflicts with the published contract")
+			}
+			opts.Package, opts.Distribution, opts.ClientName = contract.Package, contract.Distribution, contract.Client
+			opts.Version = cmp.Or(p.Version, contract.Version)
+			// A locked package already has a published user agent.
+			opts.UserAgent = cmp.Or(p.UserAgent, c.UserAgent)
+			plan.files, err = contract.Render(p.Lock, model, opts)
+		} else {
+			plan.files, err = sdkclient.Render(model, opts)
+		}
 		plan.module = cmp.Or(opts.Distribution, opts.Package)
 	}
 	return plan, err

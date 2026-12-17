@@ -24,6 +24,7 @@ import (
 type Plan struct {
 	Language string
 	Output   string
+	Lock     string
 	Warnings []string
 	module   string
 	files    map[string][]byte

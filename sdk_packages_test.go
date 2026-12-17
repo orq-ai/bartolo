@@ -6,7 +6,58 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/orq-ai/bartolo/internal/sdkgen"
 )
+
+func TestInitPackageLanguages(t *testing.T) {
+	for _, tc := range []struct{ targets, languages, want string }{
+		{"", "typescript,python", "typescript,python"},
+		{"cli,mcp,sdk", "go,python,go", "go,python"},
+		{"sdk", "python", "python"},
+		{"sdk", "rust", ""},
+		{"mcp", "typescript", ""},
+	} {
+		t.Run(tc.targets+"-"+tc.languages, func(t *testing.T) {
+			cmd := initTestCmd(tc.targets)
+			cmd.Flags().StringSlice("sdk-languages", strings.Split(tc.languages, ","), "")
+			config, err := resolveInitConfig(cmd, []string{"demo"})
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("expected invalid language or conflicting target to fail")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = ensureConfigTargets(config); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(config.SDK.Languages.Enabled(), ","); got != tc.want {
+				t.Fatalf("languages %q, want %q", got, tc.want)
+			}
+			if config.TargetCLI() != strings.Contains(tc.targets, "cli") || config.TargetMCP() != strings.Contains(tc.targets, "mcp") {
+				t.Fatal("SDK language selection changed unrelated targets")
+			}
+		})
+	}
+}
+
+func TestSDKOutputCannotOverwriteLock(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skip(err)
+	}
+	plans := []*sdkgen.Plan{
+		{Language: "go", Output: filepath.Join(link, "lock", "assets")},
+		{Language: "python", Output: filepath.Join(dir, "sdk"), Lock: filepath.Join(dir, "lock")},
+	}
+	if err := writeSDKs(plans, false); err == nil || !strings.Contains(err.Error(), "overlaps lock") {
+		t.Fatalf("expected a lock directory conflict, got %v", err)
+	}
+}
 
 func TestPackageSDKs(t *testing.T) {
 	spec, err := filepath.Abs("internal/sdkmodel/testdata/fixture.yaml")
@@ -74,6 +125,9 @@ func TestPackageSDKPreflight(t *testing.T) {
 		"invalid npm name":     `{"typescript":{"package":"@evil/../name"}}`,
 		"invalid import path":  `{"python":{"package":"../x"}}`,
 		"invalid identifier":   `{"python":{"client_name":"class"}}`,
+		"reserved TS client":   `{"typescript":{"client_name":"function"}}`,
+		"invalid TS version":   `{"typescript":{"version":"1.0.0-.."}}`,
+		"invalid Py version":   `{"python":{"version":"1.0.0-nightly"}}`,
 		"conflicting manifest": `{"typescript":{},"python":{}}`,
 		"handwritten":          `{"typescript":{},"python":{}}`,
 		"symlink":              `{"typescript":{},"python":{}}`,

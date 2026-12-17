@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/orq-ai/bartolo/internal/sdkcompat"
 	"github.com/orq-ai/bartolo/internal/sdkgen"
 	"github.com/orq-ai/bartolo/internal/sdkmodel"
 	"github.com/spf13/cobra"
@@ -59,9 +60,39 @@ func sdkCommand() *cobra.Command {
 		},
 	}
 	diff.Flags().Bool("fail-on-breaking", false, "Exit with an error when a change is breaking")
-	sdk.AddCommand(diff, sdkGenerateCommand())
+	sdk.AddCommand(diff, sdkGenerateCommand(), sdkLockCommand())
 
 	return sdk
+}
+
+func sdkLockCommand() *cobra.Command {
+	var language, from, output string
+	cmd := &cobra.Command{
+		Use:          "lock <api-spec>",
+		Short:        "Import a published TypeScript or Python SDK's signatures, models and support files",
+		Long:         "Read a trusted Speakeasy source checkout for the same release as the OpenAPI document. Save its public bindings and model dependencies to a new directory. Import requires Node with TypeScript or Python 3.11+. Generation from a lock uses only Bartolo.",
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if language == "" || from == "" || output == "" {
+				return fmt.Errorf("sdk lock requires --language, --from and --output")
+			}
+			model, err := loadSDKModel(args[0])
+			if err != nil {
+				return err
+			}
+			count, err := sdkcompat.Import(cmd.Context(), language, from, output, model)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Locked %d %s operations in %s\n", count, language, output)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&language, "language", "", "SDK language (typescript or python)")
+	cmd.Flags().StringVar(&from, "from", "", "Trusted SDK checkout containing src/")
+	cmd.Flags().StringVar(&output, "output", "", "New directory for contract.json and support modules")
+	return cmd
 }
 
 func loadSDKModel(path string) (*sdkmodel.Model, error) {
@@ -82,7 +113,7 @@ func loadSDKModel(path string) (*sdkmodel.Model, error) {
 
 // sdkGenerateCommand renders just the SDK without rewriting the project config.
 func sdkGenerateCommand() *cobra.Command {
-	var output, modulePath, pkg, language, clientName string
+	var output, modulePath, pkg, language, clientName, lock string
 	cmd := &cobra.Command{
 		Use:          "generate <api-spec>",
 		Short:        "Generate standalone SDKs without changing CLI or MCP output",
@@ -110,12 +141,15 @@ func sdkGenerateCommand() *cobra.Command {
 			}
 			l := project.SDK.Languages
 			targets := l.Enabled()
-			if output != "" || modulePath != "" || pkg != "" || clientName != "" {
+			if output != "" || modulePath != "" || pkg != "" || clientName != "" || lock != "" {
 				if len(targets) != 1 {
 					return fmt.Errorf("select --language when overriding a target in a multi-language project")
 				}
 				var dir, name, client *string
 				if g := l.Go; g != nil {
+					if lock != "" {
+						return fmt.Errorf("--lock applies only to TypeScript or Python")
+					}
 					dir, name, client = &g.Output, &g.Package, &g.ClientName
 					if modulePath != "" {
 						g.Module = modulePath
@@ -125,6 +159,9 @@ func sdkGenerateCommand() *cobra.Command {
 						return fmt.Errorf("--module applies only to Go")
 					}
 					p := l.PackageConfig(targets[0])
+					if lock != "" {
+						p.Lock = lock
+					}
 					dir, name, client = &p.Output, &p.Package, &p.ClientName
 				}
 				if output != "" {
@@ -166,11 +203,21 @@ func sdkGenerateCommand() *cobra.Command {
 	cmd.Flags().StringVar(&modulePath, "module", "", "Go module path")
 	cmd.Flags().StringVar(&pkg, "package", "", "Go, npm or Python import package name")
 	cmd.Flags().StringVar(&clientName, "client-name", "", "Name of the generated client")
+	cmd.Flags().StringVar(&lock, "lock", "", "Directory created by sdk lock for an existing SDK")
 	return cmd
 }
 
 func writeSDKs(plans []*sdkgen.Plan, withCLI bool) error {
-	var paths []string
+	var paths, locks []string
+	for _, plan := range plans {
+		if plan.Lock != "" {
+			dir, err := physicalPath(plan.Lock)
+			if err != nil {
+				return err
+			}
+			locks = append(locks, dir)
+		}
+	}
 	for _, plan := range plans {
 		if withCLI {
 			if err := checkSDKOutput(plan.Output); err != nil {
@@ -181,9 +228,13 @@ func writeSDKs(plans []*sdkgen.Plan, withCLI bool) error {
 		if err != nil {
 			return err
 		}
+		for _, dir := range locks {
+			if pathsOverlap(path, dir) {
+				return fmt.Errorf("SDK output %q overlaps lock directory %q", path, dir)
+			}
+		}
 		for _, other := range paths {
-			sep := string(filepath.Separator)
-			if path == other || strings.HasPrefix(path, other+sep) || strings.HasPrefix(other, path+sep) {
+			if pathsOverlap(path, other) {
 				return fmt.Errorf("SDK output directories overlap: %q and %q", other, path)
 			}
 		}
@@ -193,6 +244,12 @@ func writeSDKs(plans []*sdkgen.Plan, withCLI bool) error {
 		}
 	}
 	return sdkgen.WriteAll(plans)
+}
+
+func pathsOverlap(a, b string) bool {
+	sep := string(filepath.Separator)
+	a, b = strings.TrimSuffix(a, sep)+sep, strings.TrimSuffix(b, sep)+sep
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
 
 // The CLI owns its project root and replaces cli/generated as a unit.
