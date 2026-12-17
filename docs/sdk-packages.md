@@ -307,9 +307,12 @@ dependencies. Set `PYTHON` to select the interpreter.
 Both jobs generate from the release schema with and without a naming
 profile. They compare eager and lazy Node classes, standalone functions,
 exported declarations, runtime model symbols, Python signatures, field
-aliases, parameter metadata and public helper imports. They probe validators
-and serialization, replay successes and errors through both versions and
-run unchanged consumers against a loopback HTTP server.
+aliases, parameter metadata and public helper imports. TypeScript checks
+assignability in both directions. Pyright compares the types of every
+Python service method and exported model as seen by an application, including
+lazy services. The tests probe validators and serialization, replay successes
+and errors through both versions and run unchanged consumers against a
+loopback HTTP server.
 
 Each job then adds four routes and a nested model to the schema. It adds
 a query parameter and a typed error using `sdk update-lock` with no

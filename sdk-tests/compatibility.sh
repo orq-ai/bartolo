@@ -48,7 +48,7 @@ shasum -a 256 -c checksums
 
 npm_args=(--ignore-scripts --no-audit --no-fund --silent --no-save --no-package-lock)
 node_deps=(typescript@5.9.3 zod@3.25.76 @types/node@22.20.8)
-npm install --prefix published "${npm_args[@]}" "${node_deps[@]}" "$work/orq-ai-node-$version.tgz"
+npm install --prefix published "${npm_args[@]}" "${node_deps[@]}" pyright@1.1.414 "$work/orq-ai-node-$version.tgz"
 wheel="orq_ai_sdk-$py_version-py3-none-any.whl"
 python3 -m pip install -q --only-binary=:all: "$wheel"
 python3 -m pip freeze --exclude orq-ai-sdk > constraints.txt
@@ -142,6 +142,7 @@ node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmit contract
 node node_requests.cjs "$work/locks/typescript/contract.json" "$reference" "$target"
 python3 python_surface.py --capture
 ../candidate/python/bin/python python_surface.py
+python3 "$repo/sdk-tests/python_types.py" "$work/published/node_modules/.bin/pyright" "$work/candidate/python/bin/python"
 for env in published candidate; do
   "../$env/python/bin/python" "$repo/sdk-tests/python_helpers.py"
   "../$env/python/bin/python" python_requests.py reference-python.json "$env.json" "$work/locks/python/contract.json"

@@ -141,9 +141,9 @@ func (g *symbols) pythonMethod(b *source, method method, async bool) error {
 	op := g.Ops[method.key()]
 	p := method.Py
 	m := &pyFile{symbols: g, service: true}
-	prefix, suffix, await := "", "", ""
+	prefix, suffix, callPrefix := "", "", ""
 	if async {
-		prefix, suffix, await = "async ", "_async", "await "
+		prefix, suffix, callPrefix = "async ", "_async", "await "
 	}
 	ret, replies, err := m.returns(p, op, async)
 	if err != nil {
@@ -205,7 +205,12 @@ func (g *symbols) pythonMethod(b *source, method method, async bool) error {
 			request = "_value"
 		}
 	}
-	b.line("        return %s_bartolo.call%s(", await, suffix)
+	// Empty operations historically have no return annotation. Discard the
+	// dispatch result so type checkers infer None for both sync and async.
+	if ret != "" {
+		callPrefix = "return " + callPrefix
+	}
+	b.line("        %s_bartolo.call%s(", callPrefix, suffix)
 	b.line("            self, _op_%s, %s,", method.Name, request)
 	b.line("            [\n                %s,\n            ],", strings.Join(replies, ",\n                "))
 	if p.Override != "" {

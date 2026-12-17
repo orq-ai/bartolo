@@ -78,6 +78,14 @@ where = ["src"]
 			b.line("from .httpclient import AsyncHttpClient, HttpClient")
 			b.line("from .sdkconfiguration import SDKConfiguration")
 			b.line("from .utils.logger import Logger")
+			// The root loads services on first access. Make the annotations
+			// resolvable by type checkers without eager runtime imports.
+			if len(s.Children) > 0 {
+				b.line("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:")
+				for _, child := range s.Children {
+					b.line("    from .%s import %s", child.Module, child.Class)
+				}
+			}
 		} else {
 			for _, child := range s.Children {
 				b.line("from .%s import %s", child.Module, child.Class)
