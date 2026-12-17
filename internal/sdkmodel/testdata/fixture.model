@@ -162,6 +162,8 @@ operation widgets.get  # GET /widgets/{widget_id}, GetWidget public
 
 operation widgets.list  # GET /widgets, ListWidgets
   query limit: integer(int32) default=20
+  query starting_after: string
+  query ending_before: string
   query status: ListWidgetsStatus
   query tags: [string] style=form explode=false
   200 application/json (json): ListWidgetsResponse

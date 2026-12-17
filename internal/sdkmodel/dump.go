@@ -153,6 +153,9 @@ func dumpParam(w io.Writer, p *Param) {
 
 func dumpContent(c *Content) string {
 	line := fmt.Sprintf("%s (%s): %s", c.MediaType, c.Encoding, spell(c.Type, true))
+	if c.Envelope {
+		line += " envelope"
+	}
 	if c.Sentinel != "" {
 		line += " until " + literal(c.Sentinel)
 	}

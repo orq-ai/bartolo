@@ -247,6 +247,12 @@ func contentSignature(contents []*Content) string {
 		if c.Encoding != EncodingJSON {
 			parts[i] += " as " + string(c.Encoding)
 		}
+		if c.Envelope {
+			parts[i] += " envelope"
+		}
+		if c.Sentinel != "" {
+			parts[i] += " until " + literal(c.Sentinel)
+		}
 	}
 	return strings.Join(parts, " or ")
 }

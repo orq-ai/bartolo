@@ -274,7 +274,7 @@ func TestLegacyConfigMigrationNonTTYDefaultsBoth(t *testing.T) {
 	}
 	stripTargetsFromConfig(t)
 
-	// Force a non-interactive stdin so ensureConfigTargets takes the non-TTY path.
+	// Legacy generation must not read stdin.
 	restore := replaceStdinWithPipe(t)
 	defer restore()
 
@@ -287,8 +287,8 @@ func TestLegacyConfigMigrationNonTTYDefaultsBoth(t *testing.T) {
 	if err != nil || reloaded == nil {
 		t.Fatal("expected reloaded config")
 	}
-	if got := strings.Join(reloaded.Targets, ","); got != "cli,mcp" {
-		t.Fatalf("expected migrated targets cli,mcp, got %q", got)
+	if reloaded.Targets != nil || reloaded.CLI == nil || reloaded.MCP == nil || reloaded.SDK != nil {
+		t.Fatalf("expected cli and mcp blocks after migration, got %+v", reloaded)
 	}
 
 	// Both surfaces should have been generated.
@@ -314,6 +314,8 @@ func stripTargetsFromConfig(t *testing.T) {
 		t.Fatalf("unmarshal config: %v", err)
 	}
 	delete(raw, "targets")
+	delete(raw, "cli")
+	delete(raw, "mcp")
 	out, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal config: %v", err)

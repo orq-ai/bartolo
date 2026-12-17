@@ -233,9 +233,37 @@ func (b *builder) contents(content openapi3.Content, at loc, eventName string) [
 		default:
 			c.Type = b.any()
 		}
+		if c.Encoding == EncodingEventStream {
+			c.Envelope = eventEnvelope(c.Type.Type)
+			if v, ok := media.Extensions["x-sdk-sse-envelope"]; ok {
+				c.Envelope = truthy(decoded(v))
+			}
+		}
 		out = append(out, c)
 	}
 	return out
+}
+
+// Schemas can describe either the payload inside data: or the whole SSE
+// frame (as in Speakeasy's data-only and event-discriminated conventions).
+func eventEnvelope(t *Type) bool {
+	if t.Kind == KindUnion {
+		return t.Discriminator != nil && t.Discriminator.Property == "event"
+	}
+	if t.Kind != KindObject {
+		return false
+	}
+	hasData := false
+	for _, f := range t.Fields {
+		switch f.Name {
+		case "data":
+			hasData = true
+		case "id", "event", "retry":
+		default:
+			return false
+		}
+	}
+	return hasData
 }
 
 var mediaEncodings = map[string]Encoding{

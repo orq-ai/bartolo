@@ -275,6 +275,9 @@ type Content struct {
 	// Sentinel is the event data that ends an event stream ("[DONE]"), empty
 	// when the stream ends by closing.
 	Sentinel string
+	// Envelope means the schema describes the SSE frame, including its
+	// data property, rather than only the JSON after "data:".
+	Envelope bool
 }
 
 // Response is what an operation returns for a status.

@@ -93,7 +93,13 @@ func (b *builder) describe() {
 	}
 	for _, server := range b.doc.Servers {
 		if server != nil {
-			b.model.Servers = append(b.model.Servers, Server{URL: server.URL, Description: server.Description})
+			url := server.URL
+			for _, name := range sortedKeys(server.Variables) {
+				if variable := server.Variables[name]; variable != nil {
+					url = strings.ReplaceAll(url, "{"+name+"}", variable.Default)
+				}
+			}
+			b.model.Servers = append(b.model.Servers, Server{URL: url, Description: server.Description})
 		}
 	}
 	b.model.Timeout = timeout(b.doc.Extensions)
