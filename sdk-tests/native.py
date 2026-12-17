@@ -1,0 +1,69 @@
+"""Runtime checks using mock transports. No API credentials or server needed."""
+import asyncio
+import json
+
+import httpx
+
+from demo_sdk import APIError, Demo, models
+
+attempts = 0
+widget = {"id": "x", "kind": "gizmo", "shape": {"type": "circle", "radius": 2}, "from": "wire", "future": "ok"}
+
+
+def handle(req: httpx.Request) -> httpx.Response:
+    global attempts
+    if req.url.raw_path == b"/v1/widgets/a%2Fb?verbose=yes":
+        assert "Authorization" not in req.headers
+        return httpx.Response(200, json=widget)
+    assert req.headers["authorization"] == "Bearer fake"
+    if req.url.path == "/v1/widgets/x/events":
+        assert req.headers["accept"] == "text/event-stream"
+        return httpx.Response(200, text='event: message\r\ndata: {"type":"ready"}\r\n\r\ndata: [DONE]\n\ndata: {}\n\n')
+    if req.url.path == "/v1/files":
+        assert b'name="file"' in req.content and b"test contents" in req.content
+        return httpx.Response(200, text='{"type":"a"}\n{"type":"b"}')
+    assert req.url.path == "/v1/widgets"
+    if req.method == "POST":
+        assert json.loads(req.content) == {"name": "demo", "webhook_url": "https://local.invalid/"}
+        return httpx.Response(201, json=widget)
+    if req.url.params.get("limit") == "0":
+        return httpx.Response(422, json={"message": "invalid"})
+    assert req.url.params["starting_after"] == "a+b" and req.url.params["tags"] == "a,b"
+    attempts += 1
+    if attempts == 1:
+        return httpx.Response(503)
+    return httpx.Response(200, json={"data": [widget], "has_more": False})
+
+
+options = {"api_key": "fake", "server_url": "https://local.invalid/v1"}
+with httpx.Client(transport=httpx.MockTransport(handle)) as http:
+    with Demo(client=http, **options) as client:
+        page = client.widgets.list(starting_after="a+b", tags=["a", "b"])
+        assert attempts == 2 and isinstance(page, models.ListWidgetsResponse)
+        assert not page.has_more and page.data[0].source == "wire" and page.data[0].future == "ok"
+        assert isinstance(page.data[0].shape, models.Circle)
+        body: models.WidgetInputTypedDict = {"name": "demo", "webhook_url": "https://local.invalid/"}
+        assert client.widgets.create_one(body=body).id == "x"
+        assert client.widgets.get(widget_id="a/b", verbose="yes").kind == "gizmo"
+        assert [x.type for x in client.widgets.events.stream(widget_id="x")] == ["ready"]
+        assert [x.type for x in client.files.upload(body={"file": b"test contents"})] == ["a", "b"]
+        try:
+            client.widgets.list(limit=0)
+        except APIError as exc:
+            assert exc.status_code == 422 and exc.body == {"message": "invalid"}
+        else:
+            raise AssertionError("expected APIError")
+    assert not http.is_closed
+
+
+async def run():
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        async with Demo(async_client=http, **options) as client:
+            page = await client.widgets.list_async(starting_after="a+b", tags=["a", "b"])
+            assert page.data[0].source == "wire"
+            events = await client.widgets.events.stream_async(widget_id="x")
+            assert [x.type async for x in events] == ["ready"]
+        assert not http.is_closed
+
+
+asyncio.run(run())

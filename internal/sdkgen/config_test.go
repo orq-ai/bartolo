@@ -25,11 +25,14 @@ func prepare(t *testing.T, c *Config, path string) *Plan {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := c.Prepare("demo", doc)
+	plans, err := c.Prepare("demo", doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return plan
+	if len(plans) != 1 {
+		t.Fatalf("expected one SDK, got %d", len(plans))
+	}
+	return plans[0]
 }
 
 func TestGoGolden(t *testing.T) {

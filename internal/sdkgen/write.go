@@ -3,6 +3,7 @@ package sdkgen
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/version"
@@ -13,48 +14,81 @@ import (
 	"slices"
 
 	"github.com/orq-ai/bartolo/internal/gosdk"
+	"github.com/orq-ai/bartolo/internal/sdkclient"
+	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/mod/modfile"
 )
 
-// Plan owns a fixed set of files in an SDK output directory. Anything else,
-// including hand-written Go methods and subpackages, belongs to the user.
+// Plan owns just the generated sources. Package manifests are bootstrapped
+// once and may subsequently contain user-owned dependencies and scripts.
 type Plan struct {
+	Language string
 	Output   string
 	Warnings []string
 	module   string
 	files    map[string][]byte
 }
 
-// Write checks every destination before replacing any file. Always preserve
-// an existing matching go.mod, which may have hand-written dependencies.
 func (p *Plan) Write() error {
-	if err := os.MkdirAll(p.Output, 0755); err != nil {
-		return err
+	return WriteAll([]*Plan{p})
+}
+
+// WriteAll checks every language before replacing the first file.
+func WriteAll(plans []*Plan) error {
+	type change struct {
+		root *os.Root
+		name string
+		data []byte
 	}
-	root, err := os.OpenRoot(p.Output)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	pending := []string{}
-	for _, name := range slices.Sorted(maps.Keys(p.files)) {
-		changed, err := p.checkFile(root, name)
+	var pending []change
+	for _, p := range plans {
+		if err := os.MkdirAll(p.Output, 0755); err != nil {
+			return err
+		}
+		root, err := os.OpenRoot(p.Output)
 		if err != nil {
-			return fmt.Errorf("%s: %w", filepath.Join(p.Output, name), err)
+			return err
 		}
-		if changed {
-			pending = append(pending, name)
+		defer func() { _ = root.Close() }()
+		for _, name := range slices.Sorted(maps.Keys(p.files)) {
+			changed, err := p.checkFile(root, name)
+			if err != nil {
+				return fmt.Errorf("%s: %w", filepath.Join(p.Output, name), err)
+			}
+			if changed {
+				pending = append(pending, change{root, name, p.files[name]})
+			}
 		}
 	}
-	for _, name := range pending {
-		if err := replace(root, name, p.files[name]); err != nil {
-			return fmt.Errorf("write %s: %w", filepath.Join(p.Output, name), err)
+	for _, item := range pending {
+		if dir := filepath.Dir(item.name); dir != "." {
+			if err := item.root.MkdirAll(dir, 0755); err != nil {
+				return err
+			}
+		}
+		if err := replace(item.root, item.name, item.data); err != nil {
+			return fmt.Errorf("write %s: %w", filepath.Join(item.root.Name(), item.name), err)
 		}
 	}
 	return nil
 }
 
 func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
+	if !fs.ValidPath(name) || !filepath.IsLocal(name) {
+		return false, errors.New("invalid generated file path")
+	}
+	for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
+		info, err := root.Lstat(parent)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.IsDir() {
+			return false, fmt.Errorf("%s is not a directory or is a symlink", parent)
+		}
+	}
 	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, nil
@@ -69,7 +103,33 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if name == "go.mod" {
+	if bytes.Equal(data, p.files[name]) {
+		return false, nil
+	}
+	switch name {
+	case "package.json":
+		var pkg struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(data, &pkg); err != nil {
+			return false, err
+		}
+		if pkg.Name != p.module {
+			return false, fmt.Errorf("existing package %q differs from configured package %q", pkg.Name, p.module)
+		}
+		return false, nil
+	case "pyproject.toml":
+		var pkg struct{ Project struct{ Name string } }
+		if err := toml.Unmarshal(data, &pkg); err != nil {
+			return false, err
+		}
+		if pkg.Project.Name != p.module {
+			return false, fmt.Errorf("existing distribution %q differs from configured distribution %q", pkg.Project.Name, p.module)
+		}
+		return false, nil
+	case "tsconfig.json":
+		return false, nil
+	case "go.mod":
 		mod, err := modfile.ParseLax(name, data, nil)
 		if err != nil {
 			return false, err
@@ -82,10 +142,17 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 		}
 		return false, nil
 	}
-	if !bytes.HasPrefix(data, []byte(gosdk.Header)) {
+	if filepath.Base(name) == "py.typed" {
+		return false, nil
+	}
+	header := gosdk.Header
+	if p.Language == sdkclient.Python {
+		header = sdkclient.PyHeader
+	}
+	if !bytes.HasPrefix(data, []byte(header)) || !bytes.HasPrefix(p.files[name], []byte(header)) {
 		return false, errors.New("refusing to overwrite a file without the Bartolo SDK header")
 	}
-	return !bytes.Equal(data, p.files[name]), nil
+	return true, nil
 }
 
 func replace(root *os.Root, name string, data []byte) error {

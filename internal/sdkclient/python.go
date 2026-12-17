@@ -1,0 +1,309 @@
+package sdkclient
+
+import (
+	_ "embed"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/orq-ai/bartolo/internal/sdkmodel"
+)
+
+//go:embed runtime/client.py
+var pyRuntime string
+
+func (g *generator) python() map[string][]byte {
+	pkg := "src/" + g.Package + "/"
+	files := map[string][]byte{
+		"pyproject.toml": []byte(fmt.Sprintf(`[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = %s
+version = %s
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.27,<1", "pydantic>=2.11,<3", "typing-extensions>=4.12"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["py.typed"]
+`, literal(g.Distribution), literal(g.Version))),
+		pkg + "py.typed": {},
+		pkg + "__init__.py": []byte(PyHeader + fmt.Sprintf(`from . import models as models
+from .client import %s as %s
+from ._runtime import APIError as APIError, RequestOptions as RequestOptions, ServerEvent as ServerEvent
+
+__version__ = %s
+`, g.ClientName, g.ClientName, literal(g.Version))),
+		pkg + "_runtime.py": []byte(PyHeader + pyRuntime),
+	}
+	var models, client source
+	models.WriteString(PyHeader + `from typing import Any, Literal, Optional, Union
+from typing_extensions import NotRequired, TypeAliasType, TypedDict
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow", defer_build=True, protected_namespaces=())
+`)
+	client.WriteString(PyHeader + `from __future__ import annotations
+
+import json
+from typing import Any, AsyncIterator, Callable, Iterator, Mapping, Optional, Union
+
+import httpx
+
+from . import models
+from ._runtime import RequestOptions, Runtime, ServerEvent, UNSET
+`)
+	var exports []string
+	for _, t := range g.model.Types {
+		g.pyDeclaration(&models, t)
+		exports = append(exports, g.types[t])
+		if t.Kind == sdkmodel.KindObject {
+			exports = append(exports, g.dicts[t])
+		}
+	}
+	models.line("\n__all__ = [%s]", strings.Join(quoted(exports), ", "))
+	for _, s := range g.services {
+		g.pyService(&client, s)
+	}
+	files[pkg+"models.py"] = []byte(models.String())
+	files[pkg+"client.py"] = []byte(client.String())
+	return files
+}
+
+func quoted(items []string) []string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = literal(item)
+	}
+	return out
+}
+
+func (g *generator) pyRef(r sdkmodel.Ref, prefix string, input bool) string {
+	name := "Any"
+	if t := r.Type; t != nil {
+		switch {
+		case t.Declared():
+			name = prefix + g.types[t]
+			if input && t.Kind == sdkmodel.KindObject {
+				name = "Union[" + name + ", " + prefix + g.dicts[t] + "]"
+			}
+		case t.Kind == sdkmodel.KindArray:
+			name = "list[" + g.pyRef(t.Elem, prefix, input) + "]"
+		case t.Kind == sdkmodel.KindMap:
+			name = "dict[str, " + g.pyRef(t.Elem, prefix, input) + "]"
+		case t.Kind == sdkmodel.KindString && t.Format == "binary":
+			name = "bytes"
+		case t.Kind == sdkmodel.KindString:
+			name = "str"
+		case t.Kind == sdkmodel.KindInteger:
+			name = "int"
+		case t.Kind == sdkmodel.KindNumber:
+			name = "float"
+		case t.Kind == sdkmodel.KindBoolean:
+			name = "bool"
+		}
+	}
+	if r.Nullable {
+		name = "Optional[" + name + "]"
+	}
+	return name
+}
+
+func pyUnion(types []string) string {
+	types = slices.Compact(types)
+	if len(types) == 0 {
+		return "Any"
+	}
+	if len(types) == 1 {
+		return types[0]
+	}
+	return "Union[" + strings.Join(types, ", ") + "]"
+}
+
+// Quoted references allow recursive types and schema-order independent
+// imports. Keep NotRequired outside the quote for runtime TypedDict users.
+func (g *generator) pyDeclaration(b *source, t *sdkmodel.Type) {
+	name := g.types[t]
+	switch t.Kind {
+	case sdkmodel.KindObject:
+		b.line("\n\nclass %s(_Model):", name)
+		if len(t.Fields) == 0 {
+			b.line("    pass")
+		}
+		for _, f := range t.Fields {
+			typ := g.pyRef(f.Type, "", false)
+			def := ""
+			if !f.Required || f.ReadOnly {
+				def = "default=None, "
+				if !f.Type.Nullable {
+					typ = "Optional[" + typ + "]"
+				}
+			}
+			b.line("    %s: %s = Field(%salias=%s)", g.fields[f], literal(typ), def, literal(f.Name))
+		}
+		b.line("\n\nclass %s(TypedDict):", g.dicts[t])
+		count := 0
+		for _, f := range t.Fields {
+			if f.ReadOnly {
+				continue
+			}
+			typ := literal(g.pyRef(f.Type, "", true))
+			if !f.Required {
+				typ = "NotRequired[" + typ + "]"
+			}
+			b.line("    %s: %s", g.fields[f], typ)
+			count++
+		}
+		if count == 0 {
+			b.line("    pass")
+		}
+	case sdkmodel.KindEnum:
+		var values []string
+		for _, v := range t.Values {
+			value := literal(v)
+			switch value {
+			case "true":
+				value = "True"
+			case "false":
+				value = "False"
+			case "null":
+				value = "None"
+			}
+			values = append(values, value)
+		}
+		if len(values) > 0 {
+			b.line("\n\n%s = Literal[%s]", name, strings.Join(values, ", "))
+		} else {
+			b.line("\n\n%s = Any", name)
+		}
+	case sdkmodel.KindUnion, sdkmodel.KindArray, sdkmodel.KindMap:
+		var choices []string
+		if t.Kind == sdkmodel.KindUnion {
+			for _, v := range t.Variants {
+				choices = append(choices, g.pyRef(v.Type, "", false))
+			}
+		} else {
+			wrapper := "list["
+			if t.Kind == sdkmodel.KindMap {
+				wrapper = "dict[str, "
+			}
+			choices = append(choices, wrapper+g.pyRef(t.Elem, "", false)+"]")
+		}
+		b.line("\n\n%s = TypeAliasType(%s, %s)", name, literal(name), literal(pyUnion(choices)))
+	}
+}
+
+func (g *generator) pyService(b *source, s *service) {
+	for _, m := range s.methods {
+		b.line("\n_%s_%s = json.loads(%s)", s.class, m.name, literal(literal(g.wire(m))))
+	}
+	b.line("\n\nclass %s:", s.class)
+	if s.path == "" {
+		b.line(`    def __init__(
+        self,
+        *,
+        api_key: str | Callable[[], str] | None = None,
+        server_url: str = %s,
+        user_agent: str = %s,
+        credentials: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+        retries: int = %d,
+        client: httpx.Client | None = None,
+        async_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._runtime = Runtime(api_key, server_url, user_agent, credentials, headers,
+                                timeout_ms, %d, retries, client, async_client)`, literal(g.server()), literal(g.UserAgent), g.Retries, g.TimeoutMS)
+	} else {
+		b.line("    def __init__(self, runtime: Runtime) -> None:\n        self._runtime = runtime")
+	}
+	for _, child := range s.children {
+		b.line("        self.%s = %s(self._runtime)", child.name, child.class)
+	}
+	if s.path == "" {
+		b.line(`
+    def close(self) -> None:
+        self._runtime.close()
+
+    async def aclose(self) -> None:
+        await self._runtime.aclose()
+
+    def __enter__(self) -> %s:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+    async def __aenter__(self) -> %s:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        await self.aclose()`, s.class, s.class)
+	}
+	for _, m := range s.methods {
+		g.pyMethod(b, s, m, false)
+		g.pyMethod(b, s, m, true)
+	}
+}
+
+func (g *generator) pyMethod(b *source, s *service, m *method, async bool) {
+	prefix, suffix, await, iterator := "", "", "", "Iterator"
+	if async {
+		prefix, suffix, await, iterator = "async ", "_async", "await ", "AsyncIterator"
+	}
+	b.line("\n    %sdef %s%s(\n        self, *,", prefix, m.name, suffix)
+	var args, returns, types []string
+	arg := func(name, input, wire string, required bool) {
+		def := ""
+		if !required {
+			def = " = UNSET"
+		}
+		b.line("        %s: %s%s,", name, input, def)
+		args = append(args, fmt.Sprintf("%s: (%s, %s)", literal(name), name, wire))
+	}
+	for _, v := range m.params {
+		arg(v.name, g.pyRef(v.p.Type, "models.", true), g.pyRef(v.p.Type, "models.", false), v.p.Required)
+	}
+	if c := m.body; c != nil {
+		arg(m.bodyName, g.pyContent(c, true), g.pyContent(c, false), m.op.Body.Required)
+	}
+	for _, status := range slices.Sorted(maps.Keys(m.results)) {
+		c := m.results[status]
+		typ := g.pyContent(c, false)
+		types = append(types, literal(status)+": "+typ)
+		if streaming(c) {
+			if c.Envelope {
+				typ = "ServerEvent[" + typ + "]"
+			}
+			typ = iterator + "[" + typ + "]"
+		}
+		returns = append(returns, typ)
+	}
+	if len(returns) == 0 {
+		returns = []string{"None"}
+	}
+	b.line("        options: RequestOptions | None = None,\n    ) -> %s:", pyUnion(returns))
+	b.line("        %s", literal(summary(m.op)))
+	b.line("        return %sself._runtime.call%s(", await, suffix)
+	b.line("            _%s_%s, {%s},\n            {%s}, options,\n        )", s.class, m.name, strings.Join(args, ", "), strings.Join(types, ", "))
+}
+
+func (g *generator) pyContent(c *sdkmodel.Content, input bool) string {
+	if c == nil {
+		return "None"
+	}
+	switch c.Encoding {
+	case sdkmodel.EncodingBinary, sdkmodel.EncodingOther:
+		return "bytes"
+	case sdkmodel.EncodingText:
+		return "str"
+	}
+	return g.pyRef(c.Type, "models.", input)
+}

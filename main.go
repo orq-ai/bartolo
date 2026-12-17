@@ -4507,16 +4507,11 @@ func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) 
 		enrichOpenAPIForREADME(templateData, config)
 	}
 	if withSDK {
-		plan, err := config.SDK.Prepare(config.AppName, doc)
+		plans, err := config.SDK.Prepare(config.AppName, doc)
 		if err != nil {
 			return err
 		}
-		if templateData != nil {
-			if err := checkSDKOutput(plan.Output); err != nil {
-				return err
-			}
-		}
-		if err := writeSDK(plan); err != nil {
+		if err := writeSDKs(plans, templateData != nil); err != nil {
 			return err
 		}
 	}
@@ -4570,7 +4565,7 @@ func syncCmd(cmd *cobra.Command, args []string) {
 func main() {
 	root := &cobra.Command{
 		Use:     "bartolo",
-		Short:   "Generate CLIs, MCP servers and Go SDKs from OpenAPI specs",
+		Short:   "Generate CLIs, MCP servers and SDKs from OpenAPI specs",
 		Version: bartoloVersion,
 	}
 	root.SetVersionTemplate("bartolo {{.Version}}\n")

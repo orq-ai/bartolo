@@ -15,7 +15,7 @@ import (
 func sdkCommand() *cobra.Command {
 	sdk := &cobra.Command{
 		Use:   "sdk",
-		Short: "Generate Go SDKs, inspect models and compare API versions",
+		Short: "Generate Go, TypeScript and Python SDKs, inspect models and compare API versions",
 	}
 
 	sdk.AddCommand(&cobra.Command{
@@ -82,10 +82,10 @@ func loadSDKModel(path string) (*sdkmodel.Model, error) {
 
 // sdkGenerateCommand renders just the SDK without rewriting the project config.
 func sdkGenerateCommand() *cobra.Command {
-	var output, modulePath, pkg string
+	var output, modulePath, pkg, language, clientName string
 	cmd := &cobra.Command{
 		Use:          "generate <api-spec>",
-		Short:        "Generate a standalone Go SDK without changing CLI or MCP output",
+		Short:        "Generate standalone SDKs without changing CLI or MCP output",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -100,18 +100,42 @@ func sdkGenerateCommand() *cobra.Command {
 			if project.SDK == nil {
 				project.SDK = &sdkgen.Config{}
 			}
+			if language != "" {
+				if err := project.SDK.Only(language); err != nil {
+					return err
+				}
+			}
 			if err := project.SDK.Check(); err != nil {
 				return err
 			}
-			g := project.SDK.Languages.Go
-			if output != "" {
-				g.Output = output
-			}
-			if modulePath != "" {
-				g.Module = modulePath
-			}
-			if pkg != "" {
-				g.Package = pkg
+			l := project.SDK.Languages
+			targets := l.Enabled()
+			if output != "" || modulePath != "" || pkg != "" || clientName != "" {
+				if len(targets) != 1 {
+					return fmt.Errorf("select --language when overriding a target in a multi-language project")
+				}
+				var dir, name, client *string
+				if g := l.Go; g != nil {
+					dir, name, client = &g.Output, &g.Package, &g.ClientName
+					if modulePath != "" {
+						g.Module = modulePath
+					}
+				} else {
+					if modulePath != "" {
+						return fmt.Errorf("--module applies only to Go")
+					}
+					p := l.PackageConfig(targets[0])
+					dir, name, client = &p.Output, &p.Package, &p.ClientName
+				}
+				if output != "" {
+					*dir = output
+				}
+				if pkg != "" {
+					*name = pkg
+				}
+				if clientName != "" {
+					*client = clientName
+				}
 			}
 			data, err := os.ReadFile(args[0])
 			if err != nil {
@@ -121,33 +145,54 @@ func sdkGenerateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			plan, err := project.SDK.Prepare(project.AppName, doc)
+			plans, err := project.SDK.Prepare(project.AppName, doc)
 			if err != nil {
 				return err
 			}
-			if withCLI {
-				if err := checkSDKOutput(plan.Output); err != nil {
+			if err := writeSDKs(plans, withCLI); err != nil {
+				return err
+			}
+			for _, plan := range plans {
+				label := map[string]string{"go": "Go", "typescript": "TypeScript", "python": "Python"}[plan.Language]
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Generated %s SDK in %s\n", label, plan.Output); err != nil {
 					return err
 				}
 			}
-			if err := writeSDK(plan); err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Generated Go SDK in %s\n", plan.Output)
-			return err
+			return nil
 		},
 	}
-	cmd.Flags().StringVar(&output, "output", "", "Go SDK directory (default sdk/go)")
+	cmd.Flags().StringVar(&language, "language", "", "Generate one language (go, typescript, python). Defaults to configured languages or Go")
+	cmd.Flags().StringVar(&output, "output", "", "SDK directory (default sdk/<language>)")
 	cmd.Flags().StringVar(&modulePath, "module", "", "Go module path")
-	cmd.Flags().StringVar(&pkg, "package", "", "Go package name")
+	cmd.Flags().StringVar(&pkg, "package", "", "Go, npm or Python import package name")
+	cmd.Flags().StringVar(&clientName, "client-name", "", "Name of the generated client")
 	return cmd
 }
 
-func writeSDK(plan *sdkgen.Plan) error {
-	for _, warning := range plan.Warnings {
-		fmt.Fprintln(os.Stderr, "warning:", warning)
+func writeSDKs(plans []*sdkgen.Plan, withCLI bool) error {
+	var paths []string
+	for _, plan := range plans {
+		if withCLI {
+			if err := checkSDKOutput(plan.Output); err != nil {
+				return fmt.Errorf("sdk.languages.%s: %w", plan.Language, err)
+			}
+		}
+		path, err := physicalPath(plan.Output)
+		if err != nil {
+			return err
+		}
+		for _, other := range paths {
+			sep := string(filepath.Separator)
+			if path == other || strings.HasPrefix(path, other+sep) || strings.HasPrefix(other, path+sep) {
+				return fmt.Errorf("SDK output directories overlap: %q and %q", other, path)
+			}
+		}
+		paths = append(paths, path)
+		for _, warning := range plan.Warnings {
+			fmt.Fprintln(os.Stderr, "warning:", warning)
+		}
 	}
-	return plan.Write()
+	return sdkgen.WriteAll(plans)
 }
 
 // The CLI owns its project root and replaces cli/generated as a unit.
@@ -160,7 +205,7 @@ func checkSDKOutput(dir string) error {
 	if err != nil {
 		return err
 	}
-	conflict := fmt.Errorf("sdk.languages.go.output %q conflicts with the CLI project, use a separate SDK directory", dir)
+	conflict := fmt.Errorf("output %q conflicts with the CLI project, use a separate SDK directory", dir)
 	if path == root {
 		return conflict
 	}

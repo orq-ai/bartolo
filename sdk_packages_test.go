@@ -1,0 +1,117 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPackageSDKs(t *testing.T) {
+	spec, err := filepath.Abs("internal/sdkmodel/testdata/fixture.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	config := `{"app_name":"demo","sdk":{"client_name":"Demo","languages":{
+		"go":{"module":"example.org/demo"},
+		"typescript":{"package":"@demo/node","type_names":{"#/components/schemas/Widget":"Item"}},
+		"python":{"package":"demo_sdk","distribution":"demo-sdk","client_name":"MyDemo"}
+	}}}`
+	if err := os.WriteFile(projectConfigFilename, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) error {
+		cmd := sdkCommand()
+		cmd.SetArgs(args)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		return cmd.Execute()
+	}
+	if err := run("generate", spec, "--output", "shared"); err == nil || !strings.Contains(err.Error(), "--language") {
+		t.Fatalf("ambiguous CLI flags: %v", err)
+	}
+	if err := run("generate", spec, "--language", "python", "--package", "custom", "--output", "custom"); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContains(t, "custom/src/custom/client.py", "class MyDemo:")
+	if fileExists(t, "sdk") {
+		t.Fatal("unselected SDK generated")
+	}
+	if err := run("generate", spec); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContains(t, "sdk/go/client.gen.go", "type Demo struct")
+	assertFileContains(t, "sdk/typescript/package.json", "@demo/node")
+	assertFileContains(t, "sdk/typescript/src/client.ts", "Promise<models.Item>")
+	assertFileContains(t, "sdk/typescript/src/models.ts", "export interface Item")
+	assertFileContains(t, "sdk/python/src/demo_sdk/client.py", "async def create_one_async(")
+	assertFileContains(t, "sdk/python/src/demo_sdk/models.py", "class WidgetTypedDict(TypedDict)")
+	assertFileContains(t, "sdk/python/pyproject.toml", `name = "demo-sdk"`)
+	if got, err := os.ReadFile(projectConfigFilename); err != nil || string(got) != config {
+		t.Error("sdk generate rewrote the project")
+	}
+	custom := `{"name":"@demo/node","scripts":{"custom":"check"}}`
+	if err := os.WriteFile("sdk/typescript/package.json", []byte(custom), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := generateFromSpec(spec); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContains(t, "sdk/typescript/package.json", custom)
+	assertFileContains(t, projectConfigFilename, "typescript")
+	assertFileContains(t, projectConfigFilename, "demo_sdk")
+}
+
+func TestPackageSDKPreflight(t *testing.T) {
+	spec, err := filepath.Abs("internal/sdkmodel/testdata/fixture.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, config := range map[string]string{
+		"overlap":              `{"typescript":{"output":"out"},"python":{"output":"out/src"}}`,
+		"invalid npm name":     `{"typescript":{"package":"@evil/../name"}}`,
+		"invalid import path":  `{"python":{"package":"../x"}}`,
+		"invalid identifier":   `{"python":{"client_name":"class"}}`,
+		"conflicting manifest": `{"typescript":{},"python":{}}`,
+		"handwritten":          `{"typescript":{},"python":{}}`,
+		"symlink":              `{"typescript":{},"python":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile(projectConfigFilename, []byte(`{"app_name":"demo","sdk":{"languages":`+config+`}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll("sdk/python/src", 0755); err != nil {
+				t.Fatal(err)
+			}
+			target := "sdk/python/src/demo_sdk"
+			switch name {
+			case "handwritten":
+				if err := os.MkdirAll(target, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(target+"/models.py", []byte("# mine"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "conflicting manifest":
+				if err := os.WriteFile("sdk/python/pyproject.toml", []byte("[project]\nname = 'other'\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.Symlink(t.TempDir(), target); err != nil {
+					t.Skip(err)
+				}
+			}
+			if err := generateFromSpec(spec); err == nil {
+				t.Fatal("expected failure")
+			}
+			for _, path := range []string{"sdk/typescript/package.json", "out/package.json", target + "/client.py"} {
+				if fileExists(t, path) {
+					t.Fatalf("unexpected output %s", path)
+				}
+			}
+		})
+	}
+}

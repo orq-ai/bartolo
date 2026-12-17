@@ -13,6 +13,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/orq-ai/bartolo/internal/gosdk"
+	"github.com/orq-ai/bartolo/internal/sdkclient"
 	"github.com/orq-ai/bartolo/internal/sdkmodel"
 	"golang.org/x/mod/module"
 )
@@ -35,7 +36,63 @@ type Settings struct {
 }
 
 type Languages struct {
-	Go *GoConfig `json:"go,omitempty"`
+	Go         *GoConfig      `json:"go,omitempty"`
+	TypeScript *PackageConfig `json:"typescript,omitempty"`
+	Python     *PackageConfig `json:"python,omitempty"`
+}
+
+// PackageConfig configures a Node package or a Python distribution. Python's
+// import package can have a different name from its published distribution.
+type PackageConfig struct {
+	Settings
+	Package      string            `json:"package,omitempty"`
+	Distribution string            `json:"distribution,omitempty"`
+	Version      string            `json:"version,omitempty"`
+	Output       string            `json:"output,omitempty"`
+	TypeNames    map[string]string `json:"type_names,omitempty"`
+}
+
+func (l *Languages) Enabled() []string {
+	var enabled []string
+	if l.Go != nil {
+		enabled = append(enabled, "go")
+	}
+	if l.TypeScript != nil {
+		enabled = append(enabled, sdkclient.TypeScript)
+	}
+	if l.Python != nil {
+		enabled = append(enabled, sdkclient.Python)
+	}
+	return enabled
+}
+
+// Only selects one target for an ad-hoc invocation of sdk generate.
+func (c *Config) Only(language string) error {
+	if c.Languages == nil {
+		c.Languages = &Languages{}
+	}
+	l := c.Languages
+	switch language {
+	case "go":
+		c.Languages = &Languages{Go: cmp.Or(l.Go, &GoConfig{})}
+	case sdkclient.TypeScript:
+		c.Languages = &Languages{TypeScript: cmp.Or(l.TypeScript, &PackageConfig{})}
+	case sdkclient.Python:
+		c.Languages = &Languages{Python: cmp.Or(l.Python, &PackageConfig{})}
+	default:
+		return fmt.Errorf("unknown language %q (go, typescript, python)", language)
+	}
+	return nil
+}
+
+func (l *Languages) PackageConfig(lang string) *PackageConfig {
+	if lang == sdkclient.TypeScript {
+		return l.TypeScript
+	}
+	if lang == sdkclient.Python {
+		return l.Python
+	}
+	return nil
 }
 
 type GoConfig struct {
@@ -94,10 +151,32 @@ func (c *Config) Check() error {
 	if c.Languages == nil {
 		c.Languages = &Languages{Go: &GoConfig{}}
 	}
-	goConfig := c.Languages.Go
-	if goConfig == nil {
-		return fmt.Errorf("sdk.languages must enable at least one language (go)")
+	if len(c.Languages.Enabled()) == 0 {
+		return fmt.Errorf("sdk.languages must enable at least one language (go, typescript, python)")
 	}
+	for _, lang := range c.Languages.Enabled() {
+		if lang == "go" {
+			if err := c.checkGo(); err != nil {
+				return err
+			}
+			continue
+		}
+		p := c.Languages.PackageConfig(lang)
+		if err := p.check(); err != nil {
+			return fmt.Errorf("sdk.languages.%s: %w", lang, err)
+		}
+		if p.Output != "" && strings.TrimSpace(p.Output) == "" {
+			return fmt.Errorf("sdk.languages.%s.output cannot be blank", lang)
+		}
+		if err := c.packageOptions(lang, "sdk", &sdkmodel.Model{}).Check(); err != nil {
+			return fmt.Errorf("sdk.languages.%s: %w", lang, err)
+		}
+	}
+	return c.checkOperations()
+}
+
+func (c *Config) checkGo() error {
+	goConfig := c.Languages.Go
 	if err := goConfig.check(); err != nil {
 		return fmt.Errorf("sdk.languages.go: %w", err)
 	}
@@ -112,6 +191,10 @@ func (c *Config) Check() error {
 	if err := c.options("sdk", &sdkmodel.Model{}).Check(); err != nil {
 		return fmt.Errorf("sdk.languages.go: %w", err)
 	}
+	return nil
+}
+
+func (c *Config) checkOperations() error {
 	if c.Operations != nil && len(c.Operations) == 0 {
 		return fmt.Errorf("sdk.operations cannot be empty")
 	}
@@ -126,6 +209,39 @@ func (c *Config) Check() error {
 		seen[id] = true
 	}
 	return nil
+}
+
+func (c *Config) packageOptions(lang, app string, model *sdkmodel.Model) sdkclient.Options {
+	p := c.Languages.PackageConfig(lang)
+	name := cmp.Or(p.Name, c.Name, app, "sdk")
+	words := sdkclient.Words(name)
+	if len(words) == 0 {
+		words = []string{"sdk"}
+	}
+	pkg := cmp.Or(p.Package, strings.Join(words, "-")+"-sdk")
+	if lang == sdkclient.Python {
+		pkg = cmp.Or(p.Package, strings.Join(words, "_")+"_sdk")
+		if p.Package == "" && pkg[0] >= '0' && pkg[0] <= '9' {
+			pkg = "sdk_" + pkg
+		}
+	}
+	opts := sdkclient.Options{
+		Language: lang, Package: pkg, Distribution: p.Distribution, Version: cmp.Or(p.Version, "0.1.0"),
+		ClientName: cmp.Or(p.ClientName, c.ClientName, "Client"),
+		UserAgent:  cmp.Or(p.UserAgent, c.UserAgent, pkg+"-"+lang),
+		TimeoutMS:  cmp.Or(model.Timeout, 30*time.Second).Milliseconds(),
+		Retries:    2, TypeNames: p.TypeNames,
+	}
+	if lang == sdkclient.Python {
+		opts.Distribution = cmp.Or(p.Distribution, strings.ReplaceAll(pkg, "_", "-"))
+	}
+	if ms := cmp.Or(p.TimeoutMS, c.TimeoutMS); ms != nil {
+		opts.TimeoutMS = *ms
+	}
+	if retries := cmp.Or(p.Retries, c.Retries); retries != nil {
+		opts.Retries = *retries
+	}
+	return opts
 }
 
 func (c *Config) options(app string, model *sdkmodel.Model) gosdk.Options {
@@ -152,30 +268,51 @@ func (c *Config) options(app string, model *sdkmodel.Model) gosdk.Options {
 
 // Prepare validates the operation selection and renders in memory. An invalid
 // SDK must not trigger the CLI's generated-directory cleanup.
-func (c *Config) Prepare(app string, doc *openapi3.T) (*Plan, error) {
+func (c *Config) Prepare(app string, doc *openapi3.T) ([]*Plan, error) {
 	if err := c.Check(); err != nil {
 		return nil, err
 	}
-	g := c.Languages.Go
-	model, err := sdkmodel.Build(doc, sdkmodel.Options{Names: g.TypeNames})
-	if err != nil {
-		return nil, err
+	var plans []*Plan
+	for _, lang := range c.Languages.Enabled() {
+		plan, err := c.prepareLanguage(app, doc, lang)
+		if err != nil {
+			return nil, fmt.Errorf("sdk.languages.%s: %w", lang, err)
+		}
+		plans = append(plans, plan)
 	}
-	if err := c.selectOperations(model); err != nil {
-		return nil, err
-	}
-	opts := c.options(app, model)
-	files, err := gosdk.Render(model, opts)
-	if err != nil {
-		return nil, fmt.Errorf("sdk.languages.go: %w", err)
-	}
-	return &Plan{
-		Output: filepath.Clean(cmp.Or(g.Output, "sdk/go")), module: opts.Module,
-		files: files, Warnings: model.Warnings,
-	}, nil
+	return plans, nil
 }
 
-func (c *Config) selectOperations(model *sdkmodel.Model) error {
+func (c *Config) prepareLanguage(app string, doc *openapi3.T, lang string) (*Plan, error) {
+	var names map[string]string
+	var output string
+	if lang == "go" {
+		names, output = c.Languages.Go.TypeNames, c.Languages.Go.Output
+	} else {
+		p := c.Languages.PackageConfig(lang)
+		names, output = p.TypeNames, p.Output
+	}
+	model, err := sdkmodel.Build(doc, sdkmodel.Options{Names: names})
+	if err != nil {
+		return nil, err
+	}
+	if err := c.selectOperations(model, lang); err != nil {
+		return nil, err
+	}
+	plan := &Plan{Language: lang, Output: filepath.Clean(cmp.Or(output, filepath.Join("sdk", lang))), Warnings: model.Warnings}
+	if lang == "go" {
+		opts := c.options(app, model)
+		plan.files, err = gosdk.Render(model, opts)
+		plan.module = opts.Module
+	} else {
+		opts := c.packageOptions(lang, app, model)
+		plan.files, err = sdkclient.Render(model, opts)
+		plan.module = cmp.Or(opts.Distribution, opts.Package)
+	}
+	return plan, err
+}
+
+func (c *Config) selectOperations(model *sdkmodel.Model, lang string) error {
 	if len(c.Operations) == 0 {
 		return nil
 	}
@@ -192,8 +329,8 @@ func (c *Config) selectOperations(model *sdkmodel.Model) error {
 		if matched {
 			return fmt.Errorf("sdk.operations: ambiguous operationId %q", op.ID)
 		}
-		if op.ForLanguage("go") == nil {
-			return fmt.Errorf("sdk.operations: %q is excluded by x-sdk-go.ignore", op.ID)
+		if op.ForLanguage(lang) == nil {
+			return fmt.Errorf("sdk.operations: %q is excluded by x-sdk-%s.ignore", op.ID, lang)
 		}
 		found[op.ID] = true
 		selected = append(selected, op)
