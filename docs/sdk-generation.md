@@ -210,7 +210,9 @@ uploads.
 - `make verify` runs the CLI and MCP smoke tests, Go unit tests and `make test-sdk`.
 - `make test-sdk` generates each test module twice and checks byte stability,
   compiles and vets it outside the Bartolo module, and runs fixture consumers
-  against local HTTP servers. The checked-in orq.ai schema is compiled and vetted.
+  against local HTTP servers. The [orq.ai consumer](../internal/sdkgen/testdata/orq_test.go)
+  exercises bearer authentication, cursor pagination, JSON and SSE with the
+  checked-in schema.
 - `BARTOLO_SDK_SPEC=/absolute/path/to/openapi.yaml make test-sdk` adds a
   local schema without copying it into the repository. Set `BARTOLO_SDK_RACE=1`
   to enable the race detector in the fixture consumers.

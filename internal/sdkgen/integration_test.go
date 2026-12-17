@@ -13,19 +13,17 @@ import (
 // TestGeneratedModules compiles self-contained output outside the Bartolo
 // module. No dependency or network access should be needed by a generated SDK.
 func TestGeneratedModules(t *testing.T) {
-	tests := []struct {
+	type testModule struct {
 		name, spec string
-		consumer   bool
-	}{
-		{name: "fixture", spec: "../sdkmodel/testdata/fixture.yaml", consumer: true},
-		{name: "orq", spec: "../../testdata/orq/openapi.json"},
-		{name: "formats", spec: "testdata/formats.yaml", consumer: true},
+		files      []string
+	}
+	tests := []testModule{
+		{name: "fixture", spec: fixture, files: []string{"custom.go", "client_test.go"}},
+		{name: "orq", spec: "../../testdata/orq/openapi.json", files: []string{"orq_test.go"}},
+		{name: "formats", spec: "testdata/formats.yaml", files: []string{"formats_test.go"}},
 	}
 	if path := os.Getenv("BARTOLO_SDK_SPEC"); path != "" {
-		tests = append(tests, struct {
-			name, spec string
-			consumer   bool
-		}{name: "external", spec: path})
+		tests = append(tests, testModule{name: "external", spec: path})
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,20 +36,14 @@ func TestGeneratedModules(t *testing.T) {
 				t.Fatal(err)
 			}
 			manual := map[string][]byte{}
-			if tc.consumer {
-				files := []string{"custom.go", "client_test.go"}
-				if tc.name == "formats" {
-					files = []string{"formats_test.go"}
+			for _, file := range tc.files {
+				data, err := os.ReadFile(filepath.Join("testdata", file))
+				if err != nil {
+					t.Fatal(err)
 				}
-				for _, file := range files {
-					data, err := os.ReadFile(filepath.Join("testdata", file))
-					if err != nil {
-						t.Fatal(err)
-					}
-					manual[file] = data
-					if err := os.WriteFile(filepath.Join(dir, file), data, 0644); err != nil {
-						t.Fatal(err)
-					}
+				manual[file] = data
+				if err := os.WriteFile(filepath.Join(dir, file), data, 0644); err != nil {
+					t.Fatal(err)
 				}
 			}
 			// A second render must remain deterministic, and a handwritten
@@ -71,7 +63,7 @@ func TestGeneratedModules(t *testing.T) {
 				}
 			}
 			args := []string{"test", "-count=1", "-timeout=60s", "./..."}
-			if tc.consumer && os.Getenv("BARTOLO_SDK_RACE") == "1" {
+			if len(tc.files) > 0 && os.Getenv("BARTOLO_SDK_RACE") == "1" {
 				args = append([]string{"test", "-race"}, args[1:]...)
 			}
 			for _, params := range [][]string{args, {"vet", "./..."}} {

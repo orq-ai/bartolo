@@ -191,12 +191,14 @@ binary download with `defer body.Close()`.
 
 Add methods in ordinary Go files in the SDK package. For example, place
 [this FirstID helper](../internal/sdkgen/testdata/custom.go) beside
-`client.gen.go`. Bartolo creates `go.mod` if needed and preserves a matching
-module and its dependencies. It only replaces its own fixed set of
-`*.gen.go` files after checking all destinations for the generator header
-and refusing symlinks. Keep edits in separate files.
+`client.gen.go`. Bartolo creates `go.mod` if needed. If one already exists,
+its module path must match and its Go directive must specify 1.24 or newer.
+Bartolo leaves that manifest and its dependencies intact. It only replaces
+its own fixed set of `*.gen.go` files after checking all destinations for
+the generator header and refusing symlinks. Keep edits in separate files.
 
-Run `make test-sdk` in Bartolo for runnable [widget client tests](../internal/sdkgen/testdata/client_test.go)
-and [additional wire formats](../internal/sdkgen/testdata/formats_test.go).
+Run `make test-sdk` in Bartolo for runnable [widget client tests](../internal/sdkgen/testdata/client_test.go),
+the [orq.ai client](../internal/sdkgen/testdata/orq_test.go) and
+[additional wire formats](../internal/sdkgen/testdata/formats_test.go).
 The [generation plan](sdk-generation.md#verification) explains how to include
 another local schema.
