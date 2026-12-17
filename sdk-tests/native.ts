@@ -1,5 +1,6 @@
 // Compiled as a consumer of the generated package, with no request to a real API.
 import { APIError, Demo, type ListWidgetsResponse, type WidgetInput } from "./typescript/dist/index.js";
+import { FormsClient } from "./forms/dist/index.js";
 
 function ensure(condition: unknown, detail: string): asserts condition {
   if (!condition) throw new Error(detail);
@@ -58,6 +59,19 @@ const client = new Demo({
 });
 
 async function run() {
+  for (const apiKey of [undefined, "K"]) {
+    const forms = new FormsClient({
+      serverURL: "https://local.invalid",
+      apiKey,
+      fetch: async (_, options) => {
+        ensure(new Headers(options?.headers).get("X-Key") === (apiKey ?? null), "optional credentials");
+        const form = new URLSearchParams(String(options?.body));
+        ensure(form.get("meta") === '{"k":"v"}' && form.getAll("list").join(",") === "a,b", "form");
+        return new Response(null, { status: 204 });
+      },
+    });
+    await forms.forms.submit({ body: { meta: { k: "v" }, list: ["a", "b"] } });
+  }
   const page: ListWidgetsResponse = await client.widgets.list({ startingAfter: "a+b", tags: ["a", "b"] });
   ensure(
     attempts === 2 && page.hasMore === false && page.data[0]?.source === "wire",

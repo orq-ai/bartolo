@@ -299,9 +299,11 @@ export class Runtime {
     if (op.security?.length) {
       const byID = this.options.credentials ?? {};
       const apiKey = this.options.apiKey;
-      const group = op.security.find((g) =>
-        g.every((c) => c.in && (Object.hasOwn(byID, c.id) || (g.length === 1 && apiKey))),
-      );
+      const group =
+        op.security.find(
+          (g) =>
+            g.length && g.every((c) => c.in && (Object.hasOwn(byID, c.id) || (g.length === 1 && apiKey))),
+        ) ?? op.security.find((g) => !g.length);
       if (!group) throw new Error("Missing required credentials");
       for (const c of group) {
         const token = Object.hasOwn(byID, c.id)

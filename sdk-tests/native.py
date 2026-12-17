@@ -2,9 +2,23 @@
 
 import asyncio
 import json
+from urllib.parse import parse_qs
 
 import httpx
 from demo_sdk import APIError, Demo, models
+from forms_sdk import FormsClient
+
+
+def handle_form(req: httpx.Request) -> httpx.Response:
+    assert req.headers.get("X-Key") == key
+    assert parse_qs(req.content.decode()) == {"meta": ['{"k":"v"}'], "list": ["a", "b"]}
+    return httpx.Response(204)
+
+
+for key in (None, "K"):
+    with httpx.Client(transport=httpx.MockTransport(handle_form)) as transport:
+        with FormsClient(client=transport, server_url="https://local.invalid", api_key=key) as forms:
+            forms.forms.submit(body={"meta": {"k": "v"}, "list_": ["a", "b"]})
 
 attempts = 0
 limited = 0

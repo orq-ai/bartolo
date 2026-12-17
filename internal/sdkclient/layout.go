@@ -63,7 +63,10 @@ func (s scope) claim(base string) string {
 
 var pythonKeywords = reserve("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield")
 var tsKeywords = reserve("abstract any arguments await boolean break case catch class const continue debugger declare default delete do else enum eval export extends false finally for function if implements import in instanceof interface let module namespace never new null number object package private protected public return static string super switch symbol this throw true try typeof undefined unknown var void while with yield")
-var modelMembers = reserve("copy dict json schema validate construct from_orm parse_file parse_obj parse_raw schema_json update_forward_refs model_config model_fields model_extra model_dump model_dump_json model_validate model_validate_json model_json_schema model_post_init model_copy model_rebuild model_construct model_fields_set model_computed_fields")
+
+// Pydantic evaluates annotations inside the class namespace. A member such
+// as list or str would shadow the built-in used by another field's type.
+var modelMembers = reserve("list str int float bool set tuple bytes object copy dict json schema validate construct from_orm parse_file parse_obj parse_raw schema_json update_forward_refs model_config model_fields model_extra model_dump model_dump_json model_validate model_validate_json model_json_schema model_post_init model_copy model_rebuild model_construct model_fields_set model_computed_fields")
 var runtimeNames = reserve("APIError BaseModel ConfigDict Field Literal TypedDict NotRequired Optional Union TypeAliasType Any Iterator AsyncIterator TypeAdapter Callable Mapping Codecs ClientOptions Service RequestOptions Runtime Record Date Uint8Array Blob File Promise Array AsyncIterable Request Response ReadableStream Object String Number JSON URL Error Map Set Headers UNSET str int float bool bytes list tuple dict set type object models httpx typing json")
 
 func (o Options) Check() error {

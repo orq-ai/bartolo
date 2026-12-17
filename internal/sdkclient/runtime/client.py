@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from typing import Any, AsyncIterator, Callable, Iterator, Mapping
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 from pydantic import TypeAdapter
@@ -92,7 +92,12 @@ def _body(content: dict, value: Any, headers: httpx.Headers) -> dict:
             "content": json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         }
     if encoding == "form":
-        return {"data": value}
+        pairs = [
+            (key, _scalar(item))
+            for key, items in value.items()
+            for item in (items if isinstance(items, list) else [items])
+        ]
+        return {"content": urlencode(pairs).encode()}
     return {"content": value}
 
 
@@ -287,7 +292,10 @@ class Runtime:
                 put(param["in"], key, item)
         if "{" in path or "}" in path:
             raise ValueError("Unresolved path parameter")
-        for group in op.get("security", [[]]):
+        choices = op.get("security", [])
+        for group in choices:
+            if not group:
+                continue
             if not all(
                 c["in"] and (c["id"] in self.credentials or (len(group) == 1 and self.api_key)) for c in group
             ):
@@ -304,7 +312,8 @@ class Runtime:
                 put(c["in"], c["name"], token)
             break
         else:
-            raise ValueError("Missing required credentials")
+            if choices and [] not in choices:
+                raise ValueError("Missing required credentials")
         if cookies:
             headers["Cookie"] = "; ".join(cookies)
         body = {}

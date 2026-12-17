@@ -18,9 +18,12 @@ cat > .bartolo.json <<'JSON'
 }
 JSON
 ./bartolo sdk generate "$repo/internal/sdkmodel/testdata/fixture.yaml"
+./bartolo sdk generate "$repo/sdk-tests/options.yaml" --language typescript --client-name FormsClient --output sdk/forms
+./bartolo sdk generate "$repo/sdk-tests/options.yaml" --language python --package forms_sdk --client-name FormsClient --output sdk/forms_py
 cd sdk
 cp "$repo/sdk-tests/native.ts" "$repo/sdk-tests/native.py" .
 ../node_modules/.bin/tsc -p typescript/tsconfig.json
+../node_modules/.bin/tsc -p forms/tsconfig.json
 ../node_modules/.bin/tsc --strict --target ES2022 --module Node16 --skipLibCheck --noEmitOnError native.ts
 node native.js
-PYTHONPATH="$PWD/python/src" ../env/bin/python -Werror native.py
+PYTHONPATH="$PWD/python/src:$PWD/forms_py/src" ../env/bin/python -Werror native.py
