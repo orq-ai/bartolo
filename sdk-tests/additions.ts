@@ -118,6 +118,9 @@ async function check() {
         });
       }
       if (url.searchParams.get("filter_string") !== "a+b") throw new Error("Incorrect filter");
+      if (url.pathname === "/v2/agents/status" && request.headers.get("x-orq-contact-id") !== "local") {
+        throw new Error("New operations must run the application hook");
+      }
       if (request.headers.get("accept") === "text/event-stream") {
         if (url.pathname !== "/v2/agents/status") throw new Error("Wrong SSE route");
         return new Response(
@@ -191,9 +194,9 @@ async function check() {
   }
   if (Number(calls.length) !== 2) throw new Error("Missing network calls");
   const req = { filterString: "a+b" };
-  const first: AgentsStatusResponse = await sdk.agents.status(req);
+  const first: AgentsStatusResponse = await sdk.agents.status(req, opts);
   const events = [];
-  for await (const event of await sdk.agents.statusStream(req)) events.push(event);
+  for await (const event of await sdk.agents.statusStream(req, opts)) events.push(event);
   if (
     events.length !== 1 ||
     !events[0].data.isReady ||

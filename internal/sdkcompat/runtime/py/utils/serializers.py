@@ -1,14 +1,30 @@
 from datetime import date
 from decimal import Decimal
 from enum import Enum
+from types import UnionType
+from typing import Union, get_args, get_origin
 
 import pydantic
 
-from ..types import Unset
+from ..types import Nullable, OptionalNullable, Unset
 from .unmarshal_json_response import adapter
 
 # Keep the existing Pydantic context key for user-provided model validators.
 ALLOW_UNKNOWN_UNION_VARIANTS = "speakeasy_allow_unknown_union_variants"
+
+
+def is_union(obj: object) -> bool:
+    return obj is Union or obj is UnionType
+
+
+def is_nullable(field):
+    kind = get_origin(field)
+    if kind in (Nullable, OptionalNullable):
+        return True
+    args = get_args(field)
+    return is_union(kind) and type(None) in args and any(
+        get_origin(arg) in (Nullable, OptionalNullable) for arg in args
+    )
 
 
 def to_wire(value):
@@ -23,7 +39,10 @@ def to_wire(value):
                 continue
             result[field.serialization_alias or name] = to_wire(item)
         if value.model_extra:
-            result.update(to_wire(value.model_extra))
+            result.update({
+                key: to_wire(item) for key, item in value.model_extra.items()
+                if not isinstance(item, Unset)
+            })
         return result
     if isinstance(value, list):
         return [to_wire(item) for item in value]

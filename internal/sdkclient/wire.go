@@ -36,6 +36,7 @@ type credential struct {
 }
 
 type operation struct {
+	ID        string              `json:"id"`
 	Method    string              `json:"method"`
 	Path      string              `json:"path"`
 	Params    []parameter         `json:"params,omitempty"`
@@ -48,7 +49,7 @@ type operation struct {
 }
 
 func (g *generator) wire(op *method) operation {
-	o := operation{Method: op.op.Method, Path: op.op.Path, Accept: op.accept, Results: map[string]*content{}, TimeoutMS: op.op.Timeout.Milliseconds()}
+	o := operation{ID: op.op.ID, Method: op.op.Method, Path: op.op.Path, Accept: op.accept, Results: map[string]*content{}, TimeoutMS: op.op.Timeout.Milliseconds()}
 	for _, v := range op.params {
 		p := v.p
 		o.Params = append(o.Params, parameter{v.name, p.Name, p.In, p.Style, p.Explode, p.Required, g.codec(p.Type)})

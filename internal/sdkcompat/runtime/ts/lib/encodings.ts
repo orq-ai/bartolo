@@ -77,10 +77,10 @@ function pathValue(value: unknown, sep: string, options: Options) {
 }
 
 export function encodeSimple(_key: string, value: unknown, options: Options = {}) {
-  if (value != null) return pathValue(value, ",", options);
+  return value == null ? undefined : pathValue(value, ",", options);
 }
 export function encodeLabel(_key: string, value: unknown, options: Options = {}) {
-  if (value != null) return "." + pathValue(value, ".", options);
+  return value == null ? undefined : "." + pathValue(value, ".", options);
 }
 
 export function encodeDeepObject(key: string, value: unknown, options: Options = {}): string | undefined {

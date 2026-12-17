@@ -658,7 +658,7 @@ func (b *builder) collect(m *merged, s *openapi3.Schema, l loc, optional bool) {
 	}
 	m.visited[s] = true
 
-	m.collectProperties(s, l, optional, b.preserveShapes)
+	m.collectProperties(s, l, optional)
 	b.collectAll(m, s.AllOf, l, "allOf", optional)
 	b.collectAll(m, s.OneOf, l, "oneOf", true)
 	b.collectAll(m, s.AnyOf, l, "anyOf", true)
@@ -666,7 +666,7 @@ func (b *builder) collect(m *merged, s *openapi3.Schema, l loc, optional bool) {
 
 // collectProperties adds s's own properties, requirements, and
 // additionalProperties to m.
-func (m *merged) collectProperties(s *openapi3.Schema, l loc, optional, preserve bool) {
+func (m *merged) collectProperties(s *openapi3.Schema, l loc, optional bool) {
 	for _, name := range orderedProperties(s) {
 		if s.Properties[name] == nil || s.Properties[name].Value == nil {
 			continue
@@ -674,7 +674,7 @@ func (m *merged) collectProperties(s *openapi3.Schema, l loc, optional, preserve
 		if first, exists := m.props[name]; exists {
 			// A later allOf member can supply a default for an inherited
 			// property without changing its type or declaration order.
-			if preserve && !optional && first.ref.Value.Default == nil && s.Properties[name].Value.Default != nil {
+			if !optional && first.ref.Value.Default == nil && s.Properties[name].Value.Default != nil {
 				ref := *first.ref
 				value := *ref.Value
 				value.Default = s.Properties[name].Value.Default

@@ -102,7 +102,7 @@ export class ClientSDK {
       );
       const input = this._options.hooks.beforeCreateRequest(context, {
         url,
-        options: { ...fetchOptions, ...init, method: conf.method, headers, body: conf.body, signal },
+        options: { ...fetchOptions, ...init, method: conf.method, headers, body: conf.body ?? null, signal },
       });
       return OK(new Request(input.url, input.options));
     } catch (cause) {

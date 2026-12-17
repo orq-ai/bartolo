@@ -87,9 +87,18 @@ func (c *Contract) typescript(files map[string][]byte, g *symbols, model *sdkmod
 func (s service) tsService(ops routes, calls map[string]tsCall, lazy bool, extra additions) []byte {
 	var b source
 	b.WriteString(sdkclient.TSHeader)
-	b.WriteString(tsModelImports)
-	b.line(`import { ClientSDK, type RequestOptions } from "../lib/sdks.js";`)
-	b.line(`import { unwrapAsync } from "../types/fp.js";`)
+	if len(s.Methods) == 0 {
+		b.line(`import { ClientSDK } from "../lib/sdks.js";`)
+	} else {
+		var signatures []string
+		for _, method := range s.Methods {
+			call := calls[method.key()]
+			signatures = append(signatures, call.params, call.result)
+		}
+		tsModelImports(&b, strings.Join(signatures, " "))
+		b.line(`import { ClientSDK, type RequestOptions } from "../lib/sdks.js";`)
+		b.line(`import { unwrapAsync } from "../types/fp.js";`)
+	}
 	suffix := ""
 	if lazy {
 		suffix = ".lazy"
@@ -113,7 +122,10 @@ func (s service) tsService(ops routes, calls map[string]tsCall, lazy bool, extra
 	ext, extended := extra[s.Module]
 	if extended {
 		b.line(`import { additional } from "../lib/additions.js";`)
-		b.line(`import type { AdditionalClient } from "../additional/client.js";`)
+
+		if len(ext.Methods) > 0 {
+			b.line(`import type { AdditionalClient } from "../additional/client.js";`)
+		}
 	}
 	b.line("export class %s extends ClientSDK {", s.Name)
 	if extended {

@@ -34,7 +34,8 @@ func (c *Contract) additions(files map[string][]byte, model *sdkmodel.Model, bou
 		prefix += c.Package + "/"
 	}
 	for name, data := range native {
-		if rel, ok := strings.CutPrefix(name, prefix); ok {
+		// The root py.typed marker already covers the additional subpackage.
+		if rel, ok := strings.CutPrefix(name, prefix); ok && rel != "py.typed" {
 			files[prefix+"additional/"+rel] = data
 		}
 	}

@@ -29,7 +29,7 @@ function object(out: boolean, fields: Field[], additional?: Schema, closed = fal
     shape[key] = schema;
     labels.set(key, out ? wire : name);
   }
-  if (out && additional) shape.additionalProperties = z.record(additional).optional();
+  if (out && additional) shape["additionalProperties"] = z.record(additional).optional();
   let parser: Schema = closed ? z.object(shape).strict() : z.object(shape);
   if (!out && additional) parser = z.object(shape).catchall(additional);
   return parser.transform((value: Record<string, unknown>) => {
@@ -39,7 +39,7 @@ function object(out: boolean, fields: Field[], additional?: Schema, closed = fal
       if (labels.has(key)) entries.push([labels.get(key)!, v]);
       else if (!out && additional) extra.push([key, v]);
     }
-    if (out && additional) return { ...(value.additionalProperties ?? {}), ...Object.fromEntries(entries) };
+    if (out && additional) return { ...(value["additionalProperties"] ?? {}), ...Object.fromEntries(entries) };
     if (extra.length) entries.push(["additionalProperties", Object.fromEntries(extra)]);
     return Object.fromEntries(entries);
   });
@@ -47,7 +47,7 @@ function object(out: boolean, fields: Field[], additional?: Schema, closed = fal
 
 function union(choices: Schema[]): Schema {
   if (!choices.length) return z.never();
-  if (choices.length === 1) return choices[0];
+  if (choices.length === 1) return choices[0]!;
   return z.union(choices as [Schema, Schema, ...Schema[]]);
 }
 

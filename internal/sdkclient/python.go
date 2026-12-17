@@ -33,18 +33,27 @@ where = ["src"]
 "*" = ["py.typed"]
 `, literal(g.Distribution), literal(g.Version))),
 		pkg + "py.typed": {},
-		pkg + "__init__.py": []byte(PyHeader + fmt.Sprintf(`from . import models as models
-from .client import %s as %s
-from ._runtime import APIError as APIError, RequestOptions as RequestOptions
+		pkg + "__init__.py": []byte(PyHeader + fmt.Sprintf(`from . import models
+from .client import %s
+from ._runtime import APIError, RequestOptions
 
+__all__ = ["models", "%s", "APIError", "RequestOptions"]
 __version__ = %s
 `, g.ClientName, g.ClientName, literal(g.Version))),
 		pkg + "_runtime.py": []byte(PyHeader + pyRuntime),
 	}
 	var models, client source
-	models.WriteString(PyHeader + `from typing import Annotated, Any, Literal, Optional, Union
+	models.WriteString(PyHeader + `from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, Union
 from typing_extensions import NotRequired, TypeAliasType, TypedDict
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+
+
+def _present(value: Any) -> Any:
+    # Missing optional fields use the default. An explicit JSON null must
+    # still satisfy the OpenAPI nullable flag.
+    if value is None:
+        raise ValueError("Field may be omitted but cannot be null")
+    return value
 
 
 class _Model(BaseModel):
@@ -145,7 +154,8 @@ func (g *generator) pyDeclaration(b *source, t *sdkmodel.Type) {
 		case t.Closed:
 			b.line(`    model_config = ConfigDict(extra="forbid")`)
 		case t.Additional != nil:
-			b.line("    __pydantic_extra__: %s = Field(init=False)", literal("dict[str, "+g.pyRef(*t.Additional, "", false)+"]"))
+			b.line("    if not TYPE_CHECKING:")
+			b.line("        __pydantic_extra__: %s = Field(init=False)", literal("dict[str, "+g.pyRef(*t.Additional, "", false)+"]"))
 		case len(t.Fields) == 0:
 			b.line("    pass")
 		}
@@ -154,6 +164,9 @@ func (g *generator) pyDeclaration(b *source, t *sdkmodel.Type) {
 			def := ""
 			if !f.Required || f.ReadOnly {
 				def = "default=None, "
+				if !f.Type.Nullable && typ != "Any" {
+					typ = "Annotated[Optional[" + typ + "], BeforeValidator(_present)]"
+				}
 			}
 			b.line("    %s: %s = Field(%salias=%s)", g.fields[f], literal(typ), def, literal(f.Name))
 		}

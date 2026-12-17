@@ -12,6 +12,7 @@ from orq_ai_sdk.models import (
     ResponseValidationError,
     RetrieveAgentRequestError422,
 )
+from orq_ai_sdk.additional import RequestOptions
 from orq_ai_sdk.additional.models import AgentsStatusResponse
 
 
@@ -60,6 +61,8 @@ async def check():
                 },
             )
         assert request.url.params["filter_string"] == "a+b"
+        if request.url.path in ("/v2/agents/status", "/v2/agents.responses/status"):
+            assert request.headers["x-orq-contact-id"] == "local"
         if request.headers["accept"] == "text/event-stream":
             assert request.url.path == "/v2/agents/status"
             return httpx.Response(
@@ -127,11 +130,12 @@ async def check():
                 raise AssertionError("unvalidated response")
             assert len(calls) == 2
             assert callable(sdk.agents.list)
-            first: AgentsStatusResponse = sdk.agents.status(filter_string="a+b")
+            custom = RequestOptions(headers={"contactId": "local"})
+            first: AgentsStatusResponse = sdk.agents.status(filter_string="a+b", options=custom)
             assert isinstance(first, AgentsStatusResponse) and first.is_ready
-            [event] = sdk.agents.status_stream(filter_string="a+b")
+            [event] = sdk.agents.status_stream(filter_string="a+b", options=custom)
             assert event.data.is_ready and event.id == "42" and event.event == "ready" and event.retry == 500
-            assert (await sdk.agents.responses.status_async(filter_string="a+b")).is_ready
+            assert (await sdk.agents.responses.status_async(filter_string="a+b", options=custom)).is_ready
             assert sdk.agents.revisions.get(filter_string="a+b").is_ready
             assert (await sdk.history.get_async(filter_string="a+b")).is_ready
             assert paths == [

@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+import httpx
+
 
 @dataclass
 class HookContext:
@@ -31,15 +33,21 @@ class SDKInitHook(Protocol):
 
 
 class BeforeRequestHook(Protocol):
-    def before_request(self, hook_ctx, request): ...
+    def before_request(
+        self, hook_ctx: BeforeRequestContext, request: httpx.Request
+    ) -> httpx.Request | Exception: ...
 
 
 class AfterSuccessHook(Protocol):
-    def after_success(self, hook_ctx, response): ...
+    def after_success(
+        self, hook_ctx: AfterSuccessContext, response: httpx.Response
+    ) -> httpx.Response | Exception: ...
 
 
 class AfterErrorHook(Protocol):
-    def after_error(self, hook_ctx, response, error): ...
+    def after_error(
+        self, hook_ctx: AfterErrorContext, response: httpx.Response | None, error: Exception | None
+    ) -> tuple[httpx.Response | None, Exception | None]: ...
 
 
 class Hooks(Protocol):

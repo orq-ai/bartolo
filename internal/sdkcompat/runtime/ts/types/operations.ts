@@ -4,7 +4,7 @@ type Page<V> = V & { next: Paginator<V> };
 export type Paginator<V> = () => Promise<Page<V>> | null;
 export type PageIterator<V, State = unknown> = Page<V> & {
   [Symbol.asyncIterator](): AsyncIterableIterator<V>;
-  "~next"?: State;
+  "~next"?: State | undefined;
 };
 
 export function createPageIterator<V>(page: Page<V>, halt: (value: V) => boolean) {

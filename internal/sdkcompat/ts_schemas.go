@@ -131,7 +131,11 @@ func (m *tsFile) object(d *projection, t *sdkmodel.Type, out bool) string {
 	if t.Additional != nil {
 		extra = m.validator(*t.Additional, "", out)
 	}
-	return "v.object(" + literal(out) + ", [\n    " + strings.Join(fields, ",\n    ") + "\n  ], " + extra + ", " + literal(m.strict && t.Closed && d.Role != "error") + ")"
+	entries := "[]"
+	if len(fields) != 0 {
+		entries = "[\n    " + strings.Join(fields, ",\n    ") + "\n  ]"
+	}
+	return "v.object(" + literal(out) + ", " + entries + ", " + extra + ", " + literal(m.strict && t.Closed && d.Role != "error") + ")"
 }
 
 func (m *tsFile) schemaBody(d *projection, t *sdkmodel.Type, out bool) string {

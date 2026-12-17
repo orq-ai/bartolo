@@ -14,7 +14,7 @@ def encode_base64_file_input(value):
         return value
     if isinstance(value, PathLike):
         value = Path(value).read_bytes()
-    if hasattr(value, "read"):
+    elif hasattr(value, "read"):
         stream = value
         position = stream.tell() if stream.seekable() else None
         try:

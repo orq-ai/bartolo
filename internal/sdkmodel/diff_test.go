@@ -71,6 +71,29 @@ func TestDiff(t *testing.T) {
 	}{
 		{name: "no change", bump: "none"},
 		{
+			name: "default on a later allOf member",
+			edit: []string{
+				"    ThingInput:\n      type: object\n      properties:\n        name: {type: string}",
+				"    ThingInput:\n      allOf:\n        - {type: object, properties: {name: {type: string}}}\n        - {type: object, properties: {name: {type: string, default: volatile}}}",
+			},
+			want: []string{`breaking: type ThingInput: field "name" default changed`},
+			bump: "major",
+		},
+		{
+			name: "default values affect requests and responses",
+			edit: []string{
+				"name: limit, in: query, schema: {type: integer}", "name: limit, in: query, schema: {type: integer, default: 0}",
+				"name: {type: string}", "name: {type: string, default: private}",
+				"id: {type: string}", "id: {type: string, default: dynamic}",
+			},
+			want: []string{
+				`breaking: operation things.list: query parameter "limit" default changed`,
+				`breaking: type Thing: field "id" default changed`,
+				`breaking: type ThingInput: field "name" default changed`,
+			},
+			bump: "major",
+		},
+		{
 			name: "parameter SDK alias changes the caller API without changing the wire name",
 			edit: []string{"name: limit, in: query", "name: limit, in: query, x-speakeasy-name-override: max_results"},
 			want: []string{`breaking: operation things.list: query parameter "limit" renamed from "limit" to "max_results"`},

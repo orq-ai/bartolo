@@ -1,8 +1,18 @@
+import sys
 from importlib import import_module
+from importlib.util import resolve_name
 
 
 def dynamic_import(package, modname, retries=3):
-    return import_module(modname, package)
+    """Retry a failed lazy load if another importer left an incomplete module."""
+    for attempt in range(retries):
+        try:
+            return import_module(modname, package)
+        except KeyError:
+            sys.modules.pop(resolve_name(modname, package), None)
+            if attempt + 1 == retries:
+                raise
+    raise KeyError(f"No import attempts configured for {modname}")
 
 
 def lazy_getattr(attr_name, *, package, dynamic_imports, sub_packages=None):

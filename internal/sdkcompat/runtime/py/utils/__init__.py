@@ -1,5 +1,8 @@
 """Helpers available to applications and SDK hooks."""
 
+import asyncio
+from typing import Callable, TypeVar
+
 from .annotations import get_discriminator
 from .datetimes import parse_datetime, parse_duration
 from .enums import OpenEnumMeta
@@ -95,3 +98,9 @@ __all__ = [
     "validate_float",
     "validate_int",
 ]
+
+_T = TypeVar("_T")
+
+
+async def run_sync_in_thread(func: Callable[..., _T], *args) -> _T:
+    return await asyncio.to_thread(func, *args)

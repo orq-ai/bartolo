@@ -20,6 +20,13 @@ def current_exclude_none() -> Optional[bool]:
     return getattr(_serialization_info.get(), "exclude_none", None)
 
 
+def current_filtered_dump() -> bool:
+    info = _serialization_info.get()
+    return info is not None and (
+        info.exclude_unset or info.exclude_defaults or info.include is not None or info.exclude is not None
+    )
+
+
 def serialize_with_info(serialize, handler, info):
     token = _serialization_info.set(info)
     try:
@@ -42,12 +49,7 @@ class BaseModel(pydantic.BaseModel):
         info = _serialization_info.get()
         raw = handler(self)
         fields = type(self).model_fields
-        filtered = info is not None and (
-            info.exclude_unset
-            or info.exclude_defaults
-            or info.include is not None
-            or info.exclude is not None
-        )
+        filtered = current_filtered_dump()
         result = {}
         for name, field in fields.items():
             wire = field.serialization_alias if field.serialization_alias is not None else name
@@ -70,7 +72,7 @@ class Unset(BaseModel):
         return False
 
     @pydantic.model_serializer
-    def _serialize(self):
+    def serialize_model(self):
         return UNSET_SENTINEL
 
 

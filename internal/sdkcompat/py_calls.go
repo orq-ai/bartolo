@@ -10,7 +10,7 @@ import (
 
 const pyServiceImports = `from datetime import datetime
 from enum import Enum
-from typing import Any, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Union
 from typing_extensions import deprecated as _deprecated
 
 from . import models as _models

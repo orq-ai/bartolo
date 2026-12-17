@@ -3,11 +3,11 @@ import type { HTTPClient } from "./http.js";
 import type { RetryConfig } from "./retries.js";
 
 export type SDKOptions = {
-  apiKey?: string | (() => Promise<string>);
+  apiKey?: string | (() => Promise<string>) | undefined;
   httpClient?: HTTPClient;
-  serverIdx?: number;
-  serverURL?: string;
-  userAgent?: string;
+  serverIdx?: number | undefined;
+  serverURL?: string | undefined;
+  userAgent?: string | undefined;
   retryConfig?: RetryConfig;
   timeoutMs?: number;
   debugLogger?: Logger;

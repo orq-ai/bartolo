@@ -6,6 +6,8 @@ from decimal import Decimal
 
 import httpx
 from orq_ai_sdk import SERVERS, UNSET, InvokeDeploymentRequest, models, types, utils
+from orq_ai_sdk.utils.eventstreaming import EventStream, EventStreamAsync
+from orq_ai_sdk.utils.forms import serialize_multipart_form
 
 
 assert models.InvokeDeploymentRequest is InvokeDeploymentRequest
@@ -40,6 +42,14 @@ upload = models.CreateTranscriptionRequestBody(
 form = utils.serialize_request_body(upload, False, False, "multipart", type(upload))
 assert form.files == [("file", ("audio.wav", b"wav", "audio/wav"))]
 assert form.data["timestamp_granularities[]"] == ["word", "segment"]
+assert serialize_multipart_form("multipart/form-data", upload) == (form.media_type, form.data, form.files)
+assert utils.get_discriminator(types.UNSET_SENTINEL, "kind", "kind") is None
+assert utils.get_discriminator([{"inner": {"kind": "tool"}}], "kind", "kind") == "tool"
+stream = '\ufeffid: 42\r\ndata: {"text":\r\ndata: "café"}\r\n\r\ndata: plain text\n\ndata: [DONE]\n\ndata: {}\n\n'
+expected = [{"id": "42", "data": {"text": "café"}}, {"id": "42", "data": "plain text"}]
+with EventStream(httpx.Response(200, text=stream), json.loads, "[DONE]") as events:
+    assert list(events) == expected
+assert events.response.is_closed
 response = httpx.Response(200, json=data)
 assert utils.match_response(response, ["2XX"], "application/json")
 assert utils.stream_to_bytes(response) == response.content
@@ -59,6 +69,11 @@ async def check():
 
     assert await utils.retry_async(send, policy) is response
     assert await utils.stream_to_text_async(response) == response.text
+    assert await utils.run_sync_in_thread(str.strip, " hello ") == "hello"
+    items = EventStreamAsync(httpx.Response(200, text=stream), json.loads, "[DONE]")
+    assert [item async for item in items] == expected
+    await items.close()
+    assert items.response.is_closed
 
 
 asyncio.run(check())

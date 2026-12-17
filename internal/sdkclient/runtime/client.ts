@@ -14,6 +14,8 @@ export interface ClientOptions extends RequestOptions {
   credentials?: Record<string, string>;
   userAgent?: string;
   fetch?: typeof globalThis.fetch;
+  /** Transport adapter for methods attached to an existing SDK. */
+  dispatch?: (operationID: string, request: Request) => Promise<Response>;
 }
 
 export class APIError extends Error {
@@ -46,6 +48,7 @@ interface Media {
 }
 
 interface Operation {
+  id: string;
   method: string;
   path: string;
   params?: Parameter[];
@@ -163,9 +166,9 @@ async function* events(response: Response, media: Media, codecs: Codecs) {
     // including the event discriminator and the wire keys inside data.
     if (media.envelope) {
       const frame: Values = { data: parsed };
-      if (event) frame.event = event;
-      if (id) frame.id = id;
-      if (retry !== undefined) frame.retry = retry;
+      if (event) frame["event"] = event;
+      if (id) frame["id"] = id;
+      if (retry !== undefined) frame["retry"] = retry;
       parsed = frame;
     }
     yield convert(codecs, media.type, parsed, false);
@@ -261,10 +264,10 @@ export class Runtime {
       }
     }
     if (cookies.length) headers.set("Cookie", cookies.join("; "));
-    if (op.required && input.body === undefined) throw new TypeError("Missing request body");
+    if (op.required && input["body"] === undefined) throw new TypeError("Missing request body");
     const body =
-      op.body && input.body !== undefined
-        ? encodeBody(op.body, convert(this.codecs, op.body.type, input.body, true), headers)
+      op.body && input["body"] !== undefined
+        ? encodeBody(op.body, convert(this.codecs, op.body.type, input["body"], true), headers)
         : undefined;
     new Headers(options.headers).forEach((value, key) => headers.set(key, value));
     const timeout = options.timeoutMs ?? this.options.timeoutMs ?? op.timeout ?? this.defaults.timeoutMs;
@@ -277,13 +280,16 @@ export class Runtime {
     for (let attempt = 0; ; attempt++) {
       const deadline = timeout > 0 ? AbortSignal.timeout(timeout) : undefined;
       const combined = deadline && signal ? AbortSignal.any([signal, deadline]) : (deadline ?? signal);
-      response = await fetcher(url, {
+      const init: RequestInit = {
         method: op.method,
         headers,
-        body,
-        signal: combined,
+        ...(body !== undefined ? { body } : {}),
+        ...(combined ? { signal: combined } : {}),
         redirect: "manual",
-      });
+      };
+      response = this.options.dispatch
+        ? await this.options.dispatch(op.id, new Request(url, init))
+        : await fetcher(url, init);
       const delay = retryDelay(response, attempt);
       if (attempt >= retries || delay === undefined) break;
       await response.body?.cancel();

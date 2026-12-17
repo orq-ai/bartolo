@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
-from typing import Any, AsyncIterator, Callable, Iterator, Mapping
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -59,7 +59,7 @@ def _scalar(value: Any) -> str:
 
 
 def _entries(param: dict, value: Any) -> list[tuple[str, str]]:
-    key, style = param["name"], param.get("style")
+    key, style = param["name"], param.get("style", "form")
     split = param["explode"] and param["in"] in ("query", "cookie")
     if isinstance(value, list):
         if split:
@@ -112,6 +112,7 @@ class _Decoder:
         self.done = False
 
     def feed(self, line: str) -> Any:
+        value: Any
         if self.media["encoding"] == "json-lines":
             if not line.strip():
                 return UNSET
@@ -144,7 +145,7 @@ class _Decoder:
             value = raw
         event, self.event = self.event, None
         if self.media.get("envelope"):
-            frame = {"data": value}
+            frame: dict[str, Any] = {"data": value}
             if event:
                 frame["event"] = event
             if self.id:
@@ -244,6 +245,8 @@ class Runtime:
         self.async_client = async_client
         self.own_client = client is None
         self.own_async = async_client is None
+        self.dispatch: Callable[[str, httpx.Request], httpx.Response] | None = None
+        self.dispatch_async: Callable[[str, httpx.Request], Awaitable[httpx.Response]] | None = None
 
     def close(self) -> None:
         if self.own_client and self.client is not None:
@@ -301,15 +304,14 @@ class Runtime:
             ):
                 continue
             for c in group:
-                token = self.credentials.get(c["id"]) or self.api_key
-                token = token() if callable(token) else token
+                source = self.credentials.get(c["id"]) or self.api_key
+                token = source() if callable(source) else source
                 if not token:
                     raise ValueError("Missing credential " + c["id"])
                 if c.get("scheme") == "Basic":
                     token = base64.b64encode(token.encode()).decode()
-                if c.get("scheme"):
-                    token = c["scheme"] + " " + token
-                put(c["in"], c["name"], token)
+                prefix = str(c["scheme"]) + " " if c.get("scheme") else ""
+                put(c["in"], c["name"], prefix + token)
             break
         else:
             if choices and [] not in choices:
@@ -331,25 +333,31 @@ class Runtime:
         if op["method"] not in ("GET", "HEAD", "OPTIONS", "PUT", "DELETE"):
             retries = 0
         url = urlunsplit((base.scheme, base.netloc, base.path.rstrip("/") + path, "", ""))
-        kwargs = dict(
-            method=op["method"],
-            url=url,
-            headers=headers,
-            params=query,
-            timeout=timeout / 1000 if timeout else None,
+        kwargs = {
+            "method": op["method"],
+            "url": url,
+            "headers": headers,
+            "params": query,
+            "timeout": timeout / 1000 if timeout else None,
             **body,
-        )
+        }
         return kwargs, max(0, retries)
 
     def call(self, op: dict, args: dict, types: dict, options: RequestOptions | None) -> Any:
         kwargs, retries = self._prepare(op, args, options)
         if self.client is None:
             self.client = httpx.Client()
-        for attempt in range(retries + 1):
-            response = self.client.send(self.client.build_request(**kwargs), stream=True)
+        attempt = 0
+        while True:
+            request = self.client.build_request(**kwargs)
+            if self.dispatch is None:
+                response = self.client.send(request, stream=True)
+            else:
+                response = self.dispatch(op["id"], request)
             delay = _retry_delay(response, attempt)
             if attempt >= retries or delay is None:
                 break
+            attempt += 1
             response.close()
             time.sleep(delay)
         media, typ = _result(op, types, response)
@@ -365,11 +373,17 @@ class Runtime:
         kwargs, retries = self._prepare(op, args, options)
         if self.async_client is None:
             self.async_client = httpx.AsyncClient()
-        for attempt in range(retries + 1):
-            response = await self.async_client.send(self.async_client.build_request(**kwargs), stream=True)
+        attempt = 0
+        while True:
+            request = self.async_client.build_request(**kwargs)
+            if self.dispatch_async is None:
+                response = await self.async_client.send(request, stream=True)
+            else:
+                response = await self.dispatch_async(op["id"], request)
             delay = _retry_delay(response, attempt)
             if attempt >= retries or delay is None:
                 break
+            attempt += 1
             await response.aclose()
             await asyncio.sleep(delay)
         media, typ = _result(op, types, response)

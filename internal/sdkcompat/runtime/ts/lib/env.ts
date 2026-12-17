@@ -1,8 +1,8 @@
 import * as z from "zod/v3";
 
 export interface Env {
-  ORQ_API_KEY?: string;
-  ORQ_DEBUG?: boolean;
+  ORQ_API_KEY?: string | undefined;
+  ORQ_DEBUG?: boolean | undefined;
 }
 
 export const envSchema: z.ZodType<Env, z.ZodTypeDef, unknown> = z.object({

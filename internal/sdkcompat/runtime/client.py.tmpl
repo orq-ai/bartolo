@@ -18,7 +18,7 @@
         super().__init__(config)
 {{additions}}
     def dynamic_import(self, modname, retries=3):
-        return import_module(modname)
+        return dynamic_import(__package__, modname, retries=retries)
 
     def __getattr__(self, name: str):
         if name not in self._sub_sdk_map:

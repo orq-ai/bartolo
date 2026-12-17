@@ -51,7 +51,7 @@ export type StatusCodePredicate = number | string | (number | string)[];
 
 export function matchContentType(response: Response, pattern: string): boolean {
   if (pattern === "*" || pattern === "*/*") return true;
-  const media = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() ?? "";
+  const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   const parts = media.split("/");
   const desired = pattern.toLowerCase().split("/");
   return desired.length === parts.length && desired.every((part, i) => part === "*" || part === parts[i]);

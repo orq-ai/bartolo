@@ -22,7 +22,7 @@ export function getContentTypeFromFileName(name: string): string | null {
     zip: "application/zip",
   };
   const ext = name.split(".").at(-1)?.toLowerCase() ?? "";
-  return Object.hasOwn(types, ext) ? types[ext] : null;
+  return Object.hasOwn(types, ext) ? types[ext] ?? null : null;
 }
 export function bytesToBlob(content: Uint8Array | ArrayBuffer | Blob | string, contentType: string): Blob {
   if (content instanceof Blob && content.type) return content;

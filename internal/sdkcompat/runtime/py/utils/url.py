@@ -1,7 +1,13 @@
 import re
+from types import UnionType
+from typing import Union, get_args, get_origin
 from urllib.parse import quote
 
 from .metadata import PathParamMetadata, parameters
+
+
+def is_optional(field):
+    return get_origin(field) in (Union, UnionType) and type(None) in get_args(field)
 
 
 def remove_suffix(input_string, suffix):

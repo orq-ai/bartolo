@@ -3,6 +3,7 @@ package sdkmodel
 import (
 	"cmp"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -126,6 +127,9 @@ func (d *differ) params(subject string, was, now *Operation) {
 
 // param compares a parameter both models have.
 func (d *differ) param(subject string, was, now *Param) {
+	if !reflect.DeepEqual(was.Default, now.Default) {
+		d.add(Breaking, subject, "%s parameter %q default changed", now.In, now.Name)
+	}
 	if a, b := cmp.Or(was.SDKName, was.Name), cmp.Or(now.SDKName, now.Name); a != b {
 		d.add(Breaking, subject, "%s parameter %q renamed from %q to %q", now.In, now.Name, a, b)
 	}
@@ -341,6 +345,11 @@ func (d *differ) additional(subject string, was, now *Type) {
 // breaks depends on which side builds the value: the caller for a request
 // type, the API for a response type.
 func (d *differ) field(subject string, owner *Type, was, now *Field) {
+	// An omitted value can change the serialized request or decoded response.
+	// Never print default values, which may contain sensitive data.
+	if !reflect.DeepEqual(was.Default, now.Default) {
+		d.add(Breaking, subject, "field %q default changed", now.Name)
+	}
 	if a, b := cmp.Or(was.SDKName, was.Name), cmp.Or(now.SDKName, now.Name); a != b {
 		d.add(Breaking, subject, "field %q renamed to %q", a, b)
 	}

@@ -1,7 +1,7 @@
 import { isConnectionError, matchStatusCode } from "./http.js";
 
 export class PermanentError extends Error {
-  readonly cause: unknown;
+  override readonly cause: unknown;
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.cause = options?.cause;

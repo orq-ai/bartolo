@@ -17,6 +17,8 @@ def validate(model, value):
 def unmarshal_json_response(model, response, raw=None):
     try:
         if raw is not None:
+            if isinstance(raw, (str, bytes)):
+                return adapter(model).validate_json(raw)
             return validate(model, raw)
         return adapter(model).validate_json(response.content)
     except ValidationError as error:

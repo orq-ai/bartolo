@@ -2,6 +2,7 @@ package sdkcompat
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -176,22 +177,39 @@ func (f *tsBinding) acceptEnum(b *source) {
 	b.line("}")
 }
 
-const tsModelImports = `import * as components from "../models/components/index.js";
-import * as operations from "../models/operations/index.js";
-import type { EventStream } from "../lib/event-streams.js";
-`
+// Derive imports from signatures and validation expressions. Skip quoted
+// literals so a media type, enum value, or field name cannot add an import.
+var tsReference = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\b(components|operations|errors|EventStream|z|v)(?:\.|<)`)
+
+func tsModelImports(b *source, expressions string) {
+	used := map[string]bool{}
+	for _, match := range tsReference.FindAllStringSubmatch(expressions, -1) {
+		used[match[1]] = true
+	}
+	for _, area := range []string{"components", "operations", "errors"} {
+		if used[area] {
+			b.line(`import * as %s from "../models/%s/index.js";`, area, area)
+		}
+	}
+	if used["EventStream"] {
+		b.line(`import type { EventStream } from "../lib/event-streams.js";`)
+	}
+	for _, name := range []string{"z", "v"} {
+		if used[name] {
+			b.line(`import { %s } from "../lib/schemas.js";`, name)
+		}
+	}
+}
 
 func (c *Contract) tsFunction(m method, call tsCall, op *sdkmodel.Operation, o sdkclient.Options) []byte {
 	f := m.TS
 	var b source
 	b.WriteString(sdkclient.TSHeader)
-	b.WriteString(tsModelImports)
-	b.line(`import * as errors from "../models/errors/index.js";
-import type { %sError, ResponseValidationError, ConnectionError, RequestAbortedError, RequestTimeoutError, InvalidRequestError, UnexpectedClientError, SDKValidationError } from "../models/errors/index.js";
+	tsModelImports(&b, strings.Join([]string{call.params, call.result, call.errors, call.parser, strings.Join(call.replies, " ")}, " "))
+	b.line(`import type { %sError, ResponseValidationError, ConnectionError, RequestAbortedError, RequestTimeoutError, InvalidRequestError, UnexpectedClientError, SDKValidationError } from "../models/errors/index.js";
 import type { %sCore } from "../core.js";
 import type { RequestOptions } from "../lib/sdks.js";
 import { dispatch } from "../lib/bartolo.js";
-import { z } from "../lib/schemas.js";
 import { APIPromise } from "../types/async.js";
 import type { Result } from "../types/fp.js";`, c.Client, c.Client)
 	f.acceptEnum(&b)

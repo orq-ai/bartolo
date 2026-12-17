@@ -2,6 +2,8 @@ import asyncio
 import random
 import time
 from dataclasses import dataclass
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from typing import List, Optional
 
@@ -31,6 +33,33 @@ class Retries:
     status_codes: List[str]
 
 
+def _retry_after(response):
+    value = response.headers.get("retry-after")
+    if not value:
+        return None
+    try:
+        return max(0, round(float(value) * 1000))
+    except (ValueError, OverflowError):
+        try:
+            target = parsedate_to_datetime(value)
+            return max(0, round((target - datetime.now(target.tzinfo)).total_seconds() * 1000))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+class TemporaryError(Exception):
+    def __init__(self, response: httpx.Response):
+        super().__init__(response)
+        self.response = response
+        self.retry_after = _retry_after(response)
+
+
+class PermanentError(Exception):
+    def __init__(self, inner: Exception):
+        super().__init__(inner)
+        self.inner = inner
+
+
 class Attempts:
     def __init__(self, config, status_codes=None):
         self.status_codes = status_codes
@@ -54,11 +83,11 @@ class Attempts:
             status = str(error_or_response.status_code)
             if status not in allowed and status[0] + "XX" not in allowed:
                 return None
-            after = error_or_response.headers.get("retry-after", "")
-            if after.isdecimal():
-                if len(after) > 6 or int(after) > 60:
+            after = _retry_after(error_or_response)
+            if after is not None:
+                if after > 60000:
                     return None
-                delay = max(delay, int(after) * 1000)
+                delay = max(delay, after)
         elif not self.config.retry_connection_errors:
             return None
         backoff = self.config.backoff
@@ -99,3 +128,49 @@ async def retry_async(func, retries: Retries):
                 return response
             await response.aclose()
         await asyncio.sleep(delay)
+
+def _backoff(initial, maximum, exponent, duration, jitter):
+    strategy = BackoffStrategy(initial, maximum, exponent, duration, jitter)
+    return Attempts(RetryConfig("backoff", strategy, True), [f"{i}XX" for i in range(1, 6)])
+
+
+def retry_with_backoff(
+    func, initial_interval=500, max_interval=60000, exponent=1.5, max_elapsed_time=3600000, jitter_ms=None
+):
+    attempts = _backoff(initial_interval, max_interval, exponent, max_elapsed_time, jitter_ms)
+    while True:
+        try:
+            return func()
+        except PermanentError as exc:
+            raise exc.inner from exc
+        except Exception as exc:
+            response = exc.response if isinstance(exc, TemporaryError) else None
+            delay = attempts.next_delay(response if response is not None else exc)
+            if delay is None:
+                if response is None:
+                    raise
+                return response
+            if response is not None:
+                response.close()
+            time.sleep(delay)
+
+
+async def retry_with_backoff_async(
+    func, initial_interval=500, max_interval=60000, exponent=1.5, max_elapsed_time=3600000, jitter_ms=None
+):
+    attempts = _backoff(initial_interval, max_interval, exponent, max_elapsed_time, jitter_ms)
+    while True:
+        try:
+            return await func()
+        except PermanentError as exc:
+            raise exc.inner from exc
+        except Exception as exc:
+            response = exc.response if isinstance(exc, TemporaryError) else None
+            delay = attempts.next_delay(response if response is not None else exc)
+            if delay is None:
+                if response is None:
+                    raise
+                return response
+            if response is not None:
+                await response.aclose()
+            await asyncio.sleep(delay)

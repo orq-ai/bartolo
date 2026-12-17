@@ -42,11 +42,10 @@ func (g *symbols) pythonModels(files map[string][]byte, c *Contract) error {
 	for name, m := range modules {
 		var b source
 		b.WriteString(sdkclient.PyHeader)
-		b.line(`from __future__ import annotations
-
-import io
+		b.line("from __future__ import annotations")
+		pyImports(&b, `import io
 from datetime import datetime
-from typing import Any, Dict, IO, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, IO, List, Literal, Optional, Union
 
 import httpx
 import pydantic
@@ -55,7 +54,7 @@ from typing_extensions import Annotated, NotRequired, TypeAliasType, TypedDict
 
 from ..types import BaseModel, Nullable, OptionalNullable, UNSET, serialize_with_info
 from ..utils import get_discriminator
-from ..utils import eventstreaming, metadata as _meta`)
+from ..utils import eventstreaming, metadata as _meta`, m.String())
 		for _, file := range slices.Sorted(maps.Keys(m.imports)) {
 			b.line("from .%s import %s", file, strings.Join(slices.Sorted(maps.Keys(m.imports[file])), ", "))
 		}
@@ -69,7 +68,11 @@ from ..utils import eventstreaming, metadata as _meta`)
 		b.line("    %s: %s,", literal(name), literal(index[name]))
 	}
 	b.line(`}
-__all__ = list(_modules)
+__all__ = [`)
+	for _, name := range slices.Sorted(maps.Keys(index)) {
+		b.line("    %s,", literal(name))
+	}
+	b.line(`]
 
 def __getattr__(name: str):
     if name not in _modules:
@@ -83,7 +86,7 @@ def __dir__():
 
 if TYPE_CHECKING:`)
 	for _, name := range slices.Sorted(maps.Keys(index)) {
-		b.line("    from .%s import %s as %s", index[name], name, name)
+		b.line("    from .%s import %s", index[name], name)
 	}
 	files[prefix+"__init__.py"] = []byte(b.String())
 	return nil
@@ -353,9 +356,9 @@ func (m *pyFile) object(d *projection, t *sdkmodel.Type, typed bool) {
 		if typed {
 			m.line("    file_name: str\n    content: Union[bytes, IO[bytes], io.IOBase]\n    content_type: NotRequired[str]")
 		} else {
-			m.line(`    file_name: Annotated[str, _meta.FieldMetadata(multipart=True), pydantic.Field(alias="fileName")]
+			m.line(`    file_name: Annotated[str, _meta.FieldMetadata(multipart=_meta.MultipartFormMetadata()), pydantic.Field(alias="fileName")]
     content: Annotated[Union[bytes, IO[bytes], io.IOBase], _meta.FieldMetadata(multipart=_meta.MultipartFormMetadata(content=True)), pydantic.Field(alias="")]
-    content_type: Annotated[Optional[str], _meta.FieldMetadata(multipart=True), pydantic.Field(alias="Content-Type")] = None`)
+    content_type: Annotated[Optional[str], _meta.FieldMetadata(multipart=_meta.MultipartFormMetadata()), pydantic.Field(alias="Content-Type")] = None`)
 		}
 	default:
 		if m.strict && t.Closed && !typed {
@@ -363,7 +366,20 @@ func (m *pyFile) object(d *projection, t *sdkmodel.Type, typed bool) {
 		}
 		if t.Additional != nil && !typed {
 			m.line(`    model_config = pydantic.ConfigDict(extra="allow")`)
-			m.line("    __pydantic_extra__: Dict[str, %s] = pydantic.Field(init=False)", m.ref(*t.Additional, "", false))
+			// Pydantic needs a concrete dict annotation for validation.
+			// Its base class also allows None for models without extras.
+			typ := m.ref(*t.Additional, "", false)
+			m.line(`    if not TYPE_CHECKING:
+        __pydantic_extra__: Dict[str, %s] = pydantic.Field(init=False)
+
+    @property
+    def additional_properties(self) -> Dict[str, %s]:
+        return self.__pydantic_extra__ if self.__pydantic_extra__ is not None else {}
+
+    @additional_properties.setter
+    def additional_properties(self, value: Dict[str, %s]) -> None:
+        self.__pydantic_extra__ = value
+`, typ, typ, typ)
 		}
 		for _, required := range []bool{true, false} {
 			for _, f := range t.Fields {

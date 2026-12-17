@@ -109,7 +109,8 @@ cmp "source/$py/_hooks/globalhook.py" "sdk/python/$py/_hooks/globalhook.py"
 (
   cd sdk/typescript
   npm install "${npm_args[@]}" "${node_deps[@]}"
-  npm run build --silent -- --noEmitOnError
+  npm run build --silent -- --noEmitOnError --noImplicitOverride --noUnusedLocals --noUnusedParameters \
+    --exactOptionalPropertyTypes --noUncheckedIndexedAccess --noPropertyAccessFromIndexSignature
   npm pack --ignore-scripts --silent --pack-destination "$work/candidate"
 )
 npm install --prefix consumer "${npm_args[@]}" "${node_deps[@]}" "$work/candidate/orq-ai-node-$version.tgz"
@@ -163,7 +164,9 @@ for lang in typescript python; do
 done
 cd sdk
 cp "$repo"/sdk-tests/additions.{py,ts} .
-typescript/node_modules/.bin/tsc -p typescript/tsconfig.json --noEmitOnError
+typescript/node_modules/.bin/tsc -p typescript/tsconfig.json --noEmitOnError --noImplicitOverride \
+  --noUnusedLocals --noUnusedParameters --exactOptionalPropertyTypes --noUncheckedIndexedAccess \
+  --noPropertyAccessFromIndexSignature
 typescript/node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmitOnError additions.ts
 node additions.js
 PYTHONPATH="$PWD/python/src" ../candidate/python/bin/python additions.py

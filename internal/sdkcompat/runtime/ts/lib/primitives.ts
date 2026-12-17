@@ -21,7 +21,7 @@ export function remap<T extends Record<string, unknown>, const M extends Labels<
 
 export function combineSignals(...items: (AbortSignal | undefined | null)[]): AbortSignal | null {
   const signals = items.filter((s): s is AbortSignal => s != null);
-  return signals.length === 0 ? null : signals.length === 1 ? signals[0] : abortSignalAny(signals);
+  return signals.length === 0 ? null : signals.length === 1 ? signals[0]! : abortSignalAny(signals);
 }
 
 export function abortSignalAny(signals: AbortSignal[]): AbortSignal {

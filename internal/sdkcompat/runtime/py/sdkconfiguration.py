@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import Callable
+
 import httpx
 
 from . import models
@@ -9,6 +13,8 @@ from .utils.url import request_path
 
 
 class SDKConfiguration:
+    security: models.Security | Callable[[], models.Security] | None
+
     def __init__(
         self,
         client=None,
@@ -16,9 +22,9 @@ class SDKConfiguration:
         async_client=None,
         async_client_supplied=None,
         debug_logger=None,
-        security=None,
-        server_url="",
-        server_idx=0,
+        security: models.Security | Callable[[], models.Security] | None = None,
+        server_url: str | None = "",
+        server_idx: int | None = 0,
         language="python",
         openapi_doc_version=__openapi_doc_version__,
         sdk_version=__version__,
@@ -27,7 +33,7 @@ class SDKConfiguration:
         retry_config=None,
         timeout_ms=None,
         *,
-        api_key=None,
+        api_key: str | Callable[[], str | None] | None = None,
         url_params=None,
     ):
         self.language = language
@@ -56,6 +62,10 @@ class SDKConfiguration:
             self.security = lambda: models.Security(api_key=api_key())
         else:
             self.security = models.Security(api_key=api_key) if api_key is not None else None
+
+    @property
+    def hooks(self) -> SDKHooks:
+        return self._hooks
 
     @property
     def client(self):

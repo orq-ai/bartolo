@@ -71,17 +71,18 @@ where = ["src"]
 	}
 	for _, s := range c.Services {
 		var b, init source
-		b.WriteString(sdkclient.PyHeader)
-		b.line(pyServiceImports)
+		if _, ok := extra[s.Module]; ok {
+			b.line("from ._additions import additional as _additional")
+		}
 		if len(s.Group) == 0 {
-			b.line("from importlib import import_module")
+			b.line("from .utils.dynamic_imports import dynamic_import")
 			b.line("from .httpclient import AsyncHttpClient, HttpClient")
 			b.line("from .sdkconfiguration import SDKConfiguration")
 			b.line("from .utils.logger import Logger")
 			// The root loads services on first access. Make the annotations
 			// resolvable by type checkers without eager runtime imports.
 			if len(s.Children) > 0 {
-				b.line("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:")
+				b.line("\nif TYPE_CHECKING:")
 				for _, child := range s.Children {
 					b.line("    from .%s import %s", child.Module, child.Class)
 				}
@@ -92,7 +93,6 @@ where = ["src"]
 			}
 		}
 		if ext, ok := extra[s.Module]; ok {
-			b.line("from ._additions import additional as _additional")
 			init.line("        extra = _additional(self.sdk_configuration)%s", strings.Join(append([]string{""}, ext.Path...), "."))
 			for _, name := range append(ext.Children, ext.Methods...) {
 				init.line("        self.%s = extra.%s", name, name)
@@ -145,7 +145,11 @@ where = ["src"]
 				}
 			}
 		}
-		files[prefix+s.Module+".py"] = []byte(b.String())
+		var file source
+		file.WriteString(sdkclient.PyHeader)
+		pyImports(&file, pyServiceImports, b.String())
+		file.WriteString(b.String())
+		files[prefix+s.Module+".py"] = []byte(file.String())
 	}
 	return nil
 }

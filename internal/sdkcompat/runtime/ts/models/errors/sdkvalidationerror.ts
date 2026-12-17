@@ -2,7 +2,7 @@ import type * as z from "zod/v3";
 export class SDKValidationError extends Error {
   readonly rawValue: unknown;
   readonly rawMessage: unknown;
-  static [Symbol.hasInstance](instance: unknown): instance is SDKValidationError {
+  static override [Symbol.hasInstance](instance: unknown): instance is SDKValidationError {
     return instance instanceof Error && instance.name === "SDKValidationError";
   }
   constructor(message: string, cause: unknown, rawValue: unknown) {

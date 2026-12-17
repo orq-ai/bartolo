@@ -197,7 +197,9 @@ the preview with 430. Each job verifies the checksum of its schema.
 `bartolo sdk diff old.yaml new.yaml --fail-on-breaking` exits nonzero for
 breaking changes and invalid input. It checks all response statuses, parameter
 locations, authentication alternatives and scopes, and language-specific
-method names. Adding an enum value is compatible in the default tolerant
+method names. Changed field and parameter defaults require review because
+they can change the behavior of an unchanged call. The report lists the
+affected fields without printing their values. Adding an enum value is compatible in the default tolerant
 mode, including on responses. Removing a named value breaks callers that use
 the exported constant.
 
