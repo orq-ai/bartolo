@@ -252,7 +252,7 @@ func (g *generator) addMethods(s *service, op *sdkmodel.Operation) {
 	}
 	var params []argument
 	for _, p := range op.Params {
-		params = append(params, argument{names.claim(nameOf(p.Name, g.Language)), p})
+		params = append(params, argument{names.claim(nameOf(cmp.Or(p.SDKName, p.Name), g.Language)), p})
 	}
 	var body *sdkmodel.Content
 	if op.Body != nil && len(op.Body.Contents) > 0 {

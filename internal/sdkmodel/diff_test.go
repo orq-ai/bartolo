@@ -71,6 +71,12 @@ func TestDiff(t *testing.T) {
 	}{
 		{name: "no change", bump: "none"},
 		{
+			name: "parameter SDK alias changes the caller API without changing the wire name",
+			edit: []string{"name: limit, in: query", "name: limit, in: query, x-speakeasy-name-override: max_results"},
+			want: []string{`breaking: operation things.list: query parameter "limit" renamed from "limit" to "max_results"`},
+			bump: "major",
+		},
+		{
 			name: "a description is not part of the surface",
 			edit: []string{"description: ok", "description: fine"},
 			bump: "none",

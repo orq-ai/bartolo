@@ -228,6 +228,7 @@ type Override struct {
 // Param is a path, query, header, or cookie parameter.
 type Param struct {
 	Name        string
+	SDKName     string // Language-neutral override. Name stays on the wire.
 	In          string
 	Type        Ref
 	Required    bool

@@ -92,6 +92,7 @@ func (b *builder) params(out *Operation, at loc, item *openapi3.PathItem, op *op
 		key := p.In + ":" + p.Name
 		param := &Param{
 			Name:        p.Name,
+			SDKName:     annotationString(p.Extensions, annName),
 			In:          p.In,
 			Required:    p.Required || p.In == openapi3.ParameterInPath,
 			Description: p.Description,

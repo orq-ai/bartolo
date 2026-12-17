@@ -171,7 +171,7 @@ func (g *generator) parameters(s *source, m *method) {
 	s.line("type %s struct {", m.params)
 	used := scope{"Body": m.body != nil}
 	for _, p := range m.op.Params {
-		name := exported(p.Name)
+		name := exported(cmp.Or(p.SDKName, p.Name))
 		if used[name] {
 			name = exported(p.In) + name
 		}

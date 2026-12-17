@@ -140,7 +140,11 @@ func dumpOperation(w io.Writer, op *Operation) {
 }
 
 func dumpParam(w io.Writer, p *Param) {
-	line := fmt.Sprintf("  %s %s: %s%s", p.In, p.Name, spell(p.Type, true), words(p.Required, "required"))
+	name := p.Name
+	if p.SDKName != "" {
+		name += " as " + p.SDKName
+	}
+	line := fmt.Sprintf("  %s %s: %s%s", p.In, name, spell(p.Type, true), words(p.Required, "required"))
 	if p.Default != nil {
 		line += " default=" + literal(p.Default)
 	}

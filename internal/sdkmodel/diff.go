@@ -126,6 +126,9 @@ func (d *differ) params(subject string, was, now *Operation) {
 
 // param compares a parameter both models have.
 func (d *differ) param(subject string, was, now *Param) {
+	if a, b := cmp.Or(was.SDKName, was.Name), cmp.Or(now.SDKName, now.Name); a != b {
+		d.add(Breaking, subject, "%s parameter %q renamed from %q to %q", now.In, now.Name, a, b)
+	}
 	switch {
 	case signature(was.Type) != signature(now.Type):
 		d.add(Breaking, subject, "%s parameter %q is %s, was %s", now.In, now.Name,
