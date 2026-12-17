@@ -343,7 +343,13 @@ func (m *tsFile) declaration(d *projection, t *sdkmodel.Type, wire bool) error {
 			m.line("export const %s = {", name)
 			for _, v := range t.Values {
 				key := fmt.Sprint(v)
-				prop := cmp.Or(d.Members[key], tsName(key))
+				prop := d.Members[key]
+				if prop == "" {
+					prop = tsName(key)
+					if prop != "" {
+						prop = strings.ToUpper(prop[:1]) + prop[1:]
+					}
+				}
 				m.line("  %s: %s,", tsKey(prop), literal(v))
 			}
 			m.line("} as const;")

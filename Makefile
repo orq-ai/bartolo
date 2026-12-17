@@ -4,7 +4,7 @@ SHELL := /bin/sh
 TEST_ARGS ?=
 GENERATOR_BIN := $(CURDIR)/.bartolo-test-bin
 
-.PHONY: test test-sdk test-sdk-packages test-sdk-compatibility smoke verify conformance
+.PHONY: test test-sdk test-sdk-packages test-sdk-compatibility test-sdk-preview smoke verify conformance
 
 test:
 	@echo "==> go test $(TEST_ARGS) ./..."
@@ -104,5 +104,8 @@ test-sdk-packages:
 
 test-sdk-compatibility:
 	@sdk-tests/compatibility.sh
+
+test-sdk-preview:
+	@sdk-tests/compatibility.sh preview
 
 verify: smoke test test-sdk

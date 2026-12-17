@@ -287,13 +287,22 @@ versions = {
     if isinstance(a, ast.AnnAssign) and isinstance(a.value, ast.Constant)
 }
 
+# The distribution can be a pre-release stamped during packaging. The
+# installed wheel exposes its normalized PEP 440 version to Python callers.
+version = re.sub(
+    r"^(\d+\.\d+\.\d+)[.-]?(a|b|rc)[._-]?(\d+)",
+    r"\1\2\3",
+    versions.get("__version__", project["version"]),
+    flags=re.IGNORECASE,
+)
+
 print(
     json.dumps(
         {
             "language": "python",
             "package": package,
             "distribution": project["name"],
-            "version": project["version"],
+            "version": version,
             "userAgent": versions["__user_agent__"],
             "generatorVersion": versions["__gen_version__"],
             "client": client,

@@ -22,7 +22,15 @@ jobs:
       - run: make verify
 
   sdk-packages:
-    name: TypeScript and Python SDK compatibility
+    name: ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: TypeScript and Python SDK compatibility
+            release: stable
+          - job: TypeScript and Python SDK preview
+            release: preview
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -39,7 +47,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: make test-sdk-packages test-sdk-compatibility
+      - if: matrix.release == 'stable'
+        run: make test-sdk-packages test-sdk-compatibility
+      - if: matrix.release == 'preview'
+        run: make test-sdk-preview
 
   # The official MCP conformance suite (pinned in conformance/run.sh) against a
   # generated server, for the 2025-11-25 and 2026-07-28 requirement sets. Every

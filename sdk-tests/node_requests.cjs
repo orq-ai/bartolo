@@ -6,7 +6,8 @@ const fs = require("node:fs"),
   assert = require("node:assert/strict");
 const { pathToFileURL } = require("node:url");
 const [contract, original, candidate] = process.argv.slice(2);
-const groups = JSON.parse(fs.readFileSync(contract, "utf8")).services;
+const fixture = require(process.env.BARTOLO_COMPAT_RELEASE);
+const { services: groups, models } = JSON.parse(fs.readFileSync(contract, "utf8"));
 const ops = require(path.join(original, "models/operations/index.js"));
 const components = require(path.join(original, "models/components/index.js"));
 const errors = require(path.join(original, "models/errors/index.js"));
@@ -35,7 +36,7 @@ async function checkModules() {
     const file = "models/" + ns + "/index.js";
     count += compareExports(require(path.join(original, file)), require(path.join(candidate, file)), file);
   }
-  assert.equal(count, 10099);
+  assert.equal(count, fixture.model_exports);
   for (const file of ["index.js", "node.js", "core.js"]) {
     compareExports(require(path.join(original, file)), require(path.join(candidate, file)), file);
   }
@@ -130,12 +131,22 @@ function sample(schema, depth = 0) {
 // every released validator separately, including optional and nested fields.
 // Test the decoded value as well as acceptance. Error text is not an API.
 function checkValidators() {
-  let schemas = 0,
+  const codecs = new Map();
+  for (const model of models) {
+    const name = model.area + "." + model.name;
+    if (model.to) codecs.set(name + "$outboundSchema", model.to);
+    if (model.from) codecs.set(name + "$inboundSchema", model.from);
+  }
+  let helpers = 0,
+    schemas = 0,
     checks = 0;
   for (const ns of ["components", "operations", "errors"]) {
     const file = "models/" + ns + "/index.js";
     const source = require(path.join(original, file));
     const generated = require(path.join(candidate, file));
+    const remaining = new Set(
+      Object.keys(source).filter((key) => key.endsWith("JSON") && typeof source[key] === "function"),
+    );
     for (const [name, expected] of Object.entries(source)) {
       if (!name.endsWith("boundSchema")) continue;
       schemas++;
@@ -156,7 +167,7 @@ function checkValidators() {
         return a.success;
       }
       let input = sample(expected);
-      if (ns === "errors" && input && "request$" in input) {
+      if (ns === "errors" && input && typeof input === "object" && "request$" in input) {
         input.request$ = new Request("https://test.invalid");
         input.response$ = new Response("");
         input.body$ = "";
@@ -172,6 +183,22 @@ function checkValidators() {
         assert.ok(check({ data: JSON.stringify(data) }, "SSE frame"), key);
       }
       assert.ok(check(input, "valid sample"), key);
+      const helper = codecs.get(key);
+      if (helper) {
+        remaining.delete(helper);
+        if (helper.endsWith("ToJSON")) {
+          assert.deepEqual(JSON.parse(generated[helper](input)), JSON.parse(source[helper](input)), helper);
+        } else {
+          for (const json of [JSON.stringify(input), "{", "null"]) {
+            const a = source[helper](json);
+            const b = generated[helper](json);
+            assert.equal(b.ok, a.ok, helper);
+            if (a.ok) assert.deepEqual(normalize(b.value), normalize(a.value), helper);
+            else assert.equal(b.error.constructor.name, a.error.constructor.name, helper);
+          }
+        }
+        helpers++;
+      }
       for (const trial of [null, {}, 1.3, "bad_value", []]) check(trial, "alternate input");
       if (!input || typeof input !== "object" || input instanceof ReadableStream) continue;
       check({ ...input, future: "new" }, "extra field");
@@ -200,8 +227,11 @@ function checkValidators() {
         }
       }
     }
+    assert.deepEqual([...remaining], [], "unexercised JSON helpers in " + ns);
   }
-  assert.equal(schemas, 5075);
+  console.log("Node · " + helpers + " JSON helpers matched");
+  assert.equal(schemas, fixture.validators);
+  assert.equal(checks, fixture.validator_checks);
   console.log("Node · " + schemas + " validators matched across " + checks + " cases");
 }
 
@@ -407,9 +437,9 @@ async function run() {
       }
       count++;
     }
-  assert.equal(count, 398);
-  assert.equal(typed, 472);
-  assert.equal(Object.values(replies).flat().length, 1278);
+  assert.equal(count, fixture.methods);
+  assert.equal(typed, fixture.typed_errors);
+  assert.equal(Object.values(replies).flat().length, fixture.wire);
   assert.equal(Object.keys(replies).length, count);
   console.log(
     "TypeScript · " + count + " methods matched for success and HTTP 418, plus " + typed + " typed errors",

@@ -260,29 +260,58 @@ a keyword argument. Run `bartolo sdk diff release.yaml next.yaml
 
 A missing published route or schema, changed authentication requirements
 or changes to the parameter or response layout can invalidate a public
-call binding. Bartolo stops before writing in these cases. Review the
-affected public signatures and version the changes with the SDK.
-Always run the consumer checks before replacing a package.
+call binding. Bartolo stops before writing in these cases.
+
+Use `sdk update-lock` to adapt the names to a new OpenAPI revision.
+It reads only the two specifications and the old profile. Run it in an
+SDK project that has kept its release schema and `locks/` directories.
+
+```sh
+bartolo sdk diff release.yaml next.yaml --fail-on-breaking
+for lang in typescript python; do
+  bartolo sdk update-lock release.yaml next.yaml \
+    --language "$lang" --lock "locks/$lang" --output "next-locks/$lang"
+  bartolo sdk generate next.yaml --language "$lang" --lock "next-locks/$lang"
+done
+```
+
+The command preserves the original profile and requires a new output
+directory. It can add typed JSON errors and optional form-style query
+parameters to methods with path or query parameters. For positional
+TypeScript calls, pass additional values in `options.query` to leave the
+existing arguments in place. Python adds keyword arguments.
+
+Review breaking changes before using `--allow-breaking` for a major
+release. This lets Bartolo retire names for removed fields and schemas.
+It still rejects changes it cannot map safely, including a missing
+published route, a new required parameter, a different authentication
+scheme or a different success response layout. Check consumers against
+the new packages before switching `.bartolo.json` to the updated profiles.
 
 ### Verify replacement candidates
 
 `make test-sdk-packages` builds native fixture clients and exercises them
-with injected transports. `make test-sdk-compatibility` downloads
-checksum-pinned release inputs and installs the published packages and
-freshly packed candidates in separate environments. Both targets need
-Node, npm, Python with venv and pip, Go and network access to dependencies.
-Set `PYTHON` to select the interpreter.
+with injected transports. The two release checks each download their own
+[checksum-pinned inputs](../sdk-tests/releases.json) and install the
+published packages and freshly packed candidates in separate environments.
+Use Node 24, npm, Python 3.12 with venv and pip, Go and network access to
+dependencies. Set `PYTHON` to select the interpreter.
 
-The compatibility job checks all 398 operations from version `4.19.18`.
-It compares the eager and lazy Node classes, standalone functions, exported
-declarations, runtime model symbols, Python signatures, field aliases,
-parameter metadata and public helper imports. It probes all 5,075 published Zod validators, checks validation
-and JSON serialization on 3,211 Python model exports, replays success and
-error responses through both versions, runs unchanged consumers against
-a loopback HTTP server, and then generates
-four extra routes and a new nested model on an existing operation. It checks
-invalid inputs before sending a request and invalid responses during
-decoding, using the original naming profiles. It also checks timeouts and
-cancellation during an idle stream. The checks cover the stable SDK surface.
-They do not publish packages, contact a production API, exercise every input
-combination or certify the behavior of third-party integrations.
+| Target | Orq version | Operations | Zod validators | Python models | HTTP cases in Node / Python |
+|---|---|---:|---:|---:|---:|
+| `make test-sdk-compatibility` | `4.19.18` | 398 | 5,075 | 3,211 | 1,278 / 2,556 |
+| `make test-sdk-preview` | `4.20.0-rc.68` (PyPI `4.20.0rc68`) | 430 | 5,509 | 3,471 | 1,433 / 2,866 |
+
+Both jobs generate from the release schema with and without a naming
+profile. They compare eager and lazy Node classes, standalone functions,
+exported declarations, runtime model symbols, Python signatures, field
+aliases, parameter metadata and public helper imports. They probe validators
+and serialization, replay successes and errors through both versions and
+run unchanged consumers against a loopback HTTP server.
+
+Each job then adds four routes and a nested model to the schema. It adds
+a query parameter and a typed error using `sdk update-lock` with no
+interpreters on the path. The tests check validation before sending and
+during decoding, timeouts and cancellation during an idle stream. These
+checks do not publish packages, contact a production API, exercise every
+input combination or certify third-party integrations.

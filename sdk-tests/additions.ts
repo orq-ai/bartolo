@@ -7,6 +7,7 @@ import {
   ResponseValidationError,
   RequestAbortedError,
   RequestTimeoutError,
+  RetrieveAgentRequestError422,
 } from "./typescript/dist/models/errors/index.js";
 import type { AgentsStatusResponse } from "./typescript/dist/additional/models.js";
 
@@ -68,6 +69,15 @@ async function check() {
       if (request.headers.get("authorization") !== "Bearer test" || url.host !== "test.invalid") {
         throw new Error("Missing credentials, server or parameter");
       }
+      if (url.pathname === "/v2/agents/demo") {
+        if (
+          url.searchParams.get("extra_fields") !== "cost,usage" ||
+          request.headers.get("x-check") !== "query"
+        ) {
+          throw new Error("Missing query values or previous request options");
+        }
+        return Response.json({ detail: "Unsupported fields" }, { status: 422 });
+      }
       if (url.pathname === "/v2/deployments/invoke") {
         calls.push(request);
         const { key, context, delivery_options: options } = await request.json();
@@ -108,6 +118,16 @@ async function check() {
     },
   });
   const sdk = new Orq({ serverURL: "https://test.invalid", apiKey: async () => "test", httpClient });
+  try {
+    await sdk.agents.retrieve("demo", {
+      query: { extraFields: ["cost", "usage"] },
+      headers: { "x-check": "query" },
+    });
+    throw new Error("Missing typed error");
+  } catch (error) {
+    if (!(error instanceof RetrieveAgentRequestError422) || error.data$.detail !== "Unsupported fields")
+      throw error;
+  }
   const deliveryOptions: DeliveryOptions = {
     clientTag: "alpha",
     attemptCount: 4,

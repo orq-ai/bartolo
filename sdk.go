@@ -60,9 +60,44 @@ func sdkCommand() *cobra.Command {
 		},
 	}
 	diff.Flags().Bool("fail-on-breaking", false, "Exit with an error when a change is breaking")
-	sdk.AddCommand(diff, sdkGenerateCommand(), sdkLockCommand())
+	sdk.AddCommand(diff, sdkGenerateCommand(), sdkLockCommand(), sdkUpdateLockCommand())
 
 	return sdk
+}
+
+func sdkUpdateLockCommand() *cobra.Command {
+	var language, lock, output string
+	var breaking bool
+	cmd := &cobra.Command{
+		Use:          "update-lock <old-api-spec> <new-api-spec>",
+		Short:        "Adapt published SDK names to a new OpenAPI revision without a reference SDK",
+		Args:         cobra.ExactArgs(2),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if language == "" || lock == "" || output == "" {
+				return fmt.Errorf("sdk update-lock requires --language, --lock and --output")
+			}
+			opts := sdkmodel.Options{PreserveShapes: true}
+			old, err := readSDKModel(args[0], opts)
+			if err != nil {
+				return err
+			}
+			next, err := readSDKModel(args[1], opts)
+			if err != nil {
+				return err
+			}
+			if err := sdkcompat.Update(cmd.OutOrStdout(), language, lock, output, old, next, breaking); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Updated %s profile in %s\n", language, output)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&language, "language", "", "SDK language (typescript or python)")
+	cmd.Flags().StringVar(&lock, "lock", "", "Existing SDK naming profile")
+	cmd.Flags().StringVar(&output, "output", "", "New directory for the updated profile")
+	cmd.Flags().BoolVar(&breaking, "allow-breaking", false, "Allow reviewed breaking model changes in the new profile")
+	return cmd
 }
 
 func sdkLockCommand() *cobra.Command {

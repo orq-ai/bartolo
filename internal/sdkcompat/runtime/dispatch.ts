@@ -7,7 +7,7 @@ import { SDK_METADATA } from "./config.js";
 import { env } from "./env.js";
 import { EventStream } from "./event-streams.js";
 import { resolveGlobalSecurity, extractSecurity } from "./security.js";
-import { encodeFormQuery, appendForm } from "./encodings.js";
+import { encodeForm, queryJoin, appendForm } from "./encodings.js";
 import { pathToFunc } from "./url.js";
 import * as m from "./matchers.js";
 import type { ClientSDK, RequestOptions } from "./sdks.js";
@@ -23,7 +23,7 @@ interface Operation {
   required?: boolean;
   public?: boolean;
   pathParams?: string[];
-  query?: string[];
+  query?: { name: string; explode: boolean }[];
   headers?: string[];
   aliases?: Record<string, string>;
   accept: string;
@@ -65,9 +65,9 @@ async function multipart(input: Fields, json: string[] = []) {
   return data;
 }
 
-type Options = RequestOptions & { acceptHeaderOverride?: string };
+type Options = RequestOptions & { acceptHeaderOverride?: string; query?: unknown };
 async function build(client: ClientSDK, op: Operation, parsed: unknown, bodyKey: string, opts: Options) {
-  const { acceptHeaderOverride, timeoutMs, retries, serverURL, ...options } = opts;
+  const { acceptHeaderOverride, timeoutMs, retries, serverURL, query: _query, ...options } = opts;
   const fields = (parsed ?? {}) as Fields;
   const base = (serverURL ?? client._baseURL)?.toString();
   if (!base) throw new Error("Missing server URL");
@@ -79,8 +79,10 @@ async function build(client: ClientSDK, op: Operation, parsed: unknown, bodyKey:
     }),
   );
   const path = pathToFunc(op.path, { charEncoding: "percent", rejectDotSegments: true })(args);
-  const query = encodeFormQuery(
-    Object.fromEntries((op.query ?? []).map((name) => [name, fields[op.aliases?.[name] ?? name]])),
+  const query = queryJoin(
+    ...(op.query ?? []).map(({ name, explode }) =>
+      encodeForm(name, fields[op.aliases?.[name] ?? name], { explode, charEncoding: "percent" }),
+    ),
   );
   const headers = new Headers({ Accept: acceptHeaderOverride ?? op.accept });
   for (const name of op.headers ?? [])

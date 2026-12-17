@@ -13,7 +13,9 @@ import (
 )
 
 // Pin the pieces that select a published call signature and response parser.
-// Bodies, fields, validations and defaults come from the current schema.
+// The selector includes the root reference, so changing a response to a
+// different model cannot accidentally keep its old validator. Fields,
+// validations and defaults still come from the current schema.
 func shape(model *sdkmodel.Model, op *sdkmodel.Operation) string {
 	sum := sha256.New()
 	write := func(values ...any) { _, _ = sum.Write([]byte(literal(values))) }
@@ -26,7 +28,7 @@ func shape(model *sdkmodel.Model, op *sdkmodel.Operation) string {
 	}
 	content := func(contents []*sdkmodel.Content) {
 		for _, c := range contents {
-			write(c.MediaType, c.Encoding, c.Envelope, c.Sentinel)
+			write(c.MediaType, c.Encoding, c.Envelope, c.Sentinel, sourceType(c.Type))
 		}
 	}
 	if op.Body != nil {
@@ -114,7 +116,7 @@ func (c *Contract) bind(model *sdkmodel.Model, capture bool) (routes, error) {
 			if capture {
 				m.Shape = shape(model, op)
 			} else if m.Shape != shape(model, op) {
-				return nil, fmt.Errorf("operation layout changed for %s.%s (%s), review the published call bindings before regenerating", service.Name, m.Name, key)
+				return nil, fmt.Errorf("operation layout changed for %s.%s (%s), run sdk update-lock to review the new bindings", service.Name, m.Name, key)
 			}
 			locked[key] = op
 		}
@@ -136,6 +138,11 @@ func literal(v any) string {
 	return string(b)
 }
 
+type queryParam struct {
+	Name    string `json:"name"`
+	Explode bool   `json:"explode"`
+}
+
 type endpoint struct {
 	ID         string            `json:"id"`
 	Method     string            `json:"method"`
@@ -143,7 +150,7 @@ type endpoint struct {
 	Timeout    int64             `json:"timeout"`
 	UserAgent  string            `json:"userAgent,omitempty"`
 	PathParams []string          `json:"pathParams,omitempty"`
-	Query      []string          `json:"query,omitempty"`
+	Query      []queryParam      `json:"query,omitempty"`
 	Headers    []string          `json:"headers,omitempty"`
 	Aliases    map[string]string `json:"aliases,omitempty"`
 	Content    string            `json:"content,omitempty"`
@@ -173,7 +180,7 @@ func describe(op *sdkmodel.Operation, m method, opts sdkclient.Options) endpoint
 		case "path":
 			e.PathParams = append(e.PathParams, p.Name)
 		case "query":
-			e.Query = append(e.Query, p.Name)
+			e.Query = append(e.Query, queryParam{Name: p.Name, Explode: p.Explode})
 		case "header":
 			e.Headers = append(e.Headers, p.Name)
 		}

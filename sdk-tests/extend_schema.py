@@ -66,7 +66,39 @@ invoke = invoke.replace(
     props, props + '                  delivery_receipt: {$ref: "#/components/schemas/DeliveryOptions"}\n', 1
 )
 src = before + "\n  /v2/deployments/invoke:\n" + invoke
-Path("extended.yaml").write_text(src.replace("\npaths:\n", "\npaths:\n" + "".join(ops), 1))
+extended = src.replace("\npaths:\n", "\npaths:\n" + "".join(ops), 1)
+Path("extended.yaml").write_text(extended)
+
+# Change the HTTP layout on a published method in a second revision.
+# Existing calls still pass options in the same position.
+marker = '      operationId: "RetrieveAgentRequest"\n'
+assert extended.count(marker) == 1
+before, retrieve = extended.split(marker)
+retrieve = retrieve.replace(
+    "      parameters:\n",
+    """      parameters:
+        - name: extra_fields
+          in: query
+          explode: false
+          schema: {type: array, items: {type: string}}
+""",
+    1,
+).replace(
+    "      responses:\n",
+    """      responses:
+        "422":
+          description: Unsupported fields
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail: {type: string}
+""",
+    1,
+)
+Path("expanded.yaml").write_text(before + marker + retrieve)
 
 config = Path(".bartolo.json")
 data = json.loads(config.read_text())

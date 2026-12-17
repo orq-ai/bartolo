@@ -37,7 +37,7 @@ var (
 	npmName      = regexp.MustCompile(`^(@[a-z0-9][a-z0-9_.-]*/)?[a-z0-9][a-z0-9_.-]*$`)
 	distribution = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?$`)
 	npmVersion   = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+([-+].+)?$`)
-	pyVersion    = regexp.MustCompile(`(?i)^[0-9]+[.][0-9]+[.][0-9]+([.-]?(a|b|rc)[0-9]+)?([.]post[0-9]+)?([.]dev[0-9]+)?([+][a-z0-9]+([.-][a-z0-9]+)*)?$`)
+	pyVersion    = regexp.MustCompile(`(?i)^[0-9]+[.][0-9]+[.][0-9]+([.-]?(a|b|rc)[._-]?[0-9]+)?([.]post[0-9]+)?([.]dev[0-9]+)?([+][a-z0-9]+([.-][a-z0-9]+)*)?$`)
 	initialism   = regexp.MustCompile(`([A-Z]+)([A-Z][a-z])`)
 	capitals     = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 	separators   = regexp.MustCompile(`[^a-zA-Z0-9]+`)

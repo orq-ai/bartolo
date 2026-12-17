@@ -16,6 +16,7 @@ function parse(root, file) {
   );
 }
 const print = (node) => printer.printNode(ts.EmitHint.Unspecified, node, node.getSourceFile());
+const fixture = require(process.env.BARTOLO_COMPAT_RELEASE);
 const checks = [
   'import type { Orq as Ref } from "./reference/index.js";',
   'import type { Orq as New } from "@orq-ai/node";',
@@ -25,6 +26,7 @@ const checks = [
 let methods = 0,
   models = 0,
   outbound = 0,
+  values = 0,
   functions = 0;
 
 function walk(module, parts) {
@@ -85,6 +87,12 @@ for (const ns of ["components", "operations", "errors"]) {
   const base = "models/" + ns + "/";
   checks.push("import type * as Ref_" + ns + ' from "./reference/' + base + 'index.js";');
   checks.push("import type * as New_" + ns + ' from "@orq-ai/node/' + base + 'index.js";');
+  function checkValue(name) {
+    const key = ns + "." + name;
+    checks.push(
+      "type CheckValue" + values++ + " = Assert<Equal<typeof Ref_" + key + ",typeof New_" + key + ">>;",
+    );
+  }
   for (const decl of parse(reference, base + "index.d.ts").statements) {
     assert.ok(ts.isExportDeclaration(decl) && decl.moduleSpecifier && !decl.exportClause);
     const file = base + decl.moduleSpecifier.text.slice(2).replace(/\.js$/, ".d.ts");
@@ -94,6 +102,13 @@ for (const ns of ["components", "operations", "errors"]) {
     );
     for (const def of parse(reference, file).statements) {
       if (!def.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+      // Schema objects, enum values, constructors and JSON helpers also
+      // expose types. Check both directions using the consumer-visible exports.
+      if (ts.isVariableStatement(def)) {
+        for (const value of def.declarationList.declarations) checkValue(value.name.text);
+      } else if (ts.isFunctionDeclaration(def) || ts.isClassDeclaration(def) || ts.isEnumDeclaration(def)) {
+        checkValue(def.name.text);
+      }
       if (!(
         ts.isTypeAliasDeclaration(def) ||
         ts.isInterfaceDeclaration(def) ||
@@ -116,8 +131,14 @@ for (const ns of ["components", "operations", "errors"]) {
   }
 }
 assert.deepEqual(
-  { methods, functions, models, outbound },
-  { methods: 398, functions: 398, models: 5008, outbound: 1920 },
+  { methods, functions, models, outbound, values },
+  {
+    methods: fixture.methods,
+    functions: fixture.methods,
+    models: fixture.ts_types,
+    outbound: fixture.ts_outbound,
+    values: fixture.model_exports,
+  },
 );
 fs.writeFileSync("contract.ts", checks.join("\n") + "\n");
-console.log({ methods, functions, models, outbound });
+console.log({ methods, functions, models, outbound, values });

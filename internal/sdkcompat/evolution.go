@@ -102,6 +102,12 @@ func (g *symbols) discover(lang string, owner *projection, r sdkmodel.Ref) strin
 		return ""
 	}
 	if child := g.resolve(t, owner.Out); child != nil {
+		// A newly added field can use a former request enum in a
+		// response (or vice versa). Emit the newly reachable codec.
+		if lang == sdkclient.TypeScript && t.Kind == sdkmodel.KindEnum {
+			child.In = child.In || owner.In
+			child.Out = child.Out || owner.Out
+		}
 		// TypeScript may intentionally inline an existing named union.
 		if lang == sdkclient.TypeScript && t.Kind == sdkmodel.KindUnion {
 			return ""

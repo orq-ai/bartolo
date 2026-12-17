@@ -12,6 +12,7 @@ import enum
 import inspect
 import json
 import operator
+import os
 import pathlib
 import sys
 import types
@@ -21,6 +22,9 @@ import warnings
 import httpx
 from orq_ai_sdk import Orq, models
 from pydantic import BaseModel
+
+
+fixture = json.loads(pathlib.Path(os.environ["BARTOLO_COMPAT_RELEASE"]).read_text())
 
 
 def sample(typ, depth=0):
@@ -108,7 +112,8 @@ def validate_models():
             accepted[key] = outcome
             trials += len(probes)
         output[name] = {**cases, "fields": accepted}
-    assert len(output) == 3211
+    assert len(output) == fixture["python_models"]
+    assert trials == fixture["python_checks"]
     print(
         f"Python · compared inputs for {len(output)} models with {trials} field probes and direct JSON dumps"
     )
@@ -261,8 +266,10 @@ async def run():
                         except Exception as ex:
                             raise AssertionError(f"{k} failed") from ex
                         assert calls[0]["auth"], k
-    assert len(output) == 796 * 2 + 944 + 20
-    print("Python · 796 methods exercised for success and HTTP 418, plus 944 typed errors")
+    assert len(output) == fixture["wire"] * 2
+    print(
+        f"Python · {len(names)} methods exercised for success and HTTP 418, plus {fixture['typed_errors'] * 2} typed errors"
+    )
     output["models"] = validate_models()
     pathlib.Path(sys.argv[2]).write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
 

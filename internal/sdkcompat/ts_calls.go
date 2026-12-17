@@ -20,6 +20,7 @@ func (g *symbols) tsCall(m method) (tsCall, error) {
 	render := &tsFile{symbols: g, imports: map[string]map[string]bool{}}
 	call := tsCall{input: "undefined", parser: "undefined"}
 	var params []string
+	opts := "options?: RequestOptions"
 	if fn.Request != "" {
 		d := g.names[fn.Request]
 		if d == nil {
@@ -63,10 +64,26 @@ func (g *symbols) tsCall(m method) (tsCall, error) {
 				}
 				params = append(params, param)
 			}
-			call.input = "{ " + strings.Join(m.Arguments, ", ") + " }"
+			// A new optional query parameter must not move the options
+			// argument of an existing positional method.
+			input := slices.Clone(m.Arguments)
+			var query []string
+			for _, f := range r.Type.Fields {
+				name := fieldName(d, f)
+				if slices.Contains(m.Arguments, name) || !slices.ContainsFunc(op.Params, func(p *sdkmodel.Param) bool {
+					return p.In == "query" && p.Name == f.Name && !p.Required
+				}) {
+					continue
+				}
+				query = append(query, literal(name))
+				input = append(input, literal(name)+": options?.query?.["+literal(name)+"]")
+			}
+			if len(query) > 0 {
+				opts += " & { query?: Pick<" + d.id() + ", " + strings.Join(query, " | ") + "> }"
+			}
+			call.input = "{ " + strings.Join(input, ", ") + " }"
 		}
 	}
-	opts := "options?: RequestOptions"
 	if fn.Override != "" {
 		opts += " & { acceptHeaderOverride?: " + fn.Override + " }"
 	}

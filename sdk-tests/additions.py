@@ -6,7 +6,12 @@ import json
 import httpx
 from pydantic import ValidationError
 from orq_ai_sdk import Orq
-from orq_ai_sdk.models import DeliveryOptions, DeliveryOptionsTypedDict, ResponseValidationError
+from orq_ai_sdk.models import (
+    DeliveryOptions,
+    DeliveryOptionsTypedDict,
+    ResponseValidationError,
+    RetrieveAgentRequestError422,
+)
 from orq_ai_sdk.additional.models import AgentsStatusResponse
 
 
@@ -17,6 +22,9 @@ async def check():
     def respond(request: httpx.Request):
         assert request.headers["authorization"] == "Bearer test"
         assert request.url.host == "test.invalid"
+        if request.url.path == "/v2/agents/demo":
+            assert request.url.params.get_list("extra_fields") == ["cost,usage"]
+            return httpx.Response(422, json={"detail": "Unsupported fields"})
         if request.url.path == "/v2/deployments/invoke":
             calls.append(request)
             value = json.loads(request.content)
@@ -65,6 +73,12 @@ async def check():
                 client=sync,
                 async_client=asynchronous,
             )
+            try:
+                await sdk.agents.retrieve_async(agent_key="demo", extra_fields=["cost", "usage"])
+            except RetrieveAgentRequestError422 as error:
+                assert error.data.detail == "Unsupported fields"
+            else:
+                raise AssertionError("Missing typed error")
             options: DeliveryOptionsTypedDict = {
                 "client_tag": "alpha",
                 "attempt_count": 4,

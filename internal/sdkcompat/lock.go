@@ -122,11 +122,8 @@ var moduleName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 // Import writes a portable snapshot to a new directory. No source tree or
 // package is modified. Only this explicit command launches an interpreter.
 func Import(ctx context.Context, language, from, dest string, model *sdkmodel.Model) (int, error) {
-	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
-		if err != nil {
-			return 0, err
-		}
-		return 0, fmt.Errorf("lock destination %q already exists, choose a new directory", dest)
+	if err := newDestination(dest); err != nil {
+		return 0, err
 	}
 	from, err := filepath.Abs(from)
 	if err != nil {
@@ -200,26 +197,40 @@ func Import(ctx context.Context, language, from, dest string, model *sdkmodel.Mo
 	if err := contract.checkModels(); err != nil {
 		return 0, err
 	}
+	return len(ops), contract.save(dest)
+}
+
+func newDestination(dest string) error {
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("lock destination %q already exists, choose a new directory", dest)
+	}
+	return nil
+}
+
+func (c *Contract) save(dest string) error {
 	parent := filepath.Dir(dest)
 	if err := os.MkdirAll(parent, 0755); err != nil {
-		return 0, err
+		return err
 	}
 	temp, err := os.MkdirTemp(parent, ".bartolo-lock-*")
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer func() { _ = os.RemoveAll(temp) }()
-	data, err = json.MarshalIndent(contract, "", "  ")
+	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if err = os.WriteFile(filepath.Join(temp, "contract.json"), append(data, '\n'), 0644); err != nil {
-		return 0, err
+		return err
 	}
-	if err = os.Rename(temp, dest); err != nil {
-		return 0, err
+	if err = newDestination(dest); err != nil {
+		return err
 	}
-	return len(ops), nil
+	return os.Rename(temp, dest)
 }
 
 // Restrict the migration importer to the wire conventions it understands.

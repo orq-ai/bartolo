@@ -8,6 +8,7 @@ import hashlib
 import importlib.metadata
 import inspect
 import json
+import os
 import re
 import sys
 from operator import attrgetter
@@ -16,6 +17,11 @@ from pathlib import Path
 import orq_ai_sdk
 from orq_ai_sdk import Orq, models, types, utils
 from typing_extensions import is_typeddict
+
+
+fixture = json.loads(Path(os.environ["BARTOLO_COMPAT_RELEASE"]).read_text())
+operations = fixture["methods"]
+models_count = fixture["python_exports"]
 
 
 def describe(obj):
@@ -75,6 +81,9 @@ def service_methods(service, path=""):
 
 def inspect_sdk(expected):
     result = {"Orq": str(inspect.signature(Orq))}
+    for key in ("__title__", "__version__", "VERSION", "OPENAPI_DOC_VERSION", "USER_AGENT", "SERVERS"):
+        result["sdk." + key] = getattr(orq_ai_sdk, key)
+    assert result["sdk.VERSION"] == fixture["python"]
     assert sorted(orq_ai_sdk.__all__) == sorted(models.__all__)
     for package in (types, utils):
         result[package.__name__] = sorted(package.__all__)
@@ -97,7 +106,7 @@ def inspect_sdk(expected):
     with Orq(server_url="http://127.0.0.1:1", api_key="test-token") as client:
         if expected is None:
             methods = sorted(service_methods(client))
-            assert len(methods) == 796 and sum(x.endswith("_async") for x in methods) == 398
+            assert len(methods) == operations * 2 and sum(x.endswith("_async") for x in methods) == operations
         else:
             methods = [key.removeprefix("Orq.") for key in expected if key.startswith("Orq.")]
         for path in methods:
@@ -112,7 +121,7 @@ def inspect_sdk(expected):
                 result["Orq." + path] = None
     exported = set(models.__all__)
     if expected is None:
-        assert len(exported) == 9140
+        assert len(exported) == models_count
         names = sorted(exported)
     else:
         names = [key.removeprefix("models.") for key in expected if key.startswith("models.")]
@@ -138,7 +147,7 @@ def main():
         if missing:
             raise SystemExit(f"Reference lacks {len(missing)} required symbols, including {missing[:5]}")
         args.baseline.write_text(json.dumps(actual, sort_keys=True, indent=2) + "\n")
-        print("Captured 796 methods and 9140 exported names")
+        print(f"Captured {operations * 2} methods and {models_count} exported names")
         return
     failures = [key for key in expected if actual.get(key) != expected[key]]
     if failures:
@@ -148,7 +157,7 @@ def main():
                 file=sys.stderr,
             )
         raise SystemExit(f"Different or missing Python symbols: {len(failures)}")
-    print("Python OK · Orq, 796 method signatures, 9140 exports")
+    print(f"Python OK · Orq, {operations * 2} method signatures, {models_count} exports")
 
 
 if __name__ == "__main__":

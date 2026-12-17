@@ -124,7 +124,9 @@ and HTTP calls from the current schema. It embeds Bartolo's Fetch and
 HTTPX runtimes. The naming profile lets the renderer preserve the
 historical public surface while deriving new fields and constraints from
 OpenAPI. Route fingerprints protect the layout of published calls. New
-operations use the native renderer.
+operations use the native renderer. `bartolo sdk update-lock` reads the
+old and new specifications to adapt existing method bindings without
+access to a previous SDK or generator.
 The [migration guide](sdk-packages.md#migrate-a-published-sdk) describes
 the supported profile and the release comparison.
 
@@ -189,8 +191,8 @@ discriminators). `TestOrqSchema` checks this snapshot. To inspect another
 revision, run `bartolo sdk model path/to/openapi.json`. The 379-operation
 snapshot used in planning produced 4,838 declarations (2,705 objects, 1,599
 enums and 534 unions, including 180 with discriminators). Counts depend on
-the input schema. The SDK release tested by `make test-sdk-compatibility`
-contains 398 operations and is fetched by checksum during the test.
+the input schema. CI checks the stable release with 398 operations and
+the preview with 430. Each job verifies the checksum of its schema.
 
 `bartolo sdk diff old.yaml new.yaml --fail-on-breaking` exits nonzero for
 breaking changes and invalid input. It checks all response statuses, parameter
@@ -224,7 +226,8 @@ uploads.
 - `make test-sdk-compatibility` builds the full release schema with and
   without locks. It compares 398 Node methods and standalone functions,
   5,008 exported TypeScript declarations, 1,920 outbound wire types,
-  796 Python methods and 9,140
-  Python model exports. It also checks runtime exports, HTTP behavior and
-  new operations as described in the [package guide](sdk-packages.md#verify-replacement-candidates).
+  796 Python methods and 9,140 Python model exports.
+- `make test-sdk-preview` repeats the checks with the 430-operation
+  release candidate. Both jobs check validation, HTTP behavior and schema
+  changes as described in the [package guide](sdk-packages.md#verify-replacement-candidates).
 - Review golden changes with `go test ./internal/sdkgen -update` and `git diff`.

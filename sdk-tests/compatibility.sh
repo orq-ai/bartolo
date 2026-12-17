@@ -17,26 +17,39 @@ mkdir -p source/src consumer
 # Use the requested interpreter for the one-time AST import as well.
 export PATH="$work/published/python/bin:$PATH"
 
-version=4.19.18
-node_sha=c24adb75e7cb002fe9b266ccc567871b7d9e4c5a
-python_sha=49e435e7b35561d5a182942ffdbd0daefad1a62a
+release=${1:-stable}
+read -r version py_version node_sha python_sha < <(
+  python3 - "$repo/sdk-tests/releases.json" "$release" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+fixture = json.loads(Path(sys.argv[1]).read_text())[sys.argv[2]]
+Path("consumer/release.json").write_text(json.dumps(fixture))
+version, py_version = fixture["node"], fixture["python"]
+Path("checksums").write_text(
+    f"{fixture['openapi_sha256']}  openapi.yaml\n"
+    "ff1bc7df68d13cd04b11c0dc4cb4f4cf22af43edfa24f04fe70aadf4e63e8d6c  source/pyproject.toml\n"
+    f"{fixture['wheel_sha256']}  orq_ai_sdk-{py_version}-py3-none-any.whl\n"
+    f"{fixture['npm_sha256']}  orq-ai-node-{version}.tgz\n"
+)
+print(version, py_version, fixture["node_commit"], fixture["python_commit"])
+PY
+)
+export BARTOLO_COMPAT_RELEASE="$work/consumer/release.json"
+export BARTOLO_COMPAT_NODE_VERSION="$version"
 curl --fail --silent --show-error --location --retry 3 \
   "https://raw.githubusercontent.com/orq-ai/orq-node/$node_sha/openapi.yaml" -o openapi.yaml
 curl --fail --silent --show-error --location --retry 3 \
   "https://raw.githubusercontent.com/orq-ai/orq-python/$python_sha/pyproject.toml" -o source/pyproject.toml
 npm pack --silent --ignore-scripts "@orq-ai/node@$version"
-python3 -m pip download -q --no-deps --only-binary=:all: "orq-ai-sdk==$version"
-shasum -a 256 -c <<'HASHES'
-e4b92f12f34040022ec97f585398b0b945e5b81f2fafe6cf43a4ec062c30daed  openapi.yaml
-ff1bc7df68d13cd04b11c0dc4cb4f4cf22af43edfa24f04fe70aadf4e63e8d6c  source/pyproject.toml
-19a67b0931d5a36eca7f14f5dc8fb2b6942c173aed50f90495ae9b952f075850  orq_ai_sdk-4.19.18-py3-none-any.whl
-9bc034c36873bcef738ad0848496d281bb912dc14f83f4cf046c64591781b160  orq-ai-node-4.19.18.tgz
-HASHES
+python3 -m pip download -q --no-deps --only-binary=:all: "orq-ai-sdk==$py_version"
+shasum -a 256 -c checksums
 
 npm_args=(--ignore-scripts --no-audit --no-fund --silent --no-save --no-package-lock)
 node_deps=(typescript@5.9.3 zod@3.25.76 @types/node@22.20.8)
 npm install --prefix published "${npm_args[@]}" "${node_deps[@]}" "$work/orq-ai-node-$version.tgz"
-wheel="orq_ai_sdk-$version-py3-none-any.whl"
+wheel="orq_ai_sdk-$py_version-py3-none-any.whl"
 python3 -m pip install -q --only-binary=:all: "$wheel"
 python3 -m pip freeze --exclude orq-ai-sdk > constraints.txt
 python3 -m zipfile -e "$wheel" source/src
@@ -85,7 +98,9 @@ mkdir -p sdk/typescript/langchain
 cp "$reference"/langchain/*.mjs sdk/typescript/langchain/
 cp "$reference/src/hooks/global.ts" sdk/typescript/src/hooks/global.ts
 py=src/orq_ai_sdk
-for name in function_tools.py traced integrations langchain openai_agents_instrumentation _hooks/globalhook.py; do
+extensions=(function_tools.py traced langchain openai_agents_instrumentation _hooks/globalhook.py)
+if [[ -d source/$py/integrations ]]; then extensions+=(integrations); fi
+for name in "${extensions[@]}"; do
   cp -R "source/$py/$name" "sdk/python/$py/$name"
 done
 ./bartolo sdk generate openapi.yaml
@@ -139,10 +154,16 @@ echo "Public declarations and mocked requests match the installed $version packa
 cd "$work"
 python3 "$repo/sdk-tests/extend_schema.py"
 ./bartolo sdk generate extended.yaml
+for lang in typescript python; do
+  env -i PATH=/nonexistent ./bartolo sdk update-lock extended.yaml expanded.yaml \
+    --language "$lang" --lock "locks/$lang" --output "updated/$lang"
+  env -i PATH=/nonexistent ./bartolo sdk generate expanded.yaml \
+    --language "$lang" --lock "updated/$lang"
+done
 cd sdk
 cp "$repo"/sdk-tests/additions.{py,ts} .
 typescript/node_modules/.bin/tsc -p typescript/tsconfig.json --noEmitOnError
 typescript/node_modules/.bin/tsc --strict --target ES2022 --module Node16 --skipLibCheck --noEmitOnError additions.ts
 node additions.js
 PYTHONPATH="$PWD/python/src" ../candidate/python/bin/python additions.py
-echo "Validated new nested request and response models, constraints and four additional operations."
+echo "Validated new models, constraints, query parameters, typed errors and four additional operations."
