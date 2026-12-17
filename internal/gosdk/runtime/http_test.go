@@ -100,13 +100,39 @@ func TestRetryCancellation(t *testing.T) {
 	defer cancel()
 	c := stub(t, func(r *http.Request) (*http.Response, error) {
 		resp := mockResponse(429, "limited")
-		resp.Header.Set("Retry-After", "3600")
+		resp.Header.Set("Retry-After", "15")
 		cancel()
 		return resp, nil
 	}, WithRetries(2))
 	_, err := c.do(ctx, request{method: "GET", path: "/retry"}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestExcessiveRetryAfterPreservesAPIError(t *testing.T) {
+	for _, delay := range []string{"61", "100000", strings.Repeat("9", 80), time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)} {
+		t.Run(delay, func(t *testing.T) {
+			calls := 0
+			c := stub(t, func(*http.Request) (*http.Response, error) {
+				calls++
+				resp := mockResponse(429, "limited")
+				resp.Header.Set("Retry-After", delay)
+				return resp, nil
+			}, WithTimeout(0), WithRetries(2))
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := c.do(ctx, request{method: "GET", path: "/retry"}, nil)
+			var api *APIError
+			if !errors.As(err, &api) || api.StatusCode != 429 || string(api.Body) != "limited" || api.Header.Get("Retry-After") != delay || calls != 1 {
+				t.Fatalf("got %v after %d requests, want original HTTP 429", err, calls)
+			}
+		})
+	}
+	resp := mockResponse(503, "")
+	resp.Header.Set("Retry-After", "60")
+	if delay, ok := backoff(0, resp); !ok || delay != time.Minute {
+		t.Errorf("expected a one minute retry, got %v, %v", delay, ok)
 	}
 }
 

@@ -148,7 +148,7 @@ the shared client unchanged. Supply concurrency-safe hooks when sharing it.
 | `WithBearerToken(token)`, `WithBasicAuth(user, password)`, `WithAPIKey(scheme, key)` | Supply credentials for the security schemes the operation declares. OAuth2 and OpenID Connect take an existing token. The SDK does not perform login. |
 | `WithAuthenticator(scheme, hook)` | Fetch a token or sign the request on every attempt that selects this scheme. For the widget fixture the scheme name is `ApiKey`. |
 | `WithTimeout(d)` | Bound the full call, including retries and stream reads. The default comes from the operation, then client config, then API timeout, then 30 seconds. Set zero for context and HTTP client deadlines alone. |
-| `WithRetries(n)` | Allow up to `n` extra attempts, two by default, with backoff and `Retry-After` support. Only replayable, idempotent requests or replayable requests with an `Idempotency-Key` qualify. |
+| `WithRetries(n)` | Allow up to `n` extra attempts, two by default, with backoff. Only replayable, idempotent requests or replayable requests with an `Idempotency-Key` qualify. A `Retry-After` delay over one minute returns the original `APIError` immediately. |
 | `WithHeader(name, value)`, `WithUserAgent(value)` | Set a header or change the default user agent. Headers also apply to public operations. Use a scheme for credentials. |
 | `WithRequestHook(hook)` | Modify a request after authentication on each attempt. Returning an error stops the request. |
 | `WithResponseHook(hook)` | Inspect the final response before decoding, including error responses. Leave the body unread. |

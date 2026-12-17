@@ -59,6 +59,44 @@ func assertFileContains(t *testing.T, path, part string) {
 	}
 }
 
+func TestLegacyMCPConfigWarnsBeforeRemovingCLI(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for name, content := range map[string]string{
+		projectConfigFilename:            `{"app_name":"legacy","mcp":{"title":"Server"}}`,
+		"api.json":                       targetsMatrixSpec,
+		"cli/generated/root_commands.go": "previous CLI",
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log, err := os.CreateTemp(t.TempDir(), "migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stderr
+	os.Stderr = log
+	defer func() { os.Stderr = original }()
+	for range 2 {
+		if err := generateFromSpec("api.json"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log.Name())
+	if err != nil || strings.Count(string(data), `Add "cli": {}`) != 1 {
+		t.Fatalf("want a single migration warning with the fix, got %q (%v)", data, err)
+	}
+	if fileExists(t, "cli/generated/root_commands.go") || !fileExists(t, "cli/generated/mcp_tools.go") {
+		t.Fatal("expected MCP-only output")
+	}
+}
+
 func TestProjectTargetBlocks(t *testing.T) {
 	for _, tc := range []struct {
 		name, config  string

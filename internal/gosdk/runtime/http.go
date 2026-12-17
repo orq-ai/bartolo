@@ -150,7 +150,16 @@ func (s settings) send(ctx context.Context, r request) (*http.Response, error) {
 		if !retry {
 			return s.finishResponse(r, resp, err)
 		}
-		delay := backoff(attempt, resp)
+		if ctx.Err() != nil {
+			if resp != nil {
+				closeBody(resp.Body)
+			}
+			return nil, ctx.Err()
+		}
+		delay, allowed := backoff(attempt, resp)
+		if !allowed {
+			return s.finishResponse(r, resp, err)
+		}
 		if resp != nil {
 			closeBody(resp.Body)
 		}
@@ -217,18 +226,25 @@ func transient(resp *http.Response, err error) bool {
 	return false
 }
 
-func backoff(attempt int, resp *http.Response) time.Duration {
+// A retry must respect the server's minimum delay. If it asks us to wait
+// longer than a minute, let the caller decide when to try the request again.
+func backoff(attempt int, resp *http.Response) (time.Duration, bool) {
+	const maxDelay = time.Minute
 	if resp != nil {
 		v := strings.TrimSpace(resp.Header.Get("Retry-After"))
-		if n, err := strconv.ParseUint(v, 10, 32); err == nil {
-			return time.Duration(n) * time.Second
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+			if n > uint64(maxDelay/time.Second) {
+				return 0, false
+			}
+			return time.Duration(n) * time.Second, true
 		}
 		if date, err := http.ParseTime(v); err == nil {
-			return max(0, time.Until(date))
+			delay := max(0, time.Until(date))
+			return delay, delay <= maxDelay
 		}
 	}
 	limit := 200 * time.Millisecond << min(attempt, 5)
-	return limit/2 + rand.N(limit/2)
+	return limit/2 + rand.N(limit/2), true
 }
 
 func readJSON[T any](resp *http.Response) (*T, error) {

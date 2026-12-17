@@ -136,6 +136,7 @@ func WithTimeout(d time.Duration) Option {
 }
 
 // WithRetries sets the maximum extra attempts for replayable, idempotent requests.
+// Retry-After delays over one minute return the API error without retrying.
 func WithRetries(n int) Option {
 	return func(s *settings) error {
 		if n < 0 {

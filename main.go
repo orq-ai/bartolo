@@ -4480,6 +4480,9 @@ func generateFromSpec(specPath string) error {
 // generateProject prepares all enabled targets before writing any of them.
 // SDK-only projects never enter the CLI parser, scaffolding or go mod tidy.
 func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) error {
+	// A lone mcp block previously configured server metadata while keeping
+	// the CLI enabled. Remember this before normalizing the legacy targets.
+	implicitMCP := config != nil && config.Targets == nil && config.CLI == nil && config.SDK == nil && config.MCP != nil
 	if err := ensureConfigTargets(config); err != nil {
 		return err
 	}
@@ -4513,6 +4516,12 @@ func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) 
 		}
 		if err := writeSDKs(plans, templateData != nil); err != nil {
 			return err
+		}
+	}
+	if implicitMCP {
+		// Avoid repeating the warning on every generation of an MCP-only project.
+		if _, err := os.Stat(filepath.Join("cli", "generated", "root_commands.go")); err == nil {
+			fmt.Fprintln(os.Stderr, `warning: .bartolo.json has an "mcp" block without "targets" or "cli". Generating MCP only removes the previous CLI commands. Add "cli": {} and regenerate to keep both.`)
 		}
 	}
 	if syncScaffold {
