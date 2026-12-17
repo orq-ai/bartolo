@@ -227,14 +227,16 @@ func commandLong(appName, envPrefix string) string {
 		"                       guard); same-origin and non-browser clients are allowed.\n\n" +
 		"Except under --http-auth forward, the inbound HTTP credential is used only to\n" +
 		"authorize the request and is never forwarded to the upstream API.\n\n" +
+		"--tools, --groups and --read-only choose which tools the server offers. The\n" +
+		"API credential decides what each call may do.\n\n" +
 		"GET /healthz and /readyz answer 200 for load-balancer and orchestrator probes.\n\n" +
 		"Use `" + appName + " mcp list` to print the tool manifest as JSON."
 }
 
 func bindFilterFlags(flags *pflag.FlagSet, f *filterOptions) {
-	flags.StringSliceVar(&f.tools, "tools", nil, "Only expose these tools (comma-separated exact names)")
-	flags.StringSliceVar(&f.groups, "groups", nil, "Only expose tools in these groups (comma-separated)")
-	flags.BoolVar(&f.readOnly, "read-only", false, "Only expose read-only (safe) tools")
+	flags.StringSliceVar(&f.tools, "tools", nil, "Only offer these tools (comma-separated exact names)")
+	flags.StringSliceVar(&f.groups, "groups", nil, "Only offer tools in these groups (comma-separated)")
+	flags.BoolVar(&f.readOnly, "read-only", false, "Only offer tools marked read-only (by default GET and HEAD operations)")
 }
 
 func bindHTTPFlags(flags *pflag.FlagSet, h *httpFlags) {
