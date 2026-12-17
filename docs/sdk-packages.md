@@ -320,3 +320,27 @@ interpreters on the path. The tests check validation before sending and
 during decoding, timeouts and cancellation during an idle stream. These
 checks do not publish packages, contact a production API, exercise every
 input combination or certify third-party integrations.
+
+### Compare a new Orq release candidate
+
+The Node and Python repositories can check their RCs independently using
+[the RC runner](../sdk-tests/rc.py). Each repo pins Bartolo and a previous
+SDK commit. Run each phase in its own empty directory with a compiled
+`./bartolo`, Python 3.12 and, for Node, TypeScript available via `NODE_PATH`.
+
+1. `generate` imports the previous SDK's names, reads the incoming
+   `openapi-prerelease.yaml` and RC version, and updates the profile. It
+   refuses to seed from the same or a later release. The disposable update
+   permits breaking changes so the comparison can run. Review `schema.diff`
+   separately. The repository stages its hooks, integrations and packaging
+   metadata on top of the new sources and saves the package as an artifact.
+2. After Speakeasy publishes, `reference` checks the candidate's language,
+   version and schema digest and downloads that exact version from npm or
+   PyPI. The new package supplies coverage counts and test inputs only.
+   Each repo installs both packages separately and checks public types,
+   validators, HTTP behavior and integrations. Python derives its own mock
+   responses from the published wheel, so it can finish before npm publishes.
+
+A missing release, unsupported contract or mismatch fails the comparison.
+Only Speakeasy publishes. A passing run still needs review of the schema
+changes, skipped live calls and intentional additions to the public API.

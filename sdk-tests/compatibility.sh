@@ -18,6 +18,9 @@ mkdir -p source/src consumer
 export PATH="$work/published/python/bin:$PATH"
 
 release=${1:-stable}
+if [[ "$release" == preview ]]; then
+  python3 "$repo/sdk-tests/rc_test.py"
+fi
 read -r version py_version node_sha python_sha < <(
   python3 - "$repo/sdk-tests/releases.json" "$release" <<'PY'
 import json
@@ -146,9 +149,20 @@ python3 python_surface.py --capture
 python3 "$repo/sdk-tests/python_types.py" "$work/published/node_modules/.bin/pyright" "$work/candidate/python/bin/python"
 for env in published candidate; do
   "../$env/python/bin/python" "$repo/sdk-tests/python_helpers.py"
-  "../$env/python/bin/python" python_requests.py reference-python.json "$env.json" "$work/locks/python/contract.json"
 done
-diff -u published.json candidate.json
+compare_python_requests() {
+  local env
+  for env in published candidate; do
+    "../$env/python/bin/python" python_requests.py reference-python.json "$env.json" "$work/locks/python/contract.json"
+  done
+  diff -u published.json candidate.json
+}
+compare_python_requests
+if [[ "$release" == preview ]]; then
+  # The Python repo must be able to check its RC before npm publishes.
+  python3 "$repo/sdk-tests/python_responses.py" "$work/locks/python/contract.json"
+  compare_python_requests
+fi
 echo "Public declarations and mocked requests match the installed $version packages."
 
 # Keep the release comparison independent of the schema extension. Exercise

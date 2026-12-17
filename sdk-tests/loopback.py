@@ -1,5 +1,6 @@
 """Exercise public imports, clients, query arguments and headers over real HTTP."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -46,10 +47,21 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--language", choices=["typescript", "python"])
+args = parser.parse_args()
+consumers = {
+    "typescript": ("node", "consumer.js", ["GET", "GET", "GET", "POST"]),
+    "python": (sys.executable, "consumer.py", ["GET", "POST", "GET"]),
+}
+expected = []
 with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        for runner, file in (("node", "consumer.js"), (sys.executable, "consumer.py")):
+        for language, (runner, file, requests) in consumers.items():
+            if args.language and args.language != language:
+                continue
+            expected.extend(requests)
             subprocess.run(
                 [runner, file, f"http://127.0.0.1:{server.server_port}"],
                 check=True,
@@ -58,5 +70,5 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             )
     finally:
         server.shutdown()
-    assert calls == ["GET", "GET", "GET", "POST", "GET", "POST", "GET"], calls
+    assert calls == expected, calls
     print("Unchanged consumers passed against a local HTTP server.")

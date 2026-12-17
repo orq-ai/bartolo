@@ -50,7 +50,8 @@ async function checkModules() {
       );
     }
   }
-  assert.equal(helpers, 116);
+  if (fixture.registry) assert.ok(helpers > 0);
+  else assert.equal(helpers, 116);
   const langchain = (dir) => import(pathToFileURL(path.join(dir, "langchain/index.mjs")).href);
   compareExports(await langchain(original), await import("@orq-ai/node/langchain"), "langchain");
   console.log(
@@ -230,8 +231,15 @@ function checkValidators() {
     assert.deepEqual([...remaining], [], "unexercised JSON helpers in " + ns);
   }
   console.log("Node · " + helpers + " JSON helpers matched");
-  assert.equal(schemas, fixture.validators);
-  assert.equal(checks, fixture.validator_checks);
+  if (fixture.registry) {
+    // Enumerate the actual published validators, independent of the lock.
+    const expected = [components, ops, errors].flatMap(Object.keys).filter((k) => k.endsWith("boundSchema"));
+    assert.equal(schemas, expected.length);
+    assert.ok(schemas > 0 && checks >= 6 * schemas);
+  } else {
+    assert.equal(schemas, fixture.validators);
+    assert.equal(checks, fixture.validator_checks);
+  }
   console.log("Node · " + schemas + " validators matched across " + checks + " cases");
 }
 

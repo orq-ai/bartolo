@@ -274,5 +274,6 @@ async def run():
     pathlib.Path(sys.argv[2]).write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
 
 
-warnings.filterwarnings("ignore", category=DeprecationWarning)
-asyncio.run(run())
+if __name__ == "__main__":
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
+    asyncio.run(run())
