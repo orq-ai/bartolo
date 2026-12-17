@@ -1,9 +1,14 @@
 from datetime import date
+from decimal import Decimal
 from enum import Enum
 
 import pydantic
 
 from ..types import Unset
+from .unmarshal_json_response import adapter
+
+# Keep the existing Pydantic context key for user-provided model validators.
+ALLOW_UNKNOWN_UNION_VARIANTS = "speakeasy_allow_unknown_union_variants"
 
 
 def to_wire(value):
@@ -29,3 +34,100 @@ def to_wire(value):
     if isinstance(value, Enum):
         return value.value
     return value
+
+
+def unmarshal(val, typ, coerce_iterables=True, allow_unknown_union_variants=False):
+    context = {ALLOW_UNKNOWN_UNION_VARIANTS: allow_unknown_union_variants}
+    parsed = adapter(typ).validate_python(val, context=context)
+    if coerce_iterables and hasattr(parsed, "__next__"):
+        return list(parsed)
+    return parsed
+
+
+def unmarshal_json(raw, typ):
+    return adapter(typ).validate_json(raw)
+
+
+def get_pydantic_model(data, typ):
+    return adapter(typ).validate_python(data)
+
+
+def marshal_json(val, typ):
+    value = get_pydantic_model(val, typ)
+    return adapter(typ).dump_json(value, by_alias=True).decode("utf-8")
+
+
+def validate_const(v):
+    def check(value):
+        if value is not None and value != v:
+            raise ValueError(f"Expected {v!r}")
+        return value
+
+    return check
+
+
+def _number(value, kind):
+    if value is None or isinstance(value, kind):
+        return value
+    if isinstance(value, str):
+        return kind(value)
+    raise ValueError(f"Expected {kind.__name__} or a numeric string")
+
+
+def validate_int(b):
+    return _number(b, int)
+
+
+def validate_float(f):
+    return _number(f, float)
+
+
+def validate_decimal(d):
+    if d is None:
+        return None
+    if isinstance(d, (Decimal, str, float, int)):
+        return Decimal(str(d))
+    raise ValueError("Expected a decimal number")
+
+
+def _serialize_number(kind, as_str):
+    def serialize(value):
+        if value is None:
+            return None
+        if not isinstance(value, kind):
+            raise ValueError(f"Expected {kind.__name__}")
+        if as_str:
+            return str(value)
+        return float(value) if kind is Decimal else value
+
+    return serialize
+
+
+def serialize_decimal(as_str):
+    return _serialize_number(Decimal, as_str)
+
+
+def serialize_int(as_str):
+    return _serialize_number(int, as_str)
+
+
+def serialize_float(as_str):
+    return _serialize_number(float, as_str)
+
+
+def stream_to_bytes(stream) -> bytes:
+    return stream.read()
+
+
+async def stream_to_bytes_async(stream) -> bytes:
+    return await stream.aread()
+
+
+def stream_to_text(stream) -> str:
+    stream.read()
+    return stream.text
+
+
+async def stream_to_text_async(stream) -> str:
+    await stream.aread()
+    return stream.text

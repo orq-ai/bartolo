@@ -14,13 +14,14 @@ import (
 // The graph is rebuilt from the current input on every generation.
 type catalog struct {
 	discriminators map[*sdkmodel.Type]string
+	multipart      map[*sdkmodel.Type]bool
 	Types          map[string]*sdkmodel.Type
 	Keys           map[string]*sdkmodel.Type
 	Ops            routes
 }
 
 func makeCatalog(model *sdkmodel.Model, ops routes) *catalog {
-	c := &catalog{discriminators: map[*sdkmodel.Type]string{}, Types: map[string]*sdkmodel.Type{}, Keys: map[string]*sdkmodel.Type{}, Ops: ops}
+	c := &catalog{multipart: map[*sdkmodel.Type]bool{}, discriminators: map[*sdkmodel.Type]string{}, Types: map[string]*sdkmodel.Type{}, Keys: map[string]*sdkmodel.Type{}, Ops: ops}
 	add := func(n string, t *sdkmodel.Type) {
 		c.Types[n] = t
 		c.Keys[t.Origin] = t
@@ -36,6 +37,9 @@ func makeCatalog(model *sdkmodel.Model, ops routes) *catalog {
 		}
 	}
 	for key, op := range ops {
+		if op.Body != nil && len(op.Body.Contents) > 0 && op.Body.Contents[0].MediaType == "multipart/form-data" {
+			c.multipart[op.Body.Contents[0].Type.Type] = true
+		}
 		if len(op.Params) == 0 {
 			continue
 		}

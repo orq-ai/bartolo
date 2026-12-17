@@ -104,9 +104,10 @@ candidate/python/bin/python -m pip install -q --only-binary=:all: -c constraints
 for dir in published consumer; do
   (
     cd "$dir"
-    cp "$repo"/sdk-tests/{consumer.ts,consumer.py,loopback.py} .
-    node_modules/.bin/tsc --strict --target ES2022 --module Node16 --skipLibCheck --noEmitOnError consumer.ts
-    node_modules/.bin/tsc --strict --target ES2022 --module commonjs --moduleResolution node --skipLibCheck --noEmit consumer.ts
+    cp "$repo"/sdk-tests/{consumer.ts,consumer.py,loopback.py,node_helpers.ts} .
+    node_modules/.bin/tsc --strict --target ES2022 --module Node16 --skipLibCheck --noEmitOnError consumer.ts node_helpers.ts
+    node_modules/.bin/tsc --strict --target ES2022 --module commonjs --moduleResolution node --skipLibCheck --noEmit consumer.ts node_helpers.ts
+    node node_helpers.js
     if [[ $dir == published ]]; then
       python/bin/python loopback.py
     else
@@ -127,6 +128,7 @@ node node_requests.cjs "$work/locks/typescript/contract.json" "$reference" "$tar
 python3 python_surface.py --capture
 ../candidate/python/bin/python python_surface.py
 for env in published candidate; do
+  "../$env/python/bin/python" "$repo/sdk-tests/python_helpers.py"
   "../$env/python/bin/python" python_requests.py reference-python.json "$env.json" "$work/locks/python/contract.json"
 done
 diff -u published.json candidate.json

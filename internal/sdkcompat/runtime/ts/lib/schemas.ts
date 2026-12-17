@@ -116,3 +116,46 @@ export const v = {
       })
       .transform(({ Headers, Result }) => ({ headers: Headers, result: Result })),
 };
+
+export function lazySchema<T extends object>(factory: () => T): T {
+  let schema: T | undefined;
+  const resolve = () => (schema ??= factory());
+  return new Proxy({} as T, {
+    get: (_, key) => Reflect.get(resolve(), key),
+    has: (_, key) => Reflect.has(resolve(), key),
+    getPrototypeOf: () => Object.getPrototypeOf(resolve()),
+    ownKeys: () => Reflect.ownKeys(resolve()),
+    getOwnPropertyDescriptor: (_, key) => Reflect.getOwnPropertyDescriptor(resolve(), key),
+  });
+}
+
+export function parse<I, O>(value: I, fn: (x: I) => O, message: string): O {
+  try {
+    return fn(value);
+  } catch (error) {
+    throw new SDKValidationError(message, error, value);
+  }
+}
+
+export function safeParse<I, O>(value: I, fn: (x: I) => O, message: string): Result<O, SDKValidationError> {
+  try {
+    return OK(parse(value, fn, message));
+  } catch (error) {
+    return ERR(error as SDKValidationError);
+  }
+}
+
+export function collectExtraKeys<S extends z.ZodRawShape, C extends z.ZodTypeAny, K extends string>(
+  obj: z.ZodObject<S, "strip", C>,
+  extrasKey: K,
+  optional: boolean,
+) {
+  type Output = z.output<z.ZodObject<S, "strict">> & Record<K, Record<string, z.output<C>>>;
+  return obj.transform((input): Output => {
+    const entries = Object.entries(input);
+    const rest = entries.filter(([key]) => !Object.hasOwn(obj.shape, key));
+    const known = Object.fromEntries(entries.filter(([key]) => Object.hasOwn(obj.shape, key)));
+    if (!optional || rest.length) known[extrasKey] = Object.fromEntries(rest);
+    return known as Output;
+  });
+}

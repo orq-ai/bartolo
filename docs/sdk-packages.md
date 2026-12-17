@@ -190,13 +190,18 @@ generator is required for subsequent builds of the source tree.
   HTTP calls. It emits its own Fetch and HTTPX runtimes, including hooks,
   typed errors, retries and streaming support.
 - The TypeScript package exposes Zod schemas and the Python package
-  exposes Pydantic models. The defaults preserve the release's permissive
-  treatment of lengths, patterns and numeric bounds. Set
+  exposes Pydantic models. By default Node enforces parameter patterns
+  and integer types. Both clients preserve the release's more permissive
+  handling of model lengths, patterns and numeric bounds. Set
   `"strict_validation": true` in either language block to enforce these
   constraints. Test existing application payloads before enabling it.
 - By default a migrated client retains published version constants and
   its original user agent for compatibility. Override `user_agent` at
   the SDK or language level to identify a new release.
+- Both transports encode path parameters as single segments and reject
+  `.` and `..`. This tightens Python behavior for IDs containing slashes,
+  query delimiters or dot segments. Pass raw IDs to methods. Debug logs
+  include the operation and HTTP status and omit credentials and bodies.
 
 Enable both locks in `.bartolo.json`.
 
@@ -270,13 +275,14 @@ Set `PYTHON` to select the interpreter.
 
 The compatibility job checks all 398 operations from version `4.19.18`.
 It compares the eager and lazy Node classes, standalone functions, exported
-declarations, runtime model symbols, Python signatures, field aliases and
-model exports. It probes all 5,075 published Zod validators, checks validation
+declarations, runtime model symbols, Python signatures, field aliases,
+parameter metadata and public helper imports. It probes all 5,075 published Zod validators, checks validation
 and JSON serialization on 3,211 Python model exports, replays success and
-error responses through both versions,
-runs unchanged consumers against a loopback HTTP server, and then generates
+error responses through both versions, runs unchanged consumers against
+a loopback HTTP server, and then generates
 four extra routes and a new nested model on an existing operation. It checks
 invalid inputs before sending a request and invalid responses during
-decoding, using the original naming profiles. The checks cover the stable SDK surface. They do not
-publish packages, contact a production API, exercise every input combination
-or certify the behavior of third-party integrations.
+decoding, using the original naming profiles. It also checks timeouts and
+cancellation during an idle stream. The checks cover the stable SDK surface.
+They do not publish packages, contact a production API, exercise every input
+combination or certify the behavior of third-party integrations.

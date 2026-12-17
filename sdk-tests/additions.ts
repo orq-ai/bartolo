@@ -2,7 +2,12 @@
 import { EventStream } from "./typescript/dist/lib/event-streams.js";
 import { HTTPClient, Orq } from "./typescript/dist/index.js";
 import type { DeliveryOptions } from "./typescript/dist/models/components/deliveryoptions.js";
-import { SDKValidationError, ResponseValidationError } from "./typescript/dist/models/errors/index.js";
+import {
+  SDKValidationError,
+  ResponseValidationError,
+  RequestAbortedError,
+  RequestTimeoutError,
+} from "./typescript/dist/models/errors/index.js";
 import type { AgentsStatusResponse } from "./typescript/dist/additional/models.js";
 
 async function cancelIdleStream() {
@@ -23,7 +28,36 @@ async function cancelIdleStream() {
   clearTimeout(timer);
 }
 
+async function checkCancellation() {
+  for (const abort of [true, false]) {
+    const controller = new AbortController();
+    const httpClient = new HTTPClient({
+      fetcher(input, init) {
+        const { signal } = new Request(input, init);
+        return new Promise<Response>((_, reject) => {
+          signal.throwIfAborted();
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          if (abort) controller.abort();
+        });
+      },
+    });
+    const sdk = new Orq({ serverURL: "https://test.invalid", apiKey: "test", httpClient });
+    const timer = setTimeout(() => {
+      throw new Error("Uncancelled HTTP request");
+    }, 3000);
+    try {
+      await sdk.deployments.list(undefined, { signal: controller.signal, timeoutMs: abort ? 1500 : 20 });
+      throw new Error("Expected cancellation");
+    } catch (error) {
+      if (!(error instanceof (abort ? RequestAbortedError : RequestTimeoutError))) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function check() {
+  await checkCancellation();
   await cancelIdleStream();
   const paths: string[] = [];
   const calls: Request[] = [];

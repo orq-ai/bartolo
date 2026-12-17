@@ -1,3 +1,4 @@
+import type { SecurityState } from "../lib/security.js";
 import type { SDKOptions } from "../lib/config.js";
 import type { HTTPClient, RequestInput } from "../lib/http.js";
 import type { RetryConfig } from "../lib/retries.js";
@@ -8,7 +9,7 @@ export type HookContext = {
   baseURL: string | URL;
   oAuth2Scopes: string[] | null;
   securitySource?: SDKOptions["apiKey"];
-  resolvedSecurity: { headers: Record<string, string> } | null;
+  resolvedSecurity: SecurityState | null;
   retryConfig: RetryConfig;
   timeoutMs?: number;
 };

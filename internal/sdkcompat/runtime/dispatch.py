@@ -1,7 +1,5 @@
 """HTTPX transport for the generated synchronous and asynchronous services."""
 
-import asyncio
-import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,12 +8,13 @@ import httpx
 from . import models
 from ._hooks import HookContext
 from .types import UNSET
-from .utils import eventstreaming, template_url, match_response
+from .utils import eventstreaming, match_response
+from .utils.url import request_path
 from .utils.headers import get_response_headers
-from .utils.queryparams import query_params
+from .utils.queryparams import get_query_params
 from .utils.requestbodies import request_body
-from .utils.retries import Attempts
-from .utils.security import bearer
+from .utils.retries import Retries, retry, retry_async
+from .utils.security import get_security, get_security_from_env
 from .utils.serializers import to_wire
 from .utils.unmarshal_json_response import unmarshal_json_response, validate
 
@@ -33,16 +32,16 @@ class Reply:
 
 def _prepare(config, op, request, *, server_url, timeout_ms, http_headers, retries, body_key, accept=None):
     base = server_url or config.get_server_details()[0]
-    values = to_wire(request) if request is not None and (op.get("pathParams") or op.get("query")) else {}
-    path = template_url(op["path"], {name: values[name] for name in op.get("pathParams", [])})
-    query = query_params(op.get("query", []), values)
+    values = to_wire(request) if request is not None and op.get("pathParams") else {}
+    path = request_path(op["path"], {name: values[name] for name in op.get("pathParams", [])})
+    query = get_query_params(request) if op.get("query") else {}
     body, headers = request_body(op, request, body_key)
     headers["accept"] = op["accept"] if accept is None else getattr(accept, "value", accept)
     headers["user-agent"] = config.user_agent
     if not op.get("public"):
-        token = bearer(config.security)
-        if token:
-            headers["authorization"] = "Bearer " + token
+        auth, params = get_security(get_security_from_env(config.security, models.Security))
+        headers.update({k.lower(): v for k, v in auth.items()})
+        query.update(params)
     if http_headers:
         headers.update({k.lower(): v for k, v in http_headers.items()})
     if timeout_ms is None:
@@ -56,7 +55,8 @@ def _prepare(config, op, request, *, server_url, timeout_ms, http_headers, retri
         **body,
     )
     context = HookContext(config, base, op["id"], security_source=config.security, extensions={})
-    return kwargs, Attempts(config.retry_config if retries is UNSET else retries), context
+    retry_config = config.retry_config if retries is UNSET else retries
+    return kwargs, Retries(retry_config, ["429", "500", "502", "503", "504"]), context
 
 
 def _select(response, bindings):
@@ -95,32 +95,36 @@ def _decode(service, response, binding, asynchronous):
     return value
 
 
+def _after_request(config, context, response):
+    config.debug_logger.debug("Response %s %s", context.operation_id, response.status_code)
+    if response.is_error:
+        updated, error = config._hooks.after_error(context, response, None)
+        if error is not None:
+            raise error
+        return updated
+    return config._hooks.after_success(context, response)
+
+
 def call(service, op, request, bindings, **options):
     config = service.sdk_configuration
     kwargs, attempts, context = _prepare(config, op, request, **options)
     client = config.client
     stream = any(r.kind in ("stream", "raw") for r in bindings)
-    while True:
-        try:
-            response = client.send(
-                config._hooks.before_request(context, client.build_request(**kwargs)), stream=stream
-            )
-        except httpx.TransportError as error:
-            delay = attempts.next_delay(error)
-            if delay is None:
-                raise
-        else:
-            delay = attempts.next_delay(response)
-            if delay is None:
-                break
-            response.close()
-        time.sleep(delay)
-    if response.is_error:
-        response, error = config._hooks.after_error(context, response, None)
-        if error is not None:
-            raise error
-    else:
-        response = config._hooks.after_success(context, response)
+
+    def send():
+        request = config._hooks.before_request(context, client.build_request(**kwargs))
+        config.debug_logger.debug("Request %s %s", op["method"], op["path"])
+        return client.send(request, stream=stream)
+
+    try:
+        response = retry(send, attempts)
+    except httpx.TransportError as error:
+        response, cause = config._hooks.after_error(context, None, error)
+        if cause is not None:
+            raise cause
+        if response is None:
+            raise
+    response = _after_request(config, context, response)
     binding = _select(response, bindings)
     if binding.kind not in ("stream", "raw"):
         response.read()
@@ -132,27 +136,21 @@ async def call_async(service, op, request, bindings, **options):
     kwargs, attempts, context = _prepare(config, op, request, **options)
     client = config.async_client
     stream = any(r.kind in ("stream", "raw") for r in bindings)
-    while True:
-        try:
-            response = await client.send(
-                config._hooks.before_request(context, client.build_request(**kwargs)), stream=stream
-            )
-        except httpx.TransportError as error:
-            delay = attempts.next_delay(error)
-            if delay is None:
-                raise
-        else:
-            delay = attempts.next_delay(response)
-            if delay is None:
-                break
-            await response.aclose()
-        await asyncio.sleep(delay)
-    if response.is_error:
-        response, error = config._hooks.after_error(context, response, None)
-        if error is not None:
-            raise error
-    else:
-        response = config._hooks.after_success(context, response)
+
+    def send():
+        request = config._hooks.before_request(context, client.build_request(**kwargs))
+        config.debug_logger.debug("Request %s %s", op["method"], op["path"])
+        return client.send(request, stream=stream)
+
+    try:
+        response = await retry_async(send, attempts)
+    except httpx.TransportError as error:
+        response, cause = config._hooks.after_error(context, None, error)
+        if cause is not None:
+            raise cause
+        if response is None:
+            raise
+    response = _after_request(config, context, response)
     binding = _select(response, bindings)
     if binding.kind not in ("stream", "raw"):
         await response.aread()

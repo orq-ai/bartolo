@@ -1,3 +1,21 @@
+import { isConnectionError, matchStatusCode } from "./http.js";
+
+export class PermanentError extends Error {
+  readonly cause: unknown;
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.cause = options?.cause;
+  }
+}
+export class TemporaryError extends Error {
+  constructor(
+    message: string,
+    public response: Response,
+  ) {
+    super(message);
+  }
+}
+
 export type BackoffStrategy = {
   initialInterval: number;
   maxInterval: number;
@@ -25,10 +43,10 @@ function delay(ms: number, signal: AbortSignal) {
 
 export async function retry(
   send: () => Promise<Response>,
-  config: RetryConfig,
-  statuses: string[],
-  signal: AbortSignal,
-) {
+  options: { config: RetryConfig; statusCodes: string[] },
+  signal: AbortSignal = new AbortController().signal,
+): Promise<Response> {
+  const { config, statusCodes } = options;
   if (config.strategy === "none") return send();
   const backoff = config.backoff ?? {
     initialInterval: 500,
@@ -42,18 +60,23 @@ export async function retry(
     signal.throwIfAborted();
     try {
       const response = await send();
-      if (
-        !statuses.some(
-          (code) => String(response.status) === code || code === String(response.status)[0] + "XX",
-        )
-      )
-        return response;
-      const after = Number(response.headers.get("retry-after")) * 1000;
-      if (Number.isFinite(after)) wait = Math.max(wait, after);
+      if (!matchStatusCode(response, statusCodes)) return response;
+      const header = response.headers.get("retry-after");
+      if (header) {
+        const after = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+        if (after > 60_000) return response;
+        if (Number.isFinite(after)) wait = Math.max(wait, after);
+      }
       if (Date.now() + wait >= end) return response;
       await response.body?.cancel();
     } catch (error) {
-      if (!config.retryConnectionErrors || signal.aborted || Date.now() + wait >= end) throw error;
+      if (
+        !config.retryConnectionErrors ||
+        !isConnectionError(error) ||
+        signal.aborted ||
+        Date.now() + wait >= end
+      )
+        throw error;
     }
     await delay(wait, signal);
     wait = Math.max(1, Math.min(wait * backoff.exponent, backoff.maxInterval));

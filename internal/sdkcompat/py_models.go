@@ -53,9 +53,9 @@ import pydantic
 from pydantic import Discriminator, Tag
 from typing_extensions import Annotated, NotRequired, TypeAliasType, TypedDict
 
-from ..types import BaseModel, Nullable, OptionalNullable, UNSET
+from ..types import BaseModel, Nullable, OptionalNullable, UNSET, serialize_with_info
 from ..utils import get_discriminator
-from ..utils import eventstreaming`)
+from ..utils import eventstreaming, metadata as _meta`)
 		for _, file := range slices.Sorted(maps.Keys(m.imports)) {
 			b.line("from .%s import %s", file, strings.Join(slices.Sorted(maps.Keys(m.imports[file])), ", "))
 		}
@@ -263,6 +263,36 @@ func pyDefault(f *sdkmodel.Field, constant bool) string {
 	return "None"
 }
 
+// Preserve request introspection for hooks and helpers. Locations and
+// encodings are properties of the current operation, independent of names.
+func (m *pyFile) metadata(d *projection, f *sdkmodel.Field) string {
+	switch {
+	case strings.HasPrefix(d.Origin, "security:"):
+		return `security=_meta.SecurityMetadata(scheme=True, scheme_type="http", sub_type="bearer", field_name="Authorization")`
+	case strings.HasPrefix(d.Origin, "req:"):
+		op := m.Ops[strings.TrimPrefix(d.Origin, "req:")]
+		for _, p := range op.Params {
+			if p.Name != f.Name {
+				continue
+			}
+			return fmt.Sprintf("%s=_meta.%sParamMetadata(style=%s, explode=%s)", p.In, strings.ToUpper(p.In[:1])+p.In[1:], literal(p.Style), pyLiteral(p.Explode))
+		}
+		if op.Body != nil && len(op.Body.Contents) > 0 {
+			return "request=_meta.RequestMetadata(media_type=" + literal(op.Body.Contents[0].MediaType) + ")"
+		}
+	case m.multipart[m.Keys[d.Origin]]:
+		switch {
+		case f.Type.Type.Format == "binary":
+			return "multipart=_meta.MultipartFormMetadata(file=True)"
+		case jsonPart(f.Type):
+			return "multipart=_meta.MultipartFormMetadata(json=True)"
+		default:
+			return "multipart=_meta.MultipartFormMetadata()"
+		}
+	}
+	return ""
+}
+
 func (m *pyFile) field(d *projection, f *sdkmodel.Field, typed bool) {
 	l := d.Fields[f.Name]
 	name := pyFieldName(d, f)
@@ -291,12 +321,15 @@ func (m *pyFile) field(d *projection, f *sdkmodel.Field, typed bool) {
 	case optional:
 		typ = "Optional[" + typ + "]"
 	}
-	var kwargs []string
-	if l.Alias != "" {
-		kwargs = append(kwargs, "alias="+literal(l.Alias))
+	var metadata []string
+	if info := m.metadata(d, f); info != "" {
+		metadata = append(metadata, "_meta.FieldMetadata("+info+")")
 	}
-	if len(kwargs) > 0 {
-		typ = "Annotated[" + typ + ", pydantic.Field(" + strings.Join(kwargs, ", ") + ")]"
+	if l.Alias != "" {
+		metadata = append(metadata, "pydantic.Field(alias="+literal(l.Alias)+")")
+	}
+	if len(metadata) > 0 {
+		typ = "Annotated[" + typ + ", " + strings.Join(metadata, ", ") + "]"
 	}
 	def := pyDefault(f, constant)
 	if def != "" {
@@ -320,9 +353,9 @@ func (m *pyFile) object(d *projection, t *sdkmodel.Type, typed bool) {
 		if typed {
 			m.line("    file_name: str\n    content: Union[bytes, IO[bytes], io.IOBase]\n    content_type: NotRequired[str]")
 		} else {
-			m.line(`    file_name: Annotated[str, pydantic.Field(alias="fileName")]
-    content: Annotated[Union[bytes, IO[bytes], io.IOBase], pydantic.Field(alias="")]
-    content_type: Annotated[Optional[str], pydantic.Field(alias="Content-Type")] = None`)
+			m.line(`    file_name: Annotated[str, _meta.FieldMetadata(multipart=True), pydantic.Field(alias="fileName")]
+    content: Annotated[Union[bytes, IO[bytes], io.IOBase], _meta.FieldMetadata(multipart=_meta.MultipartFormMetadata(content=True)), pydantic.Field(alias="")]
+    content_type: Annotated[Optional[str], _meta.FieldMetadata(multipart=True), pydantic.Field(alias="Content-Type")] = None`)
 		}
 	default:
 		if m.strict && t.Closed && !typed {
@@ -376,9 +409,12 @@ func (m *pyFile) serializer(d *projection, t *sdkmodel.Type) {
 	}
 	if needs {
 		m.line(`
+    def serialize_model(self, handler):
+        return self._serialize_fields(handler, %s)
+
     @pydantic.model_serializer(mode="wrap")
     def _serialize_model_with_info(self, handler, info):
-        return self._serialize_fields(handler, info, %s)`, literal(optional))
+        return serialize_with_info(self.serialize_model, handler, info)`, literal(optional))
 	}
 }
 

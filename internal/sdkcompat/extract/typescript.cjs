@@ -35,19 +35,12 @@ function readFunction(module) {
   const impl = file.statements.find((n) => ts.isFunctionDeclaration(n) && n.name.text === "$do");
   if (!fn || !impl) throw Error("Unsupported functional client in " + module);
   const vars = {};
-  const formJSON = [];
   let match, route;
   visit(impl.body, (n) => {
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) vars[n.name.text] = n.initializer;
     if (!ts.isCallExpression(n)) return;
     if (text(n.expression) === "M.match") match = n;
     if (["pathToFunc", "encodePath"].includes(text(n.expression))) route = string(n.arguments[0]);
-    // Two arrays in the same form may use different wire formats. Only
-    // fields explicitly passed through encodeJSON should become JSON parts.
-    if (text(n.expression) === "appendForm") {
-      const [, key, value] = n.arguments;
-      if (ts.isCallExpression(value) && text(value.expression) === "encodeJSON") formJSON.push(string(key));
-    }
   });
   const request = members(vars.requestRes.arguments[1]);
   const context = members(vars.context);
@@ -108,7 +101,6 @@ function readFunction(module) {
       override: override?.name.text,
       acceptNames: override?.members.map((m) => ({ name: m.name.text, value: string(m.initializer) })),
       bodyKey,
-      formJSON,
       accept: string(ts.isBinaryExpression(accept) ? accept.right : accept),
       results,
     },

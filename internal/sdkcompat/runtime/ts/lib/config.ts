@@ -1,3 +1,4 @@
+import type { Logger } from "./logger.js";
 import type { HTTPClient } from "./http.js";
 import type { RetryConfig } from "./retries.js";
 
@@ -9,7 +10,7 @@ export type SDKOptions = {
   userAgent?: string;
   retryConfig?: RetryConfig;
   timeoutMs?: number;
-  debugLogger?: { log(...args: unknown[]): void };
+  debugLogger?: Logger;
 };
 export function serverURLFromOptions(options: SDKOptions): URL | null {
   const url = options.serverURL || ServerList[options.serverIdx ?? 0];

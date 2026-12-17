@@ -82,7 +82,6 @@ type tsBinding struct {
 	Override    string       `json:"override,omitempty"`
 	AcceptNames []acceptName `json:"acceptNames,omitempty"`
 	BodyKey     string       `json:"bodyKey,omitempty"`
-	FormJSON    []string     `json:"formJSON,omitempty"`
 	Accept      string       `json:"accept"`
 	Results     []tsResult   `json:"results"`
 }

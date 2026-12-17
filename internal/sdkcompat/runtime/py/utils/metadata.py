@@ -88,3 +88,22 @@ def find_field_metadata(field_info, metadata_type):
 
 def find_metadata(field_info, metadata_type):
     return next((item for item in field_info.metadata if isinstance(item, metadata_type)), None)
+
+
+def parameters(model, gbls, kind, allow_empty=None):
+    """Yield the explicitly annotated parameters with local values taking precedence."""
+    from ..types import Unset
+
+    if gbls is not None and not hasattr(type(gbls), "model_fields"):
+        raise TypeError("globals must be a pydantic model")
+    seen = set()
+    for owner in (model, gbls):
+        for name, field in getattr(type(owner), "model_fields", {}).items():
+            meta = find_field_metadata(field, kind)
+            key = field.serialization_alias or name
+            value = getattr(owner, name, None)
+            if value is None and allow_empty and key in allow_empty:
+                value = ""
+            if meta is not None and key not in seen and value is not None and not isinstance(value, Unset):
+                seen.add(key)
+                yield key, value, meta

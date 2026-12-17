@@ -39,9 +39,26 @@ async function checkModules() {
   for (const file of ["index.js", "node.js", "core.js"]) {
     compareExports(require(path.join(original, file)), require(path.join(candidate, file)), file);
   }
+  let helpers = 0;
+  for (const dir of ["types", "hooks", "lib"]) {
+    for (const file of fs.readdirSync(path.join(original, dir)).filter((name) => name.endsWith(".js"))) {
+      helpers += compareExports(
+        require(path.join(original, dir, file)),
+        require(path.join(candidate, dir, file)),
+        dir + "/" + file,
+      );
+    }
+  }
+  assert.equal(helpers, 116);
   const langchain = (dir) => import(pathToFileURL(path.join(dir, "langchain/index.mjs")).href);
   compareExports(await langchain(original), await import("@orq-ai/node/langchain"), "langchain");
-  console.log("Node · " + count + " runtime model exports, entry points and LangChain exports matched");
+  console.log(
+    "Node · " +
+      count +
+      " model and " +
+      helpers +
+      " helper exports, entry points and LangChain exports matched",
+  );
 }
 
 function sample(schema, depth = 0) {

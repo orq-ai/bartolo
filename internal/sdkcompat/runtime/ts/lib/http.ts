@@ -46,3 +46,46 @@ export class HTTPClient {
     }
   }
 }
+
+export type StatusCodePredicate = number | string | (number | string)[];
+
+export function matchContentType(response: Response, pattern: string): boolean {
+  if (pattern === "*" || pattern === "*/*") return true;
+  const media = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() ?? "";
+  const parts = media.split("/");
+  const desired = pattern.toLowerCase().split("/");
+  return desired.length === parts.length && desired.every((part, i) => part === "*" || part === parts[i]);
+}
+
+export function matchStatusCode(response: Response, codes: StatusCodePredicate): boolean {
+  const status = String(response.status);
+  return (Array.isArray(codes) ? codes : [codes]).some((value) => {
+    const code = String(value).toUpperCase();
+    return code === "DEFAULT" || code === status || code === status[0] + "XX";
+  });
+}
+
+export function matchResponse(response: Response, code: StatusCodePredicate, contentTypePattern: string) {
+  return matchStatusCode(response, code) && matchContentType(response, contentTypePattern);
+}
+
+type NetworkFailure = { code?: string; name?: string; message?: string; cause?: { code?: string } };
+
+export function isConnectionError(err: unknown): boolean {
+  const e = err as NetworkFailure | null;
+  return (
+    /^(ECONN|EHOST|ENET|ENOTFOUND|EPIPE|EAI_AGAIN|UND_ERR_)/.test(e?.code ?? e?.cause?.code ?? "") ||
+    /fetch failed|failed to fetch|network error|network request failed|networkerror|load failed/i.test(
+      e?.message ?? "",
+    )
+  );
+}
+export function isTimeoutError(err: unknown): boolean {
+  const e = err as NetworkFailure | null;
+  return (
+    e?.name === "TimeoutError" || /^(ETIMEDOUT|UND_ERR_.*TIMEOUT)$/.test(e?.code ?? e?.cause?.code ?? "")
+  );
+}
+export function isAbortError(err: unknown): boolean {
+  return (err as NetworkFailure | null)?.name === "AbortError";
+}

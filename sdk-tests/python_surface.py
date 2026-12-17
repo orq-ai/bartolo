@@ -13,7 +13,8 @@ import sys
 from operator import attrgetter
 from pathlib import Path
 
-from orq_ai_sdk import Orq, models
+import orq_ai_sdk
+from orq_ai_sdk import Orq, models, types, utils
 from typing_extensions import is_typeddict
 
 
@@ -28,6 +29,7 @@ def describe(obj):
     if hasattr(obj, "model_fields"):
         return {
             "kind": "Pydantic",
+            "serializer": hasattr(obj, "serialize_model"),
             "fields": {
                 key: {
                     "type": repr(field.annotation),
@@ -36,6 +38,11 @@ def describe(obj):
                     "alias": repr(field.alias),
                     "validation_alias": repr(field.validation_alias),
                     "serialization_alias": repr(field.serialization_alias),
+                    "metadata": [
+                        {name: vars(value) for name, value in vars(meta).items() if value is not None}
+                        for meta in field.metadata
+                        if isinstance(meta, utils.FieldMetadata)
+                    ],
                 }
                 for key, field in obj.model_fields.items()
             },
@@ -68,6 +75,11 @@ def service_methods(service, path=""):
 
 def inspect_sdk(expected):
     result = {"Orq": str(inspect.signature(Orq))}
+    assert sorted(orq_ai_sdk.__all__) == sorted(models.__all__)
+    for package in (types, utils):
+        result[package.__name__] = sorted(package.__all__)
+        for name in package.__all__:
+            getattr(package, name)
     dist = importlib.metadata.distribution("orq-ai-sdk")
     for file in dist.files:
         if file.parts[0] != "orq_ai_sdk" or (file.suffix not in (".py", ".pyi") and file.name != "py.typed"):
@@ -106,6 +118,7 @@ def inspect_sdk(expected):
         names = [key.removeprefix("models.") for key in expected if key.startswith("models.")]
     for name in names:
         item = getattr(models, name) if name in exported and hasattr(models, name) else None
+        assert getattr(orq_ai_sdk, name, None) is item, name
         result["models." + name] = (
             {**describe(item), "module": getattr(item, "__module__", None)} if item is not None else None
         )

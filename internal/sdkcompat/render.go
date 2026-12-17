@@ -159,7 +159,6 @@ func describe(op *sdkmodel.Operation, m method, opts sdkclient.Options) endpoint
 	if m.TS != nil {
 		e.Accept = m.TS.Accept
 		e.UserAgent = opts.UserAgent
-		e.FormJSON = m.TS.FormJSON
 	} else {
 		e.Accept = m.Py.Accept
 	}
@@ -182,8 +181,29 @@ func describe(op *sdkmodel.Operation, m method, opts sdkclient.Options) endpoint
 	if op.Body != nil && len(op.Body.Contents) > 0 {
 		e.Content = op.Body.Contents[0].MediaType
 		e.Required = op.Body.Required
+		if e.Content == "multipart/form-data" {
+			for _, f := range op.Body.Contents[0].Type.Type.Fields {
+				if jsonPart(f.Type) {
+					e.FormJSON = append(e.FormJSON, f.Name)
+				}
+			}
+		}
 	}
 	return e
+}
+
+// Plain scalar lists use the package's form encoding. Nested structures
+// require a JSON part, including a list whose items are objects.
+func jsonPart(r sdkmodel.Ref) bool {
+	t := r.Type
+	if t.Kind == sdkmodel.KindArray {
+		t = t.Elem.Type
+	}
+	switch t.Kind {
+	case sdkmodel.KindMap, sdkmodel.KindObject, sdkmodel.KindArray:
+		return true
+	}
+	return false
 }
 
 // Render regenerates every service and operation from the matched schema.

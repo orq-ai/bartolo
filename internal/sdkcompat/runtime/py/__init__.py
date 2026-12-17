@@ -2,13 +2,20 @@ from typing import TYPE_CHECKING
 
 from . import models
 from ._version import __title__, __version__, __openapi_doc_version__, __gen_version__, __user_agent__
+from ._hooks import SDKHooks
+from ._version import SERVERS
+from .basesdk import BaseSDK
+from .httpclient import AsyncHttpClient, ClientOwner, HttpClient, close_clients
 from .sdk import ClientNameXX
+from .types import OptionalNullable, UNSET
+from .utils import Logger, get_default_logger, remove_suffix
 from .sdkconfiguration import SDKConfiguration
 from .utils.retries import BackoffStrategy, RetryConfig
 
 if TYPE_CHECKING:
     from .models import *
 
+__all__ = models.__all__
 VERSION = __version__
 OPENAPI_DOC_VERSION = __openapi_doc_version__
 SPEAKEASY_GENERATOR_VERSION = __gen_version__
