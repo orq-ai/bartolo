@@ -162,13 +162,13 @@ Cross-origin browser requests are refused with 403 unless their origin is listed
 
 ### Filtering tools
 
-Large APIs produce many tools. Narrow the exposed set with:
+Large APIs produce many tools. Narrow the set the server offers with:
 
-- `--tools a,b,c` — expose only these tools by exact name.
-- `--groups g1,g2` — expose only tools in these command groups.
-- `--read-only` — expose only tools annotated `readOnlyHint`.
+- `--tools a,b,c`: offer only these tools by exact name.
+- `--groups g1,g2`: offer only tools in these command groups.
+- `--read-only`: offer only tools annotated `readOnlyHint` (GET and HEAD operations, unless a hint marks one destructive).
 
-The flags compose, so `--groups files --read-only` exposes the read-only tools within the `files` group. They apply to both `mcp` and `mcp list`.
+The flags compose, so `--groups files --read-only` offers the read-only tools within the `files` group. They apply to both `mcp` and `mcp list`. The API credential decides what each call may do.
 
 ### Protocol options and conformance
 
