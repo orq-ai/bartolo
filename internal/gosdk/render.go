@@ -146,6 +146,7 @@ func Render(model *sdkmodel.Model, opts Options) (map[string][]byte, error) {
 type source struct {
 	buf     bytes.Buffer
 	imports map[string]bool
+	pkgDoc  string
 }
 
 func (s *source) line(pattern string, args ...any) {
@@ -154,21 +155,38 @@ func (s *source) line(pattern string, args ...any) {
 }
 
 func (s *source) doc(name, description string, deprecated bool) {
-	// Keep untrusted schema text in one ordinary comment, even when it
-	// contains line breaks or something that looks like a compiler directive.
-	text := strings.Join(strings.Fields(strings.ReplaceAll(description, "\x00", "")), " ")
+	text := oneLine(description)
 	if text != "" {
-		s.line("// %s %s", name, text)
+		if name != "" && text != name && !strings.HasPrefix(text, name+" ") {
+			text = name + " " + text
+		}
+		s.line("// %s", text)
 	}
 	if deprecated {
-		s.line("//")
+		// Avoid a leading empty comment. Go versions differ in whether
+		// go/format keeps it when this is the only documentation.
+		if text != "" {
+			s.line("//")
+		}
 		s.line("// Deprecated: marked deprecated by the API.")
 	}
 }
 
+// Keep schema text in one ordinary comment, including line breaks and
+// characters such as a byte order mark that would make Go source invalid.
+func oneLine(text string) string {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\x00", ""), "\ufeff", "")
+	return strings.Join(strings.Fields(text), " ")
+}
+
 func (s *source) format(pkg string) ([]byte, error) {
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "%s\npackage %s\n\n", Header, pkg)
+	out.WriteString(Header)
+	out.WriteByte('\n')
+	if s.pkgDoc != "" {
+		fmt.Fprintf(&out, "// Package %s %s\n", pkg, s.pkgDoc)
+	}
+	fmt.Fprintf(&out, "package %s\n\n", pkg)
 	if len(s.imports) > 0 {
 		out.WriteString("import (\n")
 		for _, name := range slices.Sorted(maps.Keys(s.imports)) {

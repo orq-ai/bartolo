@@ -62,9 +62,11 @@ func (g *generator) client(s *source) error {
 		return err
 	}
 	root := groups[0]
+	title := cmp.Or(oneLine(g.model.Title), "the API")
+	s.pkgDoc = "provides a client for " + title + ". Use New to configure it."
 	for _, group := range groups {
 		if group == root {
-			s.line("// %s is a client for %s. Construct it with New.", group.name, oneLine(g.model.Title))
+			s.line("// %s is a client for %s. Construct it with New.", group.name, title)
 		} else {
 			s.line("// %s groups the %s operations.", group.name, group.path)
 		}
@@ -112,10 +114,6 @@ func (g *generator) client(s *source) error {
 		}
 	}
 	return nil
-}
-
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\x00", "")), " ")
 }
 
 func (group *service) initFields(s *source) {
@@ -178,7 +176,7 @@ func (g *generator) parameters(s *source, m *method) {
 			name = exported(p.In) + name
 		}
 		m.fields[p] = used.claim(name)
-		s.doc(m.fields[p], p.Description, p.Deprecated)
+		s.doc("", p.Description, p.Deprecated)
 		s.line("%s %s", m.fields[p], g.ref(s, p.Type, !p.Required))
 	}
 	if m.body != nil {
@@ -190,7 +188,7 @@ func (g *generator) parameters(s *source, m *method) {
 		default:
 			typ = g.fieldType(s, m.body.Type, !m.op.Body.Required, m.body.Encoding == sdkmodel.EncodingMultipart)
 		}
-		s.doc("Body", m.op.Body.Description, false)
+		s.doc("", m.op.Body.Description, false)
 		s.line("Body %s", typ)
 	}
 	s.line("}\n")
@@ -203,7 +201,10 @@ func (g *generator) emitMethod(s *source, m method) error {
 	if ret != "" {
 		sig = "(" + ret + ",error)"
 	}
-	description := cmp.Or(op.Summary, op.Description, "calls "+op.Method+" "+op.Path+".")
+	description := "calls " + op.Method + " " + op.Path + "."
+	if summary := cmp.Or(op.Summary, op.Description); summary != "" {
+		description += " " + summary
+	}
 	s.doc(m.name, description, op.Deprecated)
 	args := "ctx context.Context, "
 	if m.params != "" {

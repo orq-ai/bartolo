@@ -176,7 +176,6 @@ type Widget struct {
 	Count      *WidgetCount          `json:"count,omitzero"`
 	Attributes map[string]any        `json:"attributes,omitzero"`
 	Scores     map[string]float64    `json:"scores,omitzero"`
-	//
 	// Deprecated: marked deprecated by the API.
 	Secret               *string           `json:"secret,omitzero"`
 	Raw                  any               `json:"raw,omitzero"`

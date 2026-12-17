@@ -136,7 +136,7 @@ func (g *generator) object(s *source, t *sdkmodel.Type) error {
 			tag += ","
 		}
 		keys = append(keys, f.Name)
-		s.doc(field, f.Description, f.Deprecated)
+		s.doc("", f.Description, f.Deprecated)
 		s.line("%s %s %s", field, typ, jsonTag(tag))
 	}
 	if t.Additional == nil {
