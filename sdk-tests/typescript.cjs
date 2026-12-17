@@ -24,6 +24,7 @@ const checks = [
 ];
 let methods = 0,
   models = 0,
+  outbound = 0,
   functions = 0;
 
 function walk(module, parts) {
@@ -93,25 +94,30 @@ for (const ns of ["components", "operations", "errors"]) {
     );
     for (const def of parse(reference, file).statements) {
       if (!def.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
-      if (
-        !(
-          ts.isTypeAliasDeclaration(def) ||
-          ts.isInterfaceDeclaration(def) ||
-          ts.isClassDeclaration(def) ||
-          ts.isEnumDeclaration(def)
-        )
-      )
+      if (!(
+        ts.isTypeAliasDeclaration(def) ||
+        ts.isInterfaceDeclaration(def) ||
+        ts.isClassDeclaration(def) ||
+        ts.isEnumDeclaration(def)
+      ))
         continue;
-      if (ts.getJSDocTags(def).some((t) => t.tagName.text === "internal")) continue;
+      const internal = ts.getJSDocTags(def).some((t) => t.tagName.text === "internal");
       const name = def.name.text;
       const match = symbols.get(name + ":" + def.kind);
       assert.ok(match, file + " lacks " + name);
       assert.equal(print(match), print(def), file + " · " + name);
+      if (internal) {
+        outbound++;
+        continue;
+      }
       const key = ns + "." + name;
       checks.push("type CheckModel" + models++ + " = Assert<Equal<Ref_" + key + ",New_" + key + ">>;");
     }
   }
 }
-assert.deepEqual({ methods, functions, models }, { methods: 398, functions: 398, models: 5008 });
+assert.deepEqual(
+  { methods, functions, models, outbound },
+  { methods: 398, functions: 398, models: 5008, outbound: 1920 },
+);
 fs.writeFileSync("contract.ts", checks.join("\n") + "\n");
-console.log({ methods, functions, models });
+console.log({ methods, functions, models, outbound });

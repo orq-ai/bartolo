@@ -1,20 +1,45 @@
 // Check new operations attached to published groups and new subtrees.
 import { HTTPClient, Orq } from "./typescript/dist/index.js";
+import type { DeliveryOptions } from "./typescript/dist/models/components/deliveryoptions.js";
+import { SDKValidationError, ResponseValidationError } from "./typescript/dist/models/errors/index.js";
 import type { AgentsStatusResponse } from "./typescript/dist/additional/models.js";
 
 async function check() {
   const paths: string[] = [];
+  const calls: Request[] = [];
   const httpClient = new HTTPClient({
     async fetcher(input, init) {
       const request = new Request(input, init);
       const url = new URL(request.url);
-      if (
-        request.headers.get("authorization") !== "Bearer test" ||
-        url.host !== "test.invalid" ||
-        url.searchParams.get("filter_string") !== "a+b"
-      ) {
+      if (request.headers.get("authorization") !== "Bearer test" || url.host !== "test.invalid") {
         throw new Error("Missing credentials, server or parameter");
       }
+      if (url.pathname === "/v2/deployments/invoke") {
+        calls.push(request);
+        const { key, delivery_options: options } = await request.json();
+        if (
+          request.headers.get("x-check") !== "evolution" ||
+          options.client_tag !== "alpha" ||
+          options.attemptCount !== 4 ||
+          options.mode !== "normal" ||
+          options.labels[0] !== "one"
+        ) {
+          throw new Error("Missing or incorrectly serialized input");
+        }
+        if (key === "invalid") options.attemptCount = 3;
+        return Response.json({
+          id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+          created: "2025-01-01T00:00:00Z",
+          object: "chat",
+          model: "demo",
+          provider: "openai",
+          is_final: true,
+          telemetry: { trace_id: "t", span_id: "s" },
+          choices: [],
+          delivery_receipt: options,
+        });
+      }
+      if (url.searchParams.get("filter_string") !== "a+b") throw new Error("Incorrect filter");
       if (request.headers.get("accept") === "text/event-stream") {
         if (url.pathname !== "/v2/agents/status") throw new Error("Wrong SSE route");
         return new Response(
@@ -26,6 +51,43 @@ async function check() {
     },
   });
   const sdk = new Orq({ serverURL: "https://test.invalid", apiKey: async () => "test", httpClient });
+  const deliveryOptions: DeliveryOptions = {
+    clientTag: "alpha",
+    attemptCount: 4,
+    mode: "normal",
+    labels: ["one"],
+  };
+  // @ts-expect-error The generated enum is closed.
+  const unknownMode: DeliveryOptions["mode"] = "slow";
+  for (const bad of [
+    { clientTag: "x" },
+    { clientTag: "testvalue" },
+    { clientTag: "123" },
+    { attemptCount: 1 },
+    { attemptCount: 10 },
+    { attemptCount: 3 },
+    { mode: unknownMode },
+    { labels: [] },
+    { labels: ["a", "b", "c"] },
+  ]) {
+    try {
+      await sdk.deployments.invoke({ key: "invalid", deliveryOptions: { ...deliveryOptions, ...bad } });
+      throw new Error("Accepted invalid input");
+    } catch (error) {
+      if (!(error instanceof SDKValidationError)) throw error;
+    }
+  }
+  if (calls.length) throw new Error("Invalid input made a network request");
+  const opts = { headers: { "x-check": "evolution" } };
+  const result = await sdk.deployments.invoke({ key: "demo", deliveryOptions }, opts);
+  if (result?.deliveryReceipt?.clientTag !== "alpha") throw new Error("Response not deserialized");
+  try {
+    await sdk.deployments.invoke({ key: "invalid", deliveryOptions }, opts);
+    throw new Error("Accepted invalid response");
+  } catch (error) {
+    if (!(error instanceof ResponseValidationError)) throw error;
+  }
+  if (Number(calls.length) !== 2) throw new Error("Missing network calls");
   const req = { filterString: "a+b" };
   const first: AgentsStatusResponse = await sdk.agents.status(req);
   const events = [];

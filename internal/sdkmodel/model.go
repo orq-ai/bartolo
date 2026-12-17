@@ -76,6 +76,16 @@ type Ref struct {
 	Nullable bool
 }
 
+// Constraints describes OpenAPI validation rules for a primitive or collection.
+// Pointers distinguish an absent upper bound from an explicit zero.
+type Constraints struct {
+	Minimum, Maximum, MultipleOf *float64
+	ExclusiveMin, ExclusiveMax   bool
+	MinLength, MinItems          uint64
+	MaxLength, MaxItems          *uint64
+	Pattern                      string
+}
+
 // Type is a type an SDK needs: declared (Name set) or structural.
 type Type struct {
 	Kind Kind
@@ -89,7 +99,8 @@ type Type struct {
 	Description string
 	Deprecated  bool
 	// Format is the schema's `format` for a primitive: "date-time", "int64".
-	Format string
+	Format      string
+	Constraints Constraints
 
 	// Elem is the element type of an array or the value type of a map.
 	Elem Ref

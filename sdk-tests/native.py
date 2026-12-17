@@ -5,20 +5,46 @@ import json
 from urllib.parse import parse_qs
 
 import httpx
+from pydantic import ValidationError
 from demo_sdk import APIError, Demo, models
 from forms_sdk import FormsClient
 
 
 def handle_form(req: httpx.Request) -> httpx.Response:
+    calls.append(req)
     assert req.headers.get("X-Key") == key
     assert parse_qs(req.content.decode()) == {"meta": ['{"k":"v"}'], "list": ["a", "b"]}
     return httpx.Response(204)
 
 
 for key in (None, "K"):
+    calls = []
     with httpx.Client(transport=httpx.MockTransport(handle_form)) as transport:
         with FormsClient(client=transport, server_url="https://local.invalid", api_key=key) as forms:
-            forms.forms.submit(body={"meta": {"k": "v"}, "list_": ["a", "b"]})
+            valid = {"meta": {"k": "v"}, "list_": ["a", "b"]}
+            for bad in [
+                {"list_": []},
+                {"list_": ["a", "b", "c"]},
+                {"list_": ["42"]},
+                {"str_": "x"},
+                {"str_": "toolong"},
+                {"str_": None},
+                {"extra": True},
+                {"meta": {"k": 3}},
+            ]:
+                try:
+                    forms.forms.submit(body={**valid, **bad})
+                except ValidationError:
+                    continue
+                raise AssertionError(f"unvalidated request field {bad}")
+            for n in (0, 3, 8, 2.5):
+                try:
+                    forms.forms.submit(body=valid, attempts=n)
+                except ValidationError:
+                    continue
+                raise AssertionError(f"unvalidated query parameter {n}")
+            assert not calls
+            forms.forms.submit(body=valid, attempts=2)
 
 attempts = 0
 limited = 0
@@ -33,6 +59,8 @@ widget = {
 
 def handle(req: httpx.Request) -> httpx.Response:
     global attempts, limited
+    if req.url.path == "/v1/widgets/malformed":
+        return httpx.Response(200, json={**widget, "shape": {"type": "circle", "radius": "wide"}})
     if req.url.raw_path == b"/v1/widgets/a%2Fb?verbose=yes":
         assert "Authorization" not in req.headers
         return httpx.Response(200, json=widget)
@@ -69,6 +97,12 @@ def handle(req: httpx.Request) -> httpx.Response:
 options = {"api_key": "fake", "server_url": "https://local.invalid/v1"}
 with httpx.Client(transport=httpx.MockTransport(handle)) as http:
     with Demo(client=http, **options) as client:
+        try:
+            client.widgets.get(widget_id="malformed", verbose="yes")
+        except ValidationError as error:
+            assert "radius" in str(error)
+        else:
+            raise AssertionError("unvalidated response")
         page = client.widgets.list(starting_after="a+b", tags=["a", "b"])
         assert attempts == 2 and isinstance(page, models.ListWidgetsResponse)
         assert not page.has_more and page.data[0].source == "wire" and page.data[0].future == "ok"

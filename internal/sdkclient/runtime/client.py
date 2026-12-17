@@ -47,7 +47,7 @@ def _adapter(typ: Any) -> TypeAdapter:
 
 
 def _wire(value: Any, typ: Any) -> Any:
-    if value is UNSET or value is None:
+    if value is UNSET:
         return value
     adapter = _adapter(typ)
     parsed = adapter.validate_python(value)

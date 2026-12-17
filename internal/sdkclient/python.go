@@ -42,20 +42,21 @@ __version__ = %s
 		pkg + "_runtime.py": []byte(PyHeader + pyRuntime),
 	}
 	var models, client source
-	models.WriteString(PyHeader + `from typing import Any, Literal, Optional, Union
+	models.WriteString(PyHeader + `from typing import Annotated, Any, Literal, Optional, Union
 from typing_extensions import NotRequired, TypeAliasType, TypedDict
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="allow", defer_build=True, protected_namespaces=())
+    model_config = ConfigDict(populate_by_name=True, extra="allow", defer_build=True, protected_namespaces=(), regex_engine="python-re")
 `)
 	client.WriteString(PyHeader + `from __future__ import annotations
 
 import json
-from typing import Any, AsyncIterator, Callable, Iterator, Mapping, Optional, Union
+from typing import Annotated, Any, AsyncIterator, Callable, Iterator, Mapping, Optional, Union
 
 import httpx
+from pydantic import Field
 
 from . import models
 from ._runtime import RequestOptions, Runtime, UNSET
@@ -110,6 +111,11 @@ func (g *generator) pyRef(r sdkmodel.Ref, prefix string, input bool) string {
 			name = "bool"
 		}
 	}
+	if !input && r.Type != nil && !r.Type.Declared() {
+		if checks := PydanticChecks(r.Type); len(checks) != 0 {
+			name = "Annotated[" + name + ", Field(" + strings.Join(checks, ", ") + ")]"
+		}
+	}
 	if r.Nullable {
 		name = "Optional[" + name + "]"
 	}
@@ -134,7 +140,12 @@ func (g *generator) pyDeclaration(b *source, t *sdkmodel.Type) {
 	switch t.Kind {
 	case sdkmodel.KindObject:
 		b.line("\n\nclass %s(_Model):", name)
-		if len(t.Fields) == 0 {
+		switch {
+		case t.Closed:
+			b.line(`    model_config = ConfigDict(extra="forbid")`)
+		case t.Additional != nil:
+			b.line("    __pydantic_extra__: %s = Field(init=False)", literal("dict[str, "+g.pyRef(*t.Additional, "", false)+"]"))
+		case len(t.Fields) == 0:
 			b.line("    pass")
 		}
 		for _, f := range t.Fields {
@@ -142,9 +153,6 @@ func (g *generator) pyDeclaration(b *source, t *sdkmodel.Type) {
 			def := ""
 			if !f.Required || f.ReadOnly {
 				def = "default=None, "
-				if !f.Type.Nullable {
-					typ = "Optional[" + typ + "]"
-				}
 			}
 			b.line("    %s: %s = Field(%salias=%s)", g.fields[f], literal(typ), def, literal(f.Name))
 		}

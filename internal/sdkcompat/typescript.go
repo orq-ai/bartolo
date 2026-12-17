@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/orq-ai/bartolo/internal/sdkclient"
+	"github.com/orq-ai/bartolo/internal/sdkmodel"
 )
 
 //go:embed runtime/dispatch.ts
@@ -14,7 +15,8 @@ var tsDispatch string
 //go:embed runtime/additions.ts
 var tsAdditions string
 
-func (c *Contract) typescript(files map[string][]byte, ops routes, o sdkclient.Options, extra additions) {
+func (c *Contract) typescript(files map[string][]byte, g *symbols, model *sdkmodel.Model, o sdkclient.Options, extra additions) error {
+	c.support(files, "ts", "src/", sdkclient.TSHeader)
 	pkg := map[string]any{
 		"name": c.Package, "version": o.Version, "main": "./dist/index.js", "types": "./dist/index.d.ts", "files": []string{"dist"},
 		"exports": map[string]any{
@@ -28,9 +30,7 @@ func (c *Contract) typescript(files map[string][]byte, ops routes, o sdkclient.O
 		"dependencies":    c.Dependencies, "peerDependencies": c.Peers,
 	}
 	exports := pkg["exports"].(map[string]any)
-	if files["src/langchain/index.mts"] != nil {
-		exports["./langchain"] = map[string]string{"types": "./dist/langchain/index.d.mts", "import": "./dist/langchain/index.mjs"}
-	} else if files["langchain/index.mjs"] != nil {
+	if c.Peers["@langchain/core"] != "" {
 		pkg["files"] = []string{"dist", "langchain"}
 		exports["./langchain"] = map[string]string{"import": "./langchain/index.mjs"}
 		exports["./langchain/*"] = "./langchain/*"
@@ -50,47 +50,71 @@ func (c *Contract) typescript(files map[string][]byte, ops routes, o sdkclient.O
 	if len(extra) > 0 {
 		files["src/lib/additions.ts"] = []byte(sdkclient.TSHeader + tsAdditions)
 	}
+	var config source
+	config.WriteString(sdkclient.TSHeader)
+	var servers []string
+	for _, s := range model.Servers {
+		servers = append(servers, s.URL)
+	}
+	if len(servers) == 0 {
+		servers = []string{""}
+	}
+	config.line("export const ServerList = %s as const;", literal(servers))
+	config.line("export const SDK_METADATA = %s as const;", literal(record{"language": "typescript", "openapiDocVersion": model.Version, "sdkVersion": o.Version, "genVersion": c.GeneratorVersion, "userAgent": cmp.Or(o.UserAgent, c.UserAgent)}))
+	config.Write(files["src/lib/config.ts"])
+	files["src/lib/config.ts"] = []byte(config.String())
+	calls := map[string]tsCall{}
 	for _, s := range c.Services {
+		for _, m := range s.Methods {
+			call, err := g.tsCall(m)
+			if err != nil {
+				return err
+			}
+			calls[m.key()] = call
+			files["src/funcs/"+m.TS.Module+".ts"] = c.tsFunction(m, call, g.Ops[m.key()], o)
+		}
 		for _, lazy := range []bool{false, true} {
 			suffix := ""
 			if lazy {
 				suffix = ".lazy"
 			}
-			files["src/sdk/"+s.Module+suffix+".ts"] = s.tsService(ops, lazy, extra)
-		}
-		for _, m := range s.Methods {
-			f := m.TS
-			op := ops[m.key()]
-			var b source
-			b.WriteString(sdkclient.TSHeader)
-			b.line("import { dispatch } from \"../lib/bartolo.js\";")
-			b.line("%s\n", f.Preamble)
-			b.line("export function %s(%s): %s {", f.Module, f.Parameters, f.Returns)
-			b.line("  return new APIPromise(dispatch(")
-			b.line("    client, %s,", literal(describe(op, m, o)))
-			b.line("    %s, %s, %s,", f.Input, cmp.Or(f.Schema, "undefined"), literal(f.BodyKey))
-			b.line("    M.match<%s>(\n      %s\n    ), options,", strings.Join(f.ResultTypes, ", "), strings.Join(f.Matchers, ",\n      "))
-			b.line("  ));\n}")
-			files["src/funcs/"+f.Module+".ts"] = []byte(b.String())
+			files["src/sdk/"+s.Module+suffix+".ts"] = s.tsService(g.Ops, calls, lazy, extra)
 		}
 	}
+	return nil
 }
 
-func (s service) tsService(ops routes, lazy bool, extra additions) []byte {
+func (s service) tsService(ops routes, calls map[string]tsCall, lazy bool, extra additions) []byte {
 	var b source
 	b.WriteString(sdkclient.TSHeader)
-	preamble := s.Preamble
+	b.WriteString(tsModelImports)
+	b.line(`import { ClientSDK, type RequestOptions } from "../lib/sdks.js";`)
+	b.line(`import { unwrapAsync } from "../types/fp.js";`)
+	suffix := ""
 	if lazy {
-		for _, child := range s.Children {
-			preamble = strings.ReplaceAll(preamble, "./"+child.Module+".js", "./"+child.Module+".lazy.js")
+		suffix = ".lazy"
+	}
+	for _, child := range s.Children {
+		b.line(`import { %s } from "./%s%s.js";`, child.Class, child.Module, suffix)
+	}
+	for _, m := range s.Methods {
+		fn := m.TS
+		if lazy {
+			fn.acceptEnum(&b)
+			continue
 		}
+		imports := fn.Module
+		if fn.Override != "" {
+			imports += ", " + fn.Override
+			b.line(`export { %s } from "../funcs/%s.js";`, fn.Override, fn.Module)
+		}
+		b.line(`import { %s } from "../funcs/%s.js";`, imports, fn.Module)
 	}
 	ext, extended := extra[s.Module]
 	if extended {
 		b.line(`import { additional } from "../lib/additions.js";`)
 		b.line(`import type { AdditionalClient } from "../additional/client.js";`)
 	}
-	b.line("%s\n", preamble)
 	b.line("export class %s extends ClientSDK {", s.Name)
 	if extended {
 		value, typ := "additional(this)", "AdditionalClient"
@@ -118,12 +142,13 @@ func (s service) tsService(ops routes, lazy bool, extra additions) []byte {
 			doc = "@deprecated " + doc
 		}
 		b.line("\n  /** %s */", doc)
-		b.line("  async %s(%s): %s {", m.Name, m.Parameters, m.Returns)
+		call := calls[m.key()]
+		b.line("  async %s(%s): Promise<%s> {", m.Name, call.params, call.result)
 		fn := m.TS.Module
 		if lazy {
 			b.line("    const { %s } = await import(%s);", fn, literal("../funcs/"+fn+".js"))
 		}
-		b.line("    return unwrapAsync(%s(%s));", fn, strings.Join(m.Arguments, ", "))
+		b.line("    return unwrapAsync(%s(%s));", fn, strings.Join(append(append([]string{"this"}, m.Arguments...), "options"), ", "))
 		b.line("  }")
 	}
 	b.line("}")

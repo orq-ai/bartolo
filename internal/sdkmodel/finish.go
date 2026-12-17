@@ -11,7 +11,9 @@ import (
 // and responses use, and ordering the result.
 func (b *builder) finish() {
 	b.resolveReferences()
-	b.collapseUnions()
+	if !b.preserveShapes {
+		b.collapseUnions()
+	}
 	for _, t := range b.model.Types {
 		if t.Kind == KindUnion {
 			discriminate(t)

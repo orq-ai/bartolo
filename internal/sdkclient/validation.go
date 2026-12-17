@@ -1,0 +1,161 @@
+package sdkclient
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/orq-ai/bartolo/internal/sdkmodel"
+)
+
+// ZodChecks renders the constraints of a primitive or collection after the
+// base parser, before nullable, optional and default wrappers.
+func ZodChecks(t *sdkmodel.Type) string {
+	var b strings.Builder
+	check := func(method string, value any) {
+		fmt.Fprintf(&b, ".%s(%s)", method, literal(value))
+	}
+	c := t.Constraints
+	switch t.Kind {
+	case sdkmodel.KindInteger, sdkmodel.KindNumber:
+		if t.Kind == sdkmodel.KindInteger {
+			b.WriteString(".int()")
+		}
+		if c.Minimum != nil {
+			m := "min"
+			if c.ExclusiveMin {
+				m = "gt"
+			}
+			check(m, *c.Minimum)
+		}
+		if c.Maximum != nil {
+			m := "max"
+			if c.ExclusiveMax {
+				m = "lt"
+			}
+			check(m, *c.Maximum)
+		}
+		if c.MultipleOf != nil && *c.MultipleOf > 0 {
+			check("multipleOf", *c.MultipleOf)
+		}
+	case sdkmodel.KindString:
+		if c.MinLength > 0 {
+			check("min", c.MinLength)
+		}
+		if c.MaxLength != nil {
+			check("max", *c.MaxLength)
+		}
+		if c.Pattern != "" {
+			fmt.Fprintf(&b, ".regex(new RegExp(%s))", literal(c.Pattern))
+		}
+	case sdkmodel.KindArray:
+		if c.MinItems > 0 {
+			check("min", c.MinItems)
+		}
+		if c.MaxItems != nil {
+			check("max", *c.MaxItems)
+		}
+	}
+	return b.String()
+}
+
+// A named reference makes recursion finite. Inline constraints travel with
+// the value they apply to, even inside arrays and maps.
+type rule struct {
+	Kind         string   `json:"kind"`
+	Item         *rule    `json:"item,omitempty"`
+	Nullable     bool     `json:"nullable,omitempty"`
+	Min          *float64 `json:"min,omitempty"`
+	Max          *float64 `json:"max,omitempty"`
+	ExclusiveMin bool     `json:"exclusiveMin,omitempty"`
+	ExclusiveMax bool     `json:"exclusiveMax,omitempty"`
+	MultipleOf   *float64 `json:"multipleOf,omitempty"`
+	MinLength    uint64   `json:"minLength,omitempty"`
+	MaxLength    *uint64  `json:"maxLength,omitempty"`
+	Pattern      string   `json:"pattern,omitempty"`
+}
+
+type fieldRule struct {
+	Name      string `json:"name"`
+	Wire      string `json:"wire"`
+	Type      *rule  `json:"type"`
+	Required  bool   `json:"required,omitempty"`
+	ReadOnly  bool   `json:"readOnly,omitempty"`
+	WriteOnly bool   `json:"writeOnly,omitempty"`
+}
+
+func (g *generator) codec(ref sdkmodel.Ref) *rule {
+	t := ref.Type
+	if g.Language != TypeScript || t == nil {
+		return nil
+	}
+	if t.Declared() {
+		return &rule{Kind: g.types[t], Nullable: ref.Nullable}
+	}
+	v := g.inlineRule(t)
+	v.Nullable = ref.Nullable
+	return v
+}
+
+func (g *generator) inlineRule(t *sdkmodel.Type) *rule {
+	v := &rule{Kind: string(t.Kind)}
+	c := t.Constraints
+	switch t.Kind {
+	case sdkmodel.KindInteger, sdkmodel.KindNumber:
+		v.Min, v.Max, v.MultipleOf = c.Minimum, c.Maximum, c.MultipleOf
+		v.ExclusiveMin, v.ExclusiveMax = c.ExclusiveMin, c.ExclusiveMax
+	case sdkmodel.KindString:
+		if t.Format == "binary" {
+			v.Kind = "binary"
+		}
+		v.MinLength, v.MaxLength, v.Pattern = c.MinLength, c.MaxLength, c.Pattern
+	case sdkmodel.KindArray, sdkmodel.KindMap:
+		v.Item = g.codec(t.Elem)
+		v.MinLength, v.MaxLength = c.MinItems, c.MaxItems
+	}
+	return v
+}
+
+// PydanticChecks returns the Field arguments for a primitive or collection.
+func PydanticChecks(t *sdkmodel.Type) []string {
+	var args []string
+	add := func(key string, value any) { args = append(args, key+"="+literal(value)) }
+	c := t.Constraints
+	switch t.Kind {
+	case sdkmodel.KindInteger, sdkmodel.KindNumber:
+		if c.Minimum != nil {
+			if c.ExclusiveMin {
+				add("gt", *c.Minimum)
+			} else {
+				add("ge", *c.Minimum)
+			}
+		}
+		if c.Maximum != nil {
+			if c.ExclusiveMax {
+				add("lt", *c.Maximum)
+			} else {
+				add("le", *c.Maximum)
+			}
+		}
+		if c.MultipleOf != nil && *c.MultipleOf > 0 {
+			add("multiple_of", *c.MultipleOf)
+		}
+	case sdkmodel.KindString:
+		if c.MinLength > 0 {
+			add("min_length", c.MinLength)
+		}
+		if c.MaxLength != nil {
+			add("max_length", *c.MaxLength)
+		}
+		if c.Pattern != "" {
+			add("pattern", c.Pattern)
+		}
+	case sdkmodel.KindArray:
+		if c.MinItems > 0 {
+			add("min_length", c.MinItems)
+		}
+		if c.MaxItems != nil {
+			add("max_length", *c.MaxItems)
+		}
+	}
+	return args
+}

@@ -14,6 +14,9 @@ import (
 //go:embed runtime/client.ts
 var tsRuntime string
 
+//go:embed runtime/validation.ts
+var tsValidation string
+
 // PackageJSON produces an editable manifest on the first generation.
 func PackageJSON(pkg map[string]any) []byte {
 	var out bytes.Buffer
@@ -47,9 +50,10 @@ func (g *generator) typescript() map[string][]byte {
 `),
 		"src/index.ts": []byte(TSHeader + `export * from "./client.js";
 export * from "./models.js";
-export { APIError, type ClientOptions, type RequestOptions } from "./runtime.js";
+export { APIError, SDKValidationError, type ClientOptions, type RequestOptions } from "./runtime.js";
 `),
-		"src/runtime.ts": []byte(TSHeader + tsRuntime),
+		"src/runtime.ts":    []byte(TSHeader + tsRuntime),
+		"src/validation.ts": []byte(TSHeader + tsValidation),
 	}
 	var models, client source
 	models.WriteString(TSHeader)
@@ -112,25 +116,31 @@ func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string
 	switch t.Kind {
 	case sdkmodel.KindObject:
 		b.line("export interface %s {", name)
-		var fields [][3]string
+		fields := make([]fieldRule, 0, len(t.Fields))
 		for _, f := range t.Fields {
 			prefix := ""
 			if f.ReadOnly {
 				prefix = "readonly "
 			}
 			b.line("  %s%s%s: %s;", prefix, g.fields[f], optional(f.Required && !f.ReadOnly), g.tsRef(f.Type, ""))
-			fields = append(fields, [3]string{g.fields[f], f.Name, g.codec(f.Type)})
+			fields = append(fields, fieldRule{
+				Name: g.fields[f], Wire: f.Name, Type: g.codec(f.Type), Required: f.Required,
+				ReadOnly: f.ReadOnly, WriteOnly: f.WriteOnly,
+			})
 		}
 		if t.Additional != nil {
 			b.line("  [key: string]: unknown;")
 		}
 		b.line("}\n")
-		if len(fields) > 0 {
-			codecs[name] = map[string]any{"fields": fields}
+		obj := map[string]any{"fields": fields, "closed": t.Closed}
+		if t.Additional != nil {
+			obj["extra"] = g.codec(*t.Additional)
 		}
+		codecs[name] = obj
 	case sdkmodel.KindUnion:
-		var types, variants []string
-		tags := map[string]string{}
+		var types []string
+		var variants []*rule
+		tags := map[string]*rule{}
 		for _, v := range t.Variants {
 			types = append(types, g.tsRef(v.Type, ""))
 			ref := g.codec(v.Type)
@@ -147,18 +157,19 @@ func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string
 		codecs[name] = union
 		b.line("export type %s = %s;\n", name, tsUnion(types))
 	case sdkmodel.KindEnum:
+		codecs[name] = map[string]any{"enum": t.Values}
 		var values []string
 		for _, v := range t.Values {
 			values = append(values, literal(v))
 		}
 		b.line("export type %s = %s;\n", name, tsUnion(values))
 	case sdkmodel.KindArray, sdkmodel.KindMap:
-		wrapper, end, codec := "Array<", ">", "[]"
+		wrapper, end := "Array<", ">"
 		if t.Kind == sdkmodel.KindMap {
-			wrapper, end, codec = "{ [key: string]: ", " }", "{}"
+			wrapper, end = "{ [key: string]: ", " }"
 		}
 		b.line("export type %s = %s%s%s;\n", name, wrapper, g.tsRef(t.Elem, ""), end)
-		codecs[name] = map[string]string{"collection": codec + g.codec(t.Elem)}
+		codecs[name] = map[string]any{"collection": g.inlineRule(t)}
 	}
 }
 

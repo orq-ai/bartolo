@@ -69,15 +69,15 @@ func sdkLockCommand() *cobra.Command {
 	var language, from, output string
 	cmd := &cobra.Command{
 		Use:          "lock <api-spec>",
-		Short:        "Import a published TypeScript or Python SDK's signatures, models and support files",
-		Long:         "Read a trusted Speakeasy source checkout for the same release as the OpenAPI document. Save its public bindings and model dependencies to a new directory. Import requires Node with TypeScript or Python 3.11+. Generation from a lock uses only Bartolo.",
+		Short:        "Record public names and call layouts for a TypeScript or Python migration",
+		Long:         "Match a trusted SDK release to its OpenAPI document and write a naming profile. The one-time import uses Python 3.11+ and, for TypeScript, Node with the TypeScript compiler. Bartolo generates models, validators and transport directly from OpenAPI.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if language == "" || from == "" || output == "" {
 				return fmt.Errorf("sdk lock requires --language, --from and --output")
 			}
-			model, err := loadSDKModel(args[0])
+			model, err := readSDKModel(args[0], sdkmodel.Options{PreserveShapes: true})
 			if err != nil {
 				return err
 			}
@@ -91,11 +91,15 @@ func sdkLockCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&language, "language", "", "SDK language (typescript or python)")
 	cmd.Flags().StringVar(&from, "from", "", "Trusted SDK checkout containing src/")
-	cmd.Flags().StringVar(&output, "output", "", "New directory for contract.json and support modules")
+	cmd.Flags().StringVar(&output, "output", "", "New directory for contract.json")
 	return cmd
 }
 
 func loadSDKModel(path string) (*sdkmodel.Model, error) {
+	return readSDKModel(path, sdkmodel.Options{})
+}
+
+func readSDKModel(path string, options sdkmodel.Options) (*sdkmodel.Model, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -104,7 +108,7 @@ func loadSDKModel(path string) (*sdkmodel.Model, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	model, err := sdkmodel.Build(doc, sdkmodel.Options{})
+	model, err := sdkmodel.Build(doc, options)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

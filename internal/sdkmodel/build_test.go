@@ -386,3 +386,49 @@ components:
 		t.Errorf("diff with itself = %v", changes)
 	}
 }
+
+func TestCompatibilityShapesAndValidation(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: Example, version: 1.0.0}
+paths: {}
+components:
+  schemas:
+    Input:
+      type: object
+      properties:
+        id: {type: string, minLength: 2, maxLength: 5, pattern: '^[a-z]+$'}
+        count: {type: integer, minimum: 0, exclusiveMaximum: 10, multipleOf: 2}
+        items: {type: array, items: {type: boolean}, minItems: 1, maxItems: 3}
+    Options:
+      type: object
+      properties:
+        name: {type: string}
+        slug: {type: string}
+      anyOf:
+        - required: [name]
+        - required: [slug]
+    Empty:
+      type: object
+`
+	m := buildData(t, []byte(spec), Options{PreserveShapes: true})
+	input := typeNamed(t, m, "Input")
+	text := field(t, input, "id").Type.Type.Constraints
+	count := field(t, input, "count").Type.Type.Constraints
+	items := field(t, input, "items").Type.Type.Constraints
+	if text.MinLength != 2 || text.MaxLength == nil || *text.MaxLength != 5 || text.Pattern != "^[a-z]+$" {
+		t.Errorf("missing string constraints: %+v", text)
+	}
+	if count.Minimum == nil || *count.Minimum != 0 || !count.ExclusiveMax || count.Maximum == nil || *count.Maximum != 10 || count.MultipleOf == nil || *count.MultipleOf != 2 {
+		t.Errorf("missing numeric constraints: %+v", count)
+	}
+	if items.MinItems != 1 || items.MaxItems == nil || *items.MaxItems != 3 {
+		t.Errorf("missing array constraints: %+v", items)
+	}
+	union := typeNamed(t, m, "Options")
+	if len(union.Variants) != 2 || !field(t, union.Variants[0].Type.Type, "name").Required || !field(t, union.Variants[1].Type.Type, "slug").Required {
+		t.Fatal("conditional branch requirements were lost")
+	}
+	if typeNamed(t, m, "Empty").Kind != KindObject {
+		t.Error("empty public object disappeared")
+	}
+}

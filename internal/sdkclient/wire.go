@@ -17,13 +17,13 @@ type parameter struct {
 	Style    string `json:"style,omitempty"`
 	Explode  bool   `json:"explode"`
 	Required bool   `json:"required,omitempty"`
-	Type     string `json:"type,omitempty"`
+	Type     *rule  `json:"type,omitempty"`
 }
 
 type content struct {
 	Media    string            `json:"media"`
 	Encoding sdkmodel.Encoding `json:"encoding"`
-	Type     string            `json:"type,omitempty"`
+	Type     *rule             `json:"type,omitempty"`
 	Sentinel string            `json:"sentinel,omitempty"`
 	Envelope bool              `json:"envelope,omitempty"`
 }
@@ -101,25 +101,6 @@ func (g *generator) server() string {
 		return ""
 	}
 	return g.model.Servers[0].URL
-}
-
-// Only TypeScript needs a wire-name table. Python uses Pydantic aliases.
-// Collection prefixes keep recursive model references finite.
-func (g *generator) codec(ref sdkmodel.Ref) string {
-	t := ref.Type
-	if g.Language != TypeScript || t == nil {
-		return ""
-	}
-	if t.Declared() {
-		return g.types[t]
-	}
-	switch t.Kind {
-	case sdkmodel.KindArray:
-		return "[]" + g.codec(t.Elem)
-	case sdkmodel.KindMap:
-		return "{}" + g.codec(t.Elem)
-	}
-	return ""
 }
 
 func streaming(c *sdkmodel.Content) bool {

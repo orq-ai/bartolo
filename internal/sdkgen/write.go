@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/orq-ai/bartolo/internal/gosdk"
 	"github.com/orq-ai/bartolo/internal/sdkclient"
@@ -105,6 +106,12 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 		return false, err
 	}
 	if bytes.Equal(data, p.files[name]) {
+		return false, nil
+	}
+	// Extension points belong to the application, including on the first
+	// run in a project which already has its own hooks.
+	if name == "src/hooks/global.ts" || name == "src/hooks/registration.ts" ||
+		strings.HasSuffix(name, "/_hooks/globalhook.py") || strings.HasSuffix(name, "/_hooks/registration.py") {
 		return false, nil
 	}
 	switch name {

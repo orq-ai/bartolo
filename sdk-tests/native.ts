@@ -1,6 +1,12 @@
 // Compiled as a consumer of the generated package, with no request to a real API.
-import { APIError, Demo, type ListWidgetsResponse, type WidgetInput } from "./typescript/dist/index.js";
-import { FormsClient } from "./forms/dist/index.js";
+import {
+  APIError,
+  Demo,
+  SDKValidationError,
+  type ListWidgetsResponse,
+  type WidgetInput,
+} from "./typescript/dist/index.js";
+import { FormsClient, SDKValidationError as FormValidationError } from "./forms/dist/index.js";
 
 function ensure(condition: unknown, detail: string): asserts condition {
   if (!condition) throw new Error(detail);
@@ -16,6 +22,9 @@ const client = new Demo({
   fetch: async (target, options) => {
     const url = new URL(String(target));
     const headers = new Headers(options?.headers);
+    if (url.pathname === "/v1/widgets/malformed") {
+      return Response.json({ ...widget, shape: { type: "circle", radius: "wide" } });
+    }
     if (url.pathname === "/v1/widgets/a%2Fb") {
       ensure(
         !headers.has("authorization") && url.searchParams.get("verbose") === "yes",
@@ -60,17 +69,52 @@ const client = new Demo({
 
 async function run() {
   for (const apiKey of [undefined, "K"]) {
+    const calls: unknown[] = [];
     const forms = new FormsClient({
       serverURL: "https://local.invalid",
       apiKey,
       fetch: async (_, options) => {
+        calls.push(options);
         ensure(new Headers(options?.headers).get("X-Key") === (apiKey ?? null), "optional credentials");
         const form = new URLSearchParams(String(options?.body));
         ensure(form.get("meta") === '{"k":"v"}' && form.getAll("list").join(",") === "a,b", "form");
         return new Response(null, { status: 204 });
       },
     });
-    await forms.forms.submit({ body: { meta: { k: "v" }, list: ["a", "b"] } });
+    const valid = { meta: { k: "v" }, list: ["a", "b"] };
+    for (const bad of [
+      { list: [] },
+      { list: ["a", "b", "c"] },
+      { list: ["42"] },
+      { str: "x" },
+      { str: "toolong" },
+      { str: null },
+      { extra: true },
+      { meta: { k: 3 } },
+    ]) {
+      try {
+        await forms.forms.submit({ body: { ...valid, ...bad } as typeof valid });
+        throw new Error("expected invalid body");
+      } catch (e) {
+        ensure(e instanceof FormValidationError && e.path.startsWith("request."), "input validation");
+      }
+    }
+    for (const attempts of [0, 3, 8, 2.5]) {
+      try {
+        await forms.forms.submit({ body: valid, attempts });
+        throw new Error("expected invalid parameter");
+      } catch (e) {
+        ensure(e instanceof FormValidationError && e.path === "request.attempts", "parameter validation");
+      }
+    }
+    ensure(!calls.length, "invalid input reached the transport");
+    await forms.forms.submit({ body: valid, attempts: 2 });
+  }
+  try {
+    await client.widgets.get({ widgetId: "malformed", verbose: "yes" });
+    throw new Error("expected invalid response");
+  } catch (e) {
+    ensure(e instanceof SDKValidationError && e.path === "response.shape.radius", "response validation");
   }
   const page: ListWidgetsResponse = await client.widgets.list({ startingAfter: "a+b", tags: ["a", "b"] });
   ensure(

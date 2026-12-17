@@ -109,16 +109,17 @@ function sample(schema, depth = 0) {
       throw Error(def.typeName);
   }
 }
+function signature(m) {
+  const file = path.join(original, "funcs", m.ts.module + ".d.ts");
+  return fs.readFileSync(file, "utf8").replace(/\s+/g, "");
+}
 function args(m) {
   if (m.id === "ListAgents") return [2, "cursor+7", undefined, "internal"];
   if (m.route === "/v3/websearch") return [{ provider: "exa", query: "test", limit: 1 }];
-  if (m.ts.input === "undefined") return [];
-  let schema;
-  if (m.ts.schema.startsWith("z.nullable(z.array(")) return [[]];
-  else {
-    const [, ns, symbol] = /^(operations|components)\.(\w+\$outboundSchema)/.exec(m.ts.schema);
-    schema = (ns === "operations" ? ops : components)[symbol];
-  }
+  if (!m.ts.request) return [];
+  if (signature(m).includes("request:Array<")) return [[]];
+  const [ns, symbol] = m.ts.request.split(".");
+  let schema = (ns === "operations" ? ops : components)[symbol + "$outboundSchema"];
   const value = sample(schema);
   // Fill optional path and query values too. Try reserved characters and
   // a valid cursor before falling back to the required-input sample.
@@ -150,28 +151,23 @@ function args(m) {
     value.fallbacks = [{ model: "alternate" }];
     if (m.id === "createTranscription") value.timestampGranularities = ["word", "segment"];
   }
-  return m.ts.input === "request" ? [value] : m.arguments.slice(1, -1).map((k) => value[k]);
+  return m.arguments[0] === "request" ? [value] : m.arguments.map((k) => value[k]);
 }
 function errorResponses(m) {
   const replies = [];
-  for (const matcher of m.ts.matchers.filter((x) => x.startsWith("M.jsonErr("))) {
-    const [, codes, symbol] = /^M\.jsonErr\((\[[0-9,]+\]|\d+),errors\.(\w+\$inboundSchema),?\)$/.exec(
-      matcher.replace(/\s/g, ""),
-    );
-    const payload = sample(errors[symbol]);
-    // Transport metadata is added by the decoder.
+  for (const result of m.ts.results.filter((r) => r.status[0] !== "2")) {
+    const symbol = result.model.split(".")[1];
+    const payload = sample(errors[symbol + "$inboundSchema"]);
     for (const key of ["request$", "response$", "body$"]) delete payload[key];
-    for (const status of [JSON.parse(codes)].flat()) {
-      replies.push({ status, media: "application/json", body: JSON.stringify(payload) });
-    }
+    replies.push({ status: Number(result.status), media: result.media, body: JSON.stringify(payload) });
   }
   return replies;
 }
-function successfulResponse(m, match) {
-  const [, kind, code] = /^M\.(\w+)\(\s*(\d+)/.exec(match);
-  const status = Number(code);
-  if (kind === "nil") return { status, media: "application/json", body: null };
-  if (kind === "sse") {
+function successfulResponse(m, result) {
+  const status = Number(result.status);
+  const media = result.media;
+  if (!media) return { status, media: "application/json", body: null };
+  if (media === "text/event-stream") {
     const schema = {
       deploymentsStream: ops.Data$inboundSchema,
       agentsStream: components.AgentExecutionStartedStreamingEvent$inboundSchema,
@@ -189,15 +185,15 @@ function successfulResponse(m, match) {
       body: "data: " + JSON.stringify(payload) + "\n\ndata: [DONE]\n\ndata: {}\n\n",
     };
   }
-  if (kind === "stream") {
-    const media = /ctype: "([^"]+)"/.exec(match)[1];
+  if (m.ts.module === "experimentsExportRun") {
     return { status, media, body: media === "text/csv" ? "a,b\n1,2\n" : '{"example":true}\n' };
   }
-  if (kind === "text") return { status, media: "application/jsonl", body: '{"example":true}\n' };
-  assert.equal(kind, "json");
-  if (match.includes("z.array(")) return { status, media: "application/json", body: "[]" };
-  const [, ns, symbol] = /(operations|components)\.(\w+\$inboundSchema)/.exec(match);
-  const schema = (ns === "operations" ? ops : components)[symbol];
+  if (media === "application/jsonl") return { status, media, body: '{"example":true}\n' };
+  assert.equal(media, "application/json");
+  if (signature(m).includes("APIPromise<Result<Array<")) return { status, media, body: "[]" };
+  const [ns, symbol] = result.model.split(".");
+  const schema = (ns === "operations" ? ops : components)[symbol + "$inboundSchema"];
+  assert.ok(schema, m.ts.module);
   const payload = sample(schema);
   // Pydantic requires these free-form fields. Zod accepts them as missing.
   if (m.route === "/v3/router/responses" || m.route === "/v3/router/responses/{response_id}") {
@@ -207,7 +203,7 @@ function successfulResponse(m, match) {
   return {
     status,
     media: "application/json",
-    body: JSON.stringify(match.includes("hdrs: true") ? payload.Result : payload),
+    body: JSON.stringify(payload?.Result ?? payload),
   };
 }
 async function normalize(result, media) {
@@ -289,11 +285,11 @@ async function run() {
       const data = args(m);
       const errors = errorResponses(m);
       typed += errors.length;
-      const successes = m.ts.matchers
-        .filter((x) => /^M\.(json|nil|sse|stream|text)\(/.test(x))
+      const successes = m.ts.results
+        .filter((x) => x.status[0] === "2")
         .map((x, i) => ({
           ...successfulResponse(m, x),
-          override: i > 0 && m.ts.parameters.includes("acceptHeaderOverride"),
+          override: i > 0 && !!m.ts.override,
         }));
       assert.ok(successes.length, name);
       const cases = [

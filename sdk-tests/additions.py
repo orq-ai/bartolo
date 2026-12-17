@@ -1,18 +1,49 @@
 """Verify added operations with the existing client's transport and credentials."""
 
 import asyncio
+import json
 
 import httpx
+from pydantic import ValidationError
 from orq_ai_sdk import Orq
+from orq_ai_sdk.models import DeliveryOptions, DeliveryOptionsTypedDict, ResponseValidationError
 from orq_ai_sdk.additional.models import AgentsStatusResponse
 
 
 async def check():
     paths = []
+    calls = []
 
     def respond(request: httpx.Request):
         assert request.headers["authorization"] == "Bearer test"
         assert request.url.host == "test.invalid"
+        if request.url.path == "/v2/deployments/invoke":
+            calls.append(request)
+            value = json.loads(request.content)
+            assert request.headers["x-check"] == "evolution"
+            assert value["delivery_options"] == {
+                "client_tag": "alpha",
+                "attemptCount": 4,
+                "mode": "normal",
+                "labels": ["one"],
+            }
+            receipt = value["delivery_options"]
+            if value["key"] == "invalid":
+                receipt["attemptCount"] = 3
+            return httpx.Response(
+                200,
+                json={
+                    "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                    "created": "2025-01-01T00:00:00Z",
+                    "object": "chat",
+                    "model": "demo",
+                    "provider": "openai",
+                    "is_final": True,
+                    "telemetry": {"trace_id": "t", "span_id": "s"},
+                    "choices": [],
+                    "delivery_receipt": receipt,
+                },
+            )
         assert request.url.params["filter_string"] == "a+b"
         if request.headers["accept"] == "text/event-stream":
             assert request.url.path == "/v2/agents/status"
@@ -32,6 +63,42 @@ async def check():
                 client=sync,
                 async_client=asynchronous,
             )
+            options: DeliveryOptionsTypedDict = {
+                "client_tag": "alpha",
+                "attempt_count": 4,
+                "mode": "normal",
+                "labels": ["one"],
+            }
+            for bad in [
+                {"client_tag": "x"},
+                {"client_tag": "testvalue"},
+                {"client_tag": "123"},
+                {"attempt_count": 1},
+                {"attempt_count": 10},
+                {"attempt_count": 3},
+                {"mode": "slow"},
+                {"labels": []},
+                {"labels": ["a", "b", "c"]},
+            ]:
+                try:
+                    sdk.deployments.invoke(key="invalid", delivery_options={**options, **bad})
+                except ValidationError:
+                    continue
+                raise AssertionError(f"unvalidated request field {bad}")
+            assert not calls
+            headers = {"x-check": "evolution"}
+            result = sdk.deployments.invoke(key="demo", delivery_options=options, http_headers=headers)
+            assert isinstance(result.delivery_receipt, DeliveryOptions)
+            assert result.delivery_receipt.attempt_count == 4
+            try:
+                await sdk.deployments.invoke_async(
+                    key="invalid", delivery_options=DeliveryOptions(**options), http_headers=headers
+                )
+            except ResponseValidationError:
+                pass
+            else:
+                raise AssertionError("unvalidated response")
+            assert len(calls) == 2
             assert callable(sdk.agents.list)
             first: AgentsStatusResponse = sdk.agents.status(filter_string="a+b")
             assert isinstance(first, AgentsStatusResponse) and first.is_ready

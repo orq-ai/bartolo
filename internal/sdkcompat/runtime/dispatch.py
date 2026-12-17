@@ -1,13 +1,23 @@
-"""Dispatch generated bindings through the SDK's transport, hooks and codecs."""
+"""HTTPX transport for the generated synchronous and asynchronous services."""
 
+import asyncio
+import time
 from dataclasses import dataclass
 from typing import Any
 
-from . import models, utils
+import httpx
+
+from . import models
 from ._hooks import HookContext
 from .types import UNSET
-from .utils import eventstreaming, get_security_from_env
-from .utils.unmarshal_json_response import unmarshal_json_response
+from .utils import eventstreaming, template_url, match_response
+from .utils.headers import get_response_headers
+from .utils.queryparams import query_params
+from .utils.requestbodies import request_body
+from .utils.retries import Attempts
+from .utils.security import bearer
+from .utils.serializers import to_wire
+from .utils.unmarshal_json_response import unmarshal_json_response, validate
 
 
 @dataclass(frozen=True)
@@ -21,71 +31,39 @@ class Reply:
     required: bool = True
 
 
-def _prepare(
-    service,
-    op,
-    request,
-    asynchronous,
-    *,
-    server_url,
-    timeout_ms,
-    http_headers,
-    retries,
-    tags,
-    accept=None,
-    encode=None,
-    stream=False,
-):
-    config = service.sdk_configuration
-    url = server_url if server_url is not None else service._get_url(None, None)
+def _prepare(config, op, request, *, server_url, timeout_ms, http_headers, retries, body_key, accept=None):
+    base = server_url or config.get_server_details()[0]
+    values = to_wire(request) if request is not None and (op.get("pathParams") or op.get("query")) else {}
+    path = template_url(op["path"], {name: values[name] for name in op.get("pathParams", [])})
+    query = query_params(op.get("query", []), values)
+    body, headers = request_body(op, request, body_key)
+    headers["accept"] = op["accept"] if accept is None else getattr(accept, "value", accept)
+    headers["user-agent"] = config.user_agent
+    if not op.get("public"):
+        token = bearer(config.security)
+        if token:
+            headers["authorization"] = "Bearer " + token
+    if http_headers:
+        headers.update({k.lower(): v for k, v in http_headers.items()})
     if timeout_ms is None:
         timeout_ms = config.timeout_ms if config.timeout_ms is not None else op["timeout"]
-    if retries is UNSET:
-        retries = config.retry_config
-    retry = None
-    if isinstance(retries, utils.RetryConfig):
-        retry = (retries, ["429", "500", "502", "503", "504"])
-    security = None if op.get("public") else config.security
-    build = service._build_request_async if asynchronous else service._build_request
-    req = build(
+    kwargs = dict(
         method=op["method"],
-        path=op["path"],
-        base_url=url,
-        url_variables=None,
-        request=request,
-        request_body_required=op.get("required", False),
-        request_has_path_params=bool(op.get("pathParams")),
-        request_has_query_params=bool(op.get("query")),
-        user_agent_header="user-agent",
-        accept_header_value=op["accept"] if accept is None else accept.value,
-        http_headers=http_headers,
-        security=security,
-        timeout_ms=timeout_ms,
-        get_serialized_body=(lambda: encode(request)) if encode else None,
+        url=base.rstrip("/") + path,
+        headers=headers,
+        params=query,
+        timeout=timeout_ms / 1000 if timeout_ms else None,
+        **body,
     )
-    hook = HookContext(
-        config=config,
-        base_url=url or "",
-        operation_id=op["id"],
-        oauth2_scopes=None,
-        security_source=get_security_from_env(security, models.Security),
-        tags=tags,
-        extensions={},
-    )
-    return dict(
-        hook_ctx=hook,
-        request=req,
-        retry_config=retry,
-        stream=stream,
-        is_error_status_code=lambda code: 400 <= code < 600,
-    )
+    context = HookContext(config, base, op["id"], security_source=config.security, extensions={})
+    return kwargs, Attempts(config.retry_config if retries is UNSET else retries), context
 
 
 def _select(response, bindings):
     for binding in bindings:
-        if utils.match_response(response, binding.codes, binding.media):
+        if match_response(response, binding.codes, binding.media):
             return binding
-    return Reply("", "", "unexpected")
+    return Reply("", "", "default" if response.is_error else "unexpected")
 
 
 def _decode(service, response, binding, asynchronous):
@@ -106,19 +84,43 @@ def _decode(service, response, binding, asynchronous):
     if kind == "text":
         return response.text
     if kind == "default":
-        raise binding.wrapper("API error occurred", response, response.text)
+        raise models.APIDefaultError("API error occurred", response, response.text)
     if kind == "unexpected":
         raise models.APIDefaultError("Unexpected response received", response, response.text)
     value = unmarshal_json_response(binding.model, response)
     if kind == "error":
         raise binding.wrapper(value, response, response.text)
     if kind == "headers":
-        return binding.wrapper(result=value, headers=utils.get_response_headers(response.headers))
+        return binding.wrapper(result=value, headers=get_response_headers(response.headers))
     return value
 
 
 def call(service, op, request, bindings, **options):
-    response = service.do_request(**_prepare(service, op, request, False, **options))
+    config = service.sdk_configuration
+    kwargs, attempts, context = _prepare(config, op, request, **options)
+    client = config.client
+    stream = any(r.kind in ("stream", "raw") for r in bindings)
+    while True:
+        try:
+            response = client.send(
+                config._hooks.before_request(context, client.build_request(**kwargs)), stream=stream
+            )
+        except httpx.TransportError as error:
+            delay = attempts.next_delay(error)
+            if delay is None:
+                raise
+        else:
+            delay = attempts.next_delay(response)
+            if delay is None:
+                break
+            response.close()
+        time.sleep(delay)
+    if response.is_error:
+        response, error = config._hooks.after_error(context, response, None)
+        if error is not None:
+            raise error
+    else:
+        response = config._hooks.after_success(context, response)
     binding = _select(response, bindings)
     if binding.kind not in ("stream", "raw"):
         response.read()
@@ -126,7 +128,31 @@ def call(service, op, request, bindings, **options):
 
 
 async def call_async(service, op, request, bindings, **options):
-    response = await service.do_request_async(**_prepare(service, op, request, True, **options))
+    config = service.sdk_configuration
+    kwargs, attempts, context = _prepare(config, op, request, **options)
+    client = config.async_client
+    stream = any(r.kind in ("stream", "raw") for r in bindings)
+    while True:
+        try:
+            response = await client.send(
+                config._hooks.before_request(context, client.build_request(**kwargs)), stream=stream
+            )
+        except httpx.TransportError as error:
+            delay = attempts.next_delay(error)
+            if delay is None:
+                raise
+        else:
+            delay = attempts.next_delay(response)
+            if delay is None:
+                break
+            await response.aclose()
+        await asyncio.sleep(delay)
+    if response.is_error:
+        response, error = config._hooks.after_error(context, response, None)
+        if error is not None:
+            raise error
+    else:
+        response = config._hooks.after_success(context, response)
     binding = _select(response, bindings)
     if binding.kind not in ("stream", "raw"):
         await response.aread()

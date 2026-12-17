@@ -1,38 +1,24 @@
-        sync = client if client is not None else httpx.Client(follow_redirects=True)
-        asynchronous = async_client if async_client is not None else httpx.AsyncClient(follow_redirects=True)
-        if callable(api_key):
-            def security():
-                return models_.Security(api_key=api_key())
-        else:
-            security = None if api_key is None else models_.Security(api_key=api_key)
-        if server_url is not None and url_params is not None:
-            server_url = utils.template_url(server_url, url_params)
+    def __init__(
+        self,
+        api_key: Optional[Union[Optional[str], Callable[[], Optional[str]]]] = None,
+        server_idx: Optional[int] = None,
+        url_params: Optional[Dict[str, str]] = None,
+        server_url: Optional[str] = None,
+        client: Optional[HttpClient] = None,
+        async_client: Optional[AsyncHttpClient] = None,
+        retry_config: OptionalNullable[RetryConfig] = UNSET,
+        timeout_ms: Optional[int] = None,
+        debug_logger: Optional[Logger] = None,
+    ) -> None:
         config = SDKConfiguration(
-            client=sync, client_supplied=client is not None,
-            async_client=asynchronous, async_client_supplied=async_client is not None,
-            security=security, server_url=server_url, server_idx=server_idx,
-            retry_config=retry_config, timeout_ms=timeout_ms,
-            debug_logger=debug_logger or get_default_logger(),
+            api_key=api_key, server_url=server_url, server_idx=server_idx,
+            url_params=url_params, client=client, async_client=async_client,
+            retry_config=retry_config, timeout_ms=timeout_ms, debug_logger=debug_logger,
         )
-{{user_agent}}        super().__init__(config, parent_ref=self)
-        hooks = SDKHooks()
-        config.__dict__["_hooks"] = hooks
-        base, _ = config.get_server_details()
-        current, config.client = hooks.sdk_init(base, sync)
-        if current != base:
-            config.server_url = current
-        weakref.finalize(self, close_clients, config, config.client, config.client_supplied,
-                         config.async_client, config.async_client_supplied)
+        super().__init__(config)
 {{additions}}
     def dynamic_import(self, modname, retries=3):
-        for attempt in range(retries):
-            try:
-                return importlib.import_module(modname)
-            except KeyError:
-                sys.modules.pop(modname, None)
-                if attempt + 1 == retries:
-                    raise
-        raise KeyError(modname)
+        return import_module(modname)
 
     def __getattr__(self, name: str):
         if name not in self._sub_sdk_map:
@@ -50,16 +36,10 @@
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        config = self.sdk_configuration
-        if config.client is not None and not config.client_supplied:
-            config.client.close()
-            config.client = None
+        self.sdk_configuration.close()
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        config = self.sdk_configuration
-        if config.async_client is not None and not config.async_client_supplied:
-            await config.async_client.aclose()
-            config.async_client = None
+        await self.sdk_configuration.aclose()

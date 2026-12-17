@@ -1,4 +1,6 @@
-"""Add routes without editing any of the published operations or components."""
+"""Exercise new routes, nested models and validators using only the original naming profiles."""
+
+import json
 
 from pathlib import Path
 
@@ -44,4 +46,30 @@ for group, name in (
                     properties:
                       is_ready: {type: boolean}
 """)
+marker = '    InvokeDeploymentRequest:\n      type: "object"\n      properties:\n'
+assert src.count(marker) == 1
+options = """    DeliveryOptions:
+      type: object
+      required: [client_tag, attemptCount, mode]
+      properties:
+        client_tag: {type: string, minLength: 3, maxLength: 8, pattern: '^[a-z]+$'}
+        attemptCount: {type: integer, minimum: 2, maximum: 8, multipleOf: 2}
+        mode: {type: string, enum: [normal, fast]}
+        labels: {type: array, items: {type: string}, minItems: 1, maxItems: 2}
+"""
+src = src.replace(
+    marker, options + marker + '        delivery_options: {$ref: "#/components/schemas/DeliveryOptions"}\n'
+)
+before, invoke = src.split("\n  /v2/deployments/invoke:\n", 1)
+props = "                properties:\n"
+invoke = invoke.replace(
+    props, props + '                  delivery_receipt: {$ref: "#/components/schemas/DeliveryOptions"}\n', 1
+)
+src = before + "\n  /v2/deployments/invoke:\n" + invoke
 Path("extended.yaml").write_text(src.replace("\npaths:\n", "\npaths:\n" + "".join(ops), 1))
+
+config = Path(".bartolo.json")
+data = json.loads(config.read_text())
+for lang in ("typescript", "python"):
+    data["sdk"]["languages"][lang]["strict_validation"] = True
+config.write_text(json.dumps(data))

@@ -237,7 +237,7 @@ bartolo generate openapi.yaml
 python3 -m pip wheel --no-deps --wheel-dir dist ./sdk/python
 ```
 
-The [package guide](docs/sdk-packages.md) covers typed clients, sync and async Python methods, streaming, pagination and customization. To preserve the published Orq SDK signatures, models and integrations, [import a release contract](docs/sdk-packages.md#migrate-a-published-sdk) with `bartolo sdk lock`.
+The [package guide](docs/sdk-packages.md) covers typed clients, sync and async Python methods, streaming, pagination and customization. Bartolo generates models, runtime validators and HTTP transports from OpenAPI. To preserve published Orq SDK names and call signatures, [import a naming profile](docs/sdk-packages.md#migrate-a-published-sdk) once with `bartolo sdk lock`.
 
 ## Generation Targets
 

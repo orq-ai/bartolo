@@ -1,24 +1,18 @@
-// Package sdkcompat imports an existing SDK's public contract. It preserves
-// user-supplied model modules, codecs, hooks and low-level support code. API
-// service implementations and standalone endpoint functions are never assets.
+// Package sdkcompat preserves public SDK names across generator migrations.
+// All model definitions, validators and transport code are generated afresh.
 package sdkcompat
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"maps"
+	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/orq-ai/bartolo/internal/sdkclient"
@@ -34,31 +28,34 @@ var typescriptExtractor string
 //go:embed extract/python.py
 var pythonExtractor string
 
-const format = 1
+//go:embed extract/bind.py
+var nameBinder string
+
+const format = 2
 
 type Contract struct {
-	Format       int                 `json:"format"`
-	Language     string              `json:"language"`
-	Package      string              `json:"package"`
-	Distribution string              `json:"distribution,omitempty"`
-	Version      string              `json:"version"`
-	Client       string              `json:"client"`
-	Services     []service           `json:"services"`
-	Dependencies map[string]string   `json:"dependencies,omitempty"`
-	Peers        map[string]string   `json:"peers,omitempty"`
-	Requires     []string            `json:"requires,omitempty"`
-	Extras       map[string][]string `json:"extras,omitempty"`
-	Assets       map[string]string   `json:"assets"`
+	UserAgent        string              `json:"userAgent,omitempty"`
+	GeneratorVersion string              `json:"generatorVersion,omitempty"`
+	Format           int                 `json:"format"`
+	Language         string              `json:"language"`
+	Package          string              `json:"package"`
+	Distribution     string              `json:"distribution,omitempty"`
+	Version          string              `json:"version"`
+	Client           string              `json:"client"`
+	Services         []service           `json:"services"`
+	Dependencies     map[string]string   `json:"dependencies,omitempty"`
+	Peers            map[string]string   `json:"peers,omitempty"`
+	Requires         []string            `json:"requires,omitempty"`
+	Extras           map[string][]string `json:"extras,omitempty"`
+	Models           []projection        `json:"models"`
 }
 
 type service struct {
-	Name        string   `json:"name"`
-	Module      string   `json:"module"`
-	Group       []string `json:"group"`
-	Preamble    string   `json:"preamble"`
-	Constructor string   `json:"constructor,omitempty"`
-	Children    []child  `json:"children"`
-	Methods     []method `json:"methods"`
+	Name     string   `json:"name"`
+	Module   string   `json:"module"`
+	Group    []string `json:"group"`
+	Children []child  `json:"children"`
+	Methods  []method `json:"methods"`
 }
 
 type child struct {
@@ -68,43 +65,46 @@ type child struct {
 }
 
 type method struct {
-	Name       string     `json:"name"`
-	ID         string     `json:"id"`
-	Verb       string     `json:"verb"`
-	Route      string     `json:"route"`
-	Parameters string     `json:"parameters"`
-	Returns    string     `json:"returns"`
-	Arguments  []string   `json:"arguments,omitempty"`
-	TS         *tsBinding `json:"ts,omitempty"`
-	Py         *pyBinding `json:"py,omitempty"`
-	Shape      string     `json:"shape"`
+	Name      string     `json:"name"`
+	ID        string     `json:"id"`
+	Verb      string     `json:"verb"`
+	Route     string     `json:"route"`
+	Arguments []string   `json:"arguments,omitempty"`
+	TS        *tsBinding `json:"ts,omitempty"`
+	Py        *pyBinding `json:"py,omitempty"`
+	Shape     string     `json:"shape"`
 }
 
 type tsBinding struct {
-	Module      string   `json:"module"`
-	Preamble    string   `json:"preamble"`
-	Parameters  string   `json:"parameters"`
-	Returns     string   `json:"returns"`
-	Input       string   `json:"input"`
-	Schema      string   `json:"schema,omitempty"`
-	BodyKey     string   `json:"bodyKey,omitempty"`
-	FormJSON    []string `json:"formJSON,omitempty"`
-	HTTPMeta    bool     `json:"httpMeta,omitempty"`
-	Accept      string   `json:"accept"`
-	Matchers    []string `json:"matchers"`
-	ResultTypes []string `json:"resultTypes"`
+	Module      string       `json:"module"`
+	Request     string       `json:"request,omitempty"`
+	Optional    bool         `json:"optional,omitempty"`
+	Override    string       `json:"override,omitempty"`
+	AcceptNames []acceptName `json:"acceptNames,omitempty"`
+	BodyKey     string       `json:"bodyKey,omitempty"`
+	FormJSON    []string     `json:"formJSON,omitempty"`
+	Accept      string       `json:"accept"`
+	Results     []tsResult   `json:"results"`
+}
+
+type acceptName struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type tsResult struct {
+	Status string `json:"status"`
+	Media  string `json:"media"`
+	Model  string `json:"model,omitempty"`
 }
 
 type pyBinding struct {
-	AsyncReturns string     `json:"asyncReturns"`
-	Decorators   []string   `json:"decorators,omitempty"`
-	Request      string     `json:"request"`
-	Accept       string     `json:"accept"`
-	Override     bool       `json:"override,omitempty"`
-	Stream       bool       `json:"stream,omitempty"`
-	Body         []string   `json:"body,omitempty"`
-	Tags         []string   `json:"tags"`
-	Results      []pyResult `json:"results"`
+	Request  string              `json:"request,omitempty"`
+	Paths    map[string][]string `json:"paths,omitempty"`
+	Accept   string              `json:"accept"`
+	Override string              `json:"override,omitempty"`
+	Response string              `json:"response,omitempty"`
+	Results  []pyResult          `json:"results"`
 }
 
 type pyResult struct {
@@ -117,6 +117,7 @@ type pyResult struct {
 	Sentinel string `json:"sentinel,omitempty"`
 }
 
+var statusCode = regexp.MustCompile("^[1-5][0-9][0-9]$")
 var moduleName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 // Import writes a portable snapshot to a new directory. No source tree or
@@ -173,11 +174,33 @@ func Import(ctx context.Context, language, from, dest string, model *sdkmodel.Mo
 	if len(ops) != count {
 		return 0, fmt.Errorf("contract covers %d of %d operations, use the matching release schema", len(ops), count)
 	}
-	root, err := os.OpenRoot(from)
+	graph := makeCatalog(model, ops).graph()
+	var inventory struct {
+		Discovery json.RawMessage `json:"discovery"`
+	}
+	if err := json.Unmarshal(data, &inventory); err != nil {
+		return 0, err
+	}
+	graph["discovery"] = inventory.Discovery
+	graph["services"] = contract.Services
+	input, err := json.Marshal(graph)
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = root.Close() }()
+	bind := exec.CommandContext(ctx, "python3", "-I", "-c", nameBinder)
+	bind.Stdin = bytes.NewReader(input)
+	stderr.Reset()
+	bind.Stderr = &stderr
+	mapped, err := bind.Output()
+	if err != nil {
+		return 0, fmt.Errorf("match OpenAPI schemas: %w\n%s", err, strings.TrimSpace(stderr.String()))
+	}
+	if err := json.Unmarshal(mapped, &contract.Models); err != nil {
+		return 0, fmt.Errorf("read public names: %w", err)
+	}
+	if err := contract.checkModels(); err != nil {
+		return 0, err
+	}
 	parent := filepath.Dir(dest)
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return 0, err
@@ -187,54 +210,6 @@ func Import(ctx context.Context, language, from, dest string, model *sdkmodel.Mo
 		return 0, err
 	}
 	defer func() { _ = os.RemoveAll(temp) }()
-	contract.Assets = map[string]string{}
-	copyAsset := func(name string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" || d.Name() == "__pycache__" {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !contract.asset(name) {
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("refusing non-regular asset %s", name)
-		}
-		src, err := root.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		file := filepath.Join(temp, "assets", filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(file, src, 0644); err != nil {
-			return err
-		}
-		contract.Assets[name] = digest(src)
-		return nil
-	}
-	if err := fs.WalkDir(root.FS(), "src", copyAsset); err != nil {
-		return 0, err
-	}
-	// The npm distribution publishes the integration as ESM and omits the
-	// .mts sources. A full checkout takes precedence when both are present.
-	if language == sdkclient.TypeScript && contract.Assets["src/langchain/index.mts"] == "" {
-		if _, err := root.Stat("langchain/index.mjs"); err == nil {
-			if err := fs.WalkDir(root.FS(), "langchain", copyAsset); err != nil {
-				return 0, err
-			}
-		} else if !os.IsNotExist(err) {
-			return 0, err
-		}
-	}
-	if len(contract.Assets) == 0 {
-		return 0, fmt.Errorf("no model or support files in %q", from)
-	}
 	data, err = json.MarshalIndent(contract, "", "  ")
 	if err != nil {
 		return 0, err
@@ -248,8 +223,7 @@ func Import(ctx context.Context, language, from, dest string, model *sdkmodel.Mo
 	return len(ops), nil
 }
 
-// The imported bindings dispatch through the existing SDK's bearer-token
-// transport. Avoid guessing how to encode an unfamiliar vendor layout.
+// Restrict the migration importer to the wire conventions it understands.
 func supportedProfile(model *sdkmodel.Model, language string) error {
 	if language != sdkclient.TypeScript && language != sdkclient.Python {
 		return fmt.Errorf("sdk lock supports typescript and python")
@@ -290,10 +264,9 @@ func supportedProfile(model *sdkmodel.Model, language string) error {
 func (m method) validBinding(language string) bool {
 	if language == sdkclient.TypeScript {
 		return m.TS != nil && m.Py == nil && moduleName.MatchString(m.TS.Module) &&
-			len(m.TS.ResultTypes) == 2 && len(m.TS.Matchers) > 0
+			len(m.TS.Results) > 0
 	}
-	return m.Py != nil && m.TS == nil && len(m.Py.Results) > 0 &&
-		(len(m.Py.Body) == 0 || len(m.Py.Body) == 5)
+	return m.Py != nil && m.TS == nil && len(m.Py.Results) > 0 && len(m.Py.Paths) == len(m.Arguments)
 }
 
 func (c *Contract) check(language string) error {
@@ -326,11 +299,58 @@ func (c *Contract) check(language string) error {
 			if !m.validBinding(language) {
 				return fmt.Errorf("incomplete %s contract for %s", language, m.ID)
 			}
+			for _, arg := range m.Arguments {
+				if !moduleName.MatchString(arg) {
+					return fmt.Errorf("invalid argument %q for %s", arg, m.ID)
+				}
+			}
 			if m.TS != nil {
+				if m.TS.Override != "" && !moduleName.MatchString(m.TS.Override) {
+					return fmt.Errorf("invalid accept type on %s", m.ID)
+				}
+				for _, item := range m.TS.AcceptNames {
+					if !moduleName.MatchString(item.Name) {
+						return fmt.Errorf("invalid accept member %q", item.Name)
+					}
+				}
+				for _, res := range m.TS.Results {
+					if !statusCode.MatchString(res.Status) {
+						return fmt.Errorf("invalid status %q on %s", res.Status, m.ID)
+					}
+				}
 				if functions[m.TS.Module] {
 					return fmt.Errorf("duplicate TypeScript function module %q", m.TS.Module)
 				}
 				functions[m.TS.Module] = true
+			} else {
+				if m.Py.Override != "" && !moduleName.MatchString(m.Py.Override) {
+					return fmt.Errorf("invalid accept type on %s", m.ID)
+				}
+				for _, arg := range m.Arguments {
+					path, ok := m.Py.Paths[arg]
+					if !ok || len(path) > 2 {
+						return fmt.Errorf("invalid argument path for %s.%s", m.ID, arg)
+					}
+				}
+				for _, r := range m.Py.Results {
+					switch r.Kind {
+					case "json", "stream", "headers", "text", "raw", "empty", "error":
+					default:
+						return fmt.Errorf("unknown response binding %q on %s", r.Kind, m.ID)
+					}
+					codes, ok := r.Status.([]any)
+					if !ok {
+						codes = []any{r.Status}
+					}
+					if len(codes) == 0 {
+						return fmt.Errorf("missing status on %s", m.ID)
+					}
+					for _, code := range codes {
+						if !statusCode.MatchString(fmt.Sprint(code)) {
+							return fmt.Errorf("invalid response status on %s", m.ID)
+						}
+					}
+				}
 			}
 			methods++
 			names[m.Name] = true
@@ -342,55 +362,78 @@ func (c *Contract) check(language string) error {
 	return nil
 }
 
-func (c *Contract) asset(name string) bool {
-	if !fs.ValidPath(name) || !filepath.IsLocal(name) || strings.Contains(name, "\\") {
-		return false
+func (c *Contract) checkModels() error {
+	if len(c.Models) == 0 {
+		return fmt.Errorf("contract has no model names")
 	}
-	ext := path.Ext(name)
-	if c.Language == sdkclient.TypeScript {
-		if path.Dir(name) == "langchain" {
-			return ext == ".mjs" || strings.HasSuffix(name, ".d.mts")
+	seen := map[string]bool{}
+	for _, d := range c.Models {
+		if !moduleName.MatchString(d.File) || !moduleName.MatchString(d.Name) || seen[d.id()] {
+			return fmt.Errorf("invalid or duplicate model %q in %q", d.id(), d.File)
 		}
-		if ext != ".ts" && ext != ".mts" {
-			return false
+		seen[d.id()] = true
+		if (c.Language == sdkclient.TypeScript && d.Area != "components" && d.Area != "operations" && d.Area != "errors") || (c.Language == sdkclient.Python && d.Area != "") {
+			return fmt.Errorf("invalid model namespace %q", d.Area)
 		}
-		switch name {
-		case "src/core.ts", "src/index.ts", "src/node.ts", "src/sdk/index.ts":
-			return true
+		switch d.Role {
+		case "", "headers", "error":
+			if d.Origin == "" {
+				return fmt.Errorf("missing schema origin for %s", d.id())
+			}
+		case "alias", "file", "media", "runtime":
+		default:
+			return fmt.Errorf("unknown role %q for %s", d.Role, d.id())
 		}
-		for _, dir := range []string{"models", "types", "lib", "hooks", "langchain"} {
-			if strings.HasPrefix(name, "src/"+dir+"/") {
-				return true
+		if (d.Role == "headers" || d.Role == "error" || d.Role == "alias") && d.Target == "" {
+			return fmt.Errorf("missing target for %s", d.id())
+		}
+		for _, label := range d.Fields {
+			if label.Name != "" && !moduleName.MatchString(label.Name) {
+				return fmt.Errorf("invalid field label %q on %s", label.Name, d.id())
 			}
 		}
-		return false
-	}
-	base := "src/" + c.Package + "/"
-	if !strings.HasPrefix(name, base) {
-		return false
-	}
-	rel := strings.TrimPrefix(name, base)
-	if rel == "py.typed" {
-		return true
-	}
-	if ext != ".py" && ext != ".pyi" {
-		return false
-	}
-	switch rel {
-	case "__init__.py", "_version.py", "basesdk.py", "httpclient.py", "sdkconfiguration.py", "function_tools.py":
-		return true
-	}
-	for _, dir := range []string{"models", "types", "utils", "_hooks", "integrations", "langchain", "openai_agents_instrumentation", "traced"} {
-		if strings.HasPrefix(rel, dir+"/") {
-			return true
+		for _, name := range []string{d.To, d.From} {
+			if name != "" && !moduleName.MatchString(name) {
+				return fmt.Errorf("invalid model helper %q", name)
+			}
 		}
 	}
-	return false
-}
-
-func digest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	for _, d := range c.Models {
+		refs := append([]string{d.Target}, d.DictOrder...)
+		for _, f := range d.Fields {
+			refs = append(refs, f.Ref)
+		}
+		for _, a := range d.Cases {
+			refs = append(refs, a.Ref)
+		}
+		for _, ref := range refs {
+			if ref != "" && !seen[ref] {
+				return fmt.Errorf("unknown public type %q on %s", ref, d.id())
+			}
+		}
+	}
+	for _, s := range c.Services {
+		for _, m := range s.Methods {
+			var refs []string
+			if m.TS != nil {
+				refs = []string{m.TS.Request}
+				for _, r := range m.TS.Results {
+					refs = append(refs, r.Model)
+				}
+			} else if m.Py != nil {
+				refs = []string{m.Py.Request, m.Py.Response}
+				for _, r := range m.Py.Results {
+					refs = append(refs, r.Model, r.Wrapper)
+				}
+			}
+			for _, ref := range refs {
+				if ref != "" && !seen[ref] {
+					return fmt.Errorf("unknown public type %q on %s", ref, m.ID)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func Load(dir, language string) (*Contract, error) {
@@ -399,37 +442,19 @@ func Load(dir, language string) (*Contract, error) {
 		return nil, err
 	}
 	var contract Contract
-	if err := json.Unmarshal(data, &contract); err != nil {
-		return nil, err
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&contract); err != nil {
+		return nil, fmt.Errorf("invalid SDK naming contract (expected format %d): %w", format, err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return nil, fmt.Errorf("unexpected trailing data in SDK contract")
 	}
 	if err := contract.check(language); err != nil {
 		return nil, err
 	}
-	if len(contract.Assets) == 0 {
-		return nil, fmt.Errorf("SDK contract has no assets")
-	}
-	return &contract, nil
-}
-
-func (c *Contract) assets(dir string) (map[string][]byte, error) {
-	root, err := os.OpenRoot(filepath.Join(dir, "assets"))
-	if err != nil {
+	if err := contract.checkModels(); err != nil {
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
-	files := map[string][]byte{}
-	for _, name := range slices.Sorted(maps.Keys(c.Assets)) {
-		if !c.asset(name) {
-			return nil, fmt.Errorf("invalid compatibility asset %q", name)
-		}
-		data, err := root.ReadFile(name)
-		if err != nil {
-			return nil, err
-		}
-		if digest(data) != c.Assets[name] {
-			return nil, fmt.Errorf("%s differs from contract.json", name)
-		}
-		files[name] = data
-	}
-	return files, nil
+	return &contract, nil
 }

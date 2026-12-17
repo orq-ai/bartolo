@@ -1,9 +1,9 @@
 # Generate TypeScript and Python SDKs
 
-For a new package, Bartolo builds a client and its models directly from
-OpenAPI. To replace a published Orq package while keeping its imports,
-method signatures and model classes, [capture the release contract](#migrate-a-published-sdk)
-first. Both workflows produce installable packages in separate directories.
+Bartolo turns OpenAPI into installable clients, models, runtime validators
+and HTTP transports. For existing Orq consumers, [import the public
+names](#migrate-a-published-sdk) once to keep their imports and method
+signatures. Generation runs entirely inside the Bartolo binary.
 
 ## Start from OpenAPI
 
@@ -54,10 +54,11 @@ async function example(serverURL: string, apiKey: string) {
 }
 ```
 
-Models use TypeScript interfaces, literal types and unions. The runtime
-converts known field names and preserves unknown keys. It does no general
-runtime schema validation. Supply `fetch` to instrument requests or provide
-a transport. `APIError` exposes `status`, `headers` and `body`.
+Models use TypeScript interfaces, literal types and unions. Generated
+validators check requests, JSON responses and stream items. A validation
+failure raises `SDKValidationError` with the failing property path.
+Supply `fetch` to instrument requests or provide a transport. `APIError`
+exposes `status`, `headers` and `body`.
 
 ### Python
 
@@ -80,6 +81,12 @@ async def pages(server_url: str, api_key: str):
         async for page in sdk.widgets.list_pages_async(limit=20):
             print([item.id for item in page.data])
 ```
+
+Pydantic validates requests, responses and stream items. Both languages
+check required fields, primitive types, enum members, string lengths and
+patterns, numeric bounds, multiples, array lengths and nested values. They
+support a subset of JSON Schema. For example, the generators do not enforce
+every `format` or the exclusivity of overlapping `oneOf` branches.
 
 The fixture uses `x-sdk-python` to rename the create method. Pass `client`
 or `async_client` to bring your own HTTPX client. The caller retains
@@ -143,10 +150,9 @@ Save the following in `.bartolo.json` to customize the fixture.
 
 ## Migrate a published SDK
 
-An OpenAPI document does not record every historical model name, overload,
-validator, integration or positional argument. `sdk lock` imports the
-public bindings and support modules from a trusted source tree once. The
-importers target the Speakeasy layout used by
+Some historical names, method argument orders and module paths exist only
+in the released package. `sdk lock` reads a trusted release once to recover
+these choices. The importer supports the Speakeasy layout used by
 [orq-node v4.19.18](https://github.com/orq-ai/orq-node/tree/v4.19.18)
 and [orq-python v4.19.18](https://github.com/orq-ai/orq-python/tree/v4.19.18).
 The tested profile uses a single bearer scheme, path and query parameters,
@@ -161,6 +167,7 @@ directory or `NODE_PATH`, and `python3` must be 3.11 or newer.
 git clone --depth 1 --branch v4.19.18 https://github.com/orq-ai/orq-node.git reference/node
 git clone --depth 1 --branch v4.19.18 https://github.com/orq-ai/orq-python.git reference/python
 cmp reference/node/openapi.yaml reference/python/openapi.yaml
+cp reference/node/openapi.yaml openapi.yaml
 npm install --ignore-scripts --no-save typescript@5.9.3
 bartolo sdk lock reference/node/openapi.yaml --language typescript \
   --from reference/node --output locks/typescript
@@ -168,22 +175,28 @@ bartolo sdk lock reference/python/openapi.yaml --language python \
   --from reference/python --output locks/python
 ```
 
-Each new lock directory contains `contract.json` and `assets/`. Review
-and version both as source code in the SDK project. Only use sources you
-trust and have permission to redistribute. The lock includes code that
-will execute in the generated package. Checksums detect asset changes
-relative to the contract. They do not authenticate its origin.
+Review and version each `contract.json` in the SDK project. This is the
+only file in a format 2 lock. Recreate older format 1 locks from the
+matching release in a new directory. No previous SDK, interpreter or
+generator is required for subsequent builds of the source tree.
 
-- Import reads the source AST, captures signatures, model bindings,
-  request argument mappings and response codecs, and matches each
-  operation by HTTP verb and route.
-- The lock keeps existing model modules, Zod and Pydantic codecs, errors,
-  low-level transport, hooks and supported integrations. Keeping those
-  definitions preserves names and behavior that applications already use.
-- Bartolo generates the service classes, endpoint implementations and
-  standalone TypeScript functions. Subsequent generation only needs
-  Bartolo, the schema and the lock. The package has no dependency on the
-  previous SDK package or the Speakeasy generator.
+- The importers inspect syntax trees and match operations by HTTP verb
+  and route. They map public type names to schema locations. The profile
+  records names, argument layout, response selection, aliases, helper
+  names, package metadata and dependencies. It contains no executable
+  source or model definitions.
+- Bartolo uses the current OpenAPI document to generate the model classes,
+  typed dictionaries, unions, enums, validation rules, serializers and
+  HTTP calls. It emits its own Fetch and HTTPX runtimes, including hooks,
+  typed errors, retries and streaming support.
+- The TypeScript package exposes Zod schemas and the Python package
+  exposes Pydantic models. The defaults preserve the release's permissive
+  treatment of lengths, patterns and numeric bounds. Set
+  `"strict_validation": true` in either language block to enforce these
+  constraints. Test existing application payloads before enabling it.
+- By default a migrated client retains published version constants and
+  its original user agent for compatibility. Override `user_agent` at
+  the SDK or language level to identify a new release.
 
 Enable both locks in `.bartolo.json`.
 
@@ -200,7 +213,7 @@ Enable both locks in `.bartolo.json`.
 ```
 
 ```sh
-bartolo sdk generate reference/node/openapi.yaml
+bartolo sdk generate openapi.yaml
 (cd sdk/typescript && npm install --ignore-scripts && npm run build)
 python3 -m pip wheel --no-deps --wheel-dir dist ./sdk/python
 ```
@@ -209,8 +222,24 @@ To select one lock for a single run, pass `--language typescript --lock
 locks/typescript` or `--language python --lock locks/python`. The lock
 pins package identity, client name and published operations. Omit
 `sdk.operations` and `type_names`. Published methods retain their original
-retry APIs and use the locked transport. Set retry policy at runtime.
-The native `retries` setting applies to newly generated operations.
+retry APIs. Set retry policy at runtime. The native `retries` setting
+applies to newly generated operations.
+
+### Keep application extensions
+
+The commands above create standalone clients. A full Orq release also
+ships Orq's own hooks and integrations. Keep these files in the SDK
+repository. Bartolo creates hook registration and global hook files
+once and leaves subsequent edits intact. When moving to a fresh tree,
+bring over the application files after the first generation.
+
+- Node uses `src/hooks/global.ts` and the optional `langchain/` modules.
+- Under `src/orq_ai_sdk/`, Python uses `_hooks/globalhook.py`,
+  `function_tools.py`, `traced/`, `integrations/`, `langchain/` and
+  `openai_agents_instrumentation/`.
+
+The [compatibility job](../sdk-tests/compatibility.sh) shows how the
+release assembles these files, regenerates, packs and installs each client.
 
 ### Evolve a locked client
 
@@ -219,13 +248,16 @@ service path. New model types live under `additional/models.js` for Node or
 `additional.models` for Python. A conflicting method or group name stops
 generation. Resolve the collision with an SDK annotation on the new route.
 
-A removed route or a changed fingerprint of an existing operation, including
-nested model changes, stops generation before writing. Run
-`bartolo sdk diff release.yaml next.yaml --fail-on-breaking`, review affected
-bindings and codecs, and regenerate in a fresh directory. Even an additive
-field in a locked model needs review. Reimport a matching baseline when
-adopting a new published contract. Updating a fingerprint alone cannot make
-an old codec understand a new wire format.
+Changes to fields, constraints and nested models flow into generated
+types and validators. A new field on a flattened Python request becomes
+a keyword argument. Run `bartolo sdk diff release.yaml next.yaml
+--fail-on-breaking` to catch incompatible schema edits before release.
+
+A missing published route or schema, changed authentication requirements
+or changes to the parameter or response layout can invalidate a public
+call binding. Bartolo stops before writing in these cases. Review the
+affected public signatures and version the changes with the SDK.
+Always run the consumer checks before replacing a package.
 
 ### Verify replacement candidates
 
@@ -241,6 +273,8 @@ It compares the eager and lazy Node classes, standalone functions, exported
 declarations, runtime model symbols, Python signatures, field aliases and
 model exports. It replays success and error responses through both versions,
 runs unchanged consumers against a loopback HTTP server, and then generates
-four extra routes. The checks cover the stable SDK surface. They do not
+four extra routes and a new nested model on an existing operation. It checks
+invalid inputs before sending a request and invalid responses during
+decoding, using the original naming profiles. The checks cover the stable SDK surface. They do not
 publish packages, contact a production API, exercise every input combination
 or certify the behavior of third-party integrations.

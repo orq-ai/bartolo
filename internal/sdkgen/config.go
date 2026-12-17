@@ -46,12 +46,13 @@ type Languages struct {
 // import package can have a different name from its published distribution.
 type PackageConfig struct {
 	Settings
-	Package      string            `json:"package,omitempty"`
-	Distribution string            `json:"distribution,omitempty"`
-	Lock         string            `json:"lock,omitempty"`
-	Version      string            `json:"version,omitempty"`
-	Output       string            `json:"output,omitempty"`
-	TypeNames    map[string]string `json:"type_names,omitempty"`
+	StrictValidation bool              `json:"strict_validation,omitempty"`
+	Package          string            `json:"package,omitempty"`
+	Distribution     string            `json:"distribution,omitempty"`
+	Lock             string            `json:"lock,omitempty"`
+	Version          string            `json:"version,omitempty"`
+	Output           string            `json:"output,omitempty"`
+	TypeNames        map[string]string `json:"type_names,omitempty"`
 }
 
 func (l *Languages) Enabled() []string {
@@ -320,7 +321,8 @@ func (c *Config) prepareLanguage(app string, doc *openapi3.T, lang string) (*Pla
 		p := c.Languages.PackageConfig(lang)
 		names, output = p.TypeNames, p.Output
 	}
-	model, err := sdkmodel.Build(doc, sdkmodel.Options{Names: names})
+	preserve := lang != "go" && c.Languages.PackageConfig(lang).Lock != ""
+	model, err := sdkmodel.Build(doc, sdkmodel.Options{Names: names, PreserveShapes: preserve})
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +350,8 @@ func (c *Config) prepareLanguage(app string, doc *openapi3.T, lang string) (*Pla
 			opts.Version = cmp.Or(p.Version, contract.Version)
 			// A locked package already has a published user agent.
 			opts.UserAgent = cmp.Or(p.UserAgent, c.UserAgent)
-			plan.files, err = contract.Render(p.Lock, model, opts)
+			opts.StrictValidation = p.StrictValidation
+			plan.files, err = contract.Render(model, opts)
 		} else {
 			plan.files, err = sdkclient.Render(model, opts)
 		}

@@ -1,0 +1,18 @@
+import type { HTTPClient } from "./http.js";
+import type { RetryConfig } from "./retries.js";
+
+export type SDKOptions = {
+  apiKey?: string | (() => Promise<string>);
+  httpClient?: HTTPClient;
+  serverIdx?: number;
+  serverURL?: string;
+  userAgent?: string;
+  retryConfig?: RetryConfig;
+  timeoutMs?: number;
+  debugLogger?: { log(...args: unknown[]): void };
+};
+export function serverURLFromOptions(options: SDKOptions): URL | null {
+  const url = options.serverURL || ServerList[options.serverIdx ?? 0];
+  if (url === undefined) throw new RangeError("Invalid server index");
+  return url ? new URL(url) : null;
+}

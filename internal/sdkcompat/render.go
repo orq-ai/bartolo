@@ -12,19 +12,31 @@ import (
 	"github.com/orq-ai/bartolo/internal/sdkmodel"
 )
 
-// Fingerprint the entire reachable type graph once per operation, including
-// nested models and union variants. Ignore descriptions and API versions.
-// A stale model codec must never silently handle a changed wire contract.
+// Pin the pieces that select a published call signature and response parser.
+// Bodies, fields, validations and defaults come from the current schema.
 func shape(model *sdkmodel.Model, op *sdkmodel.Operation) string {
-	part := subset(model, []*sdkmodel.Operation{op})
-	for i, t := range part.Types {
-		clone := *t
-		clone.Input, clone.Output = false, false
-		part.Types[i] = &clone
-	}
 	sum := sha256.New()
-	part.Dump(sum)
-	_ = json.NewEncoder(sum).Encode(op.Security)
+	write := func(values ...any) { _, _ = sum.Write([]byte(literal(values))) }
+	write(op.Security, op.Public)
+	for _, scheme := range model.Security {
+		write(scheme.Name, scheme.Type, scheme.Scheme, scheme.In, scheme.ParamName)
+	}
+	for _, p := range op.Params {
+		write(p.In, p.Name, p.SDKName, p.Required, p.Style, p.Explode)
+	}
+	content := func(contents []*sdkmodel.Content) {
+		for _, c := range contents {
+			write(c.MediaType, c.Encoding, c.Envelope, c.Sentinel)
+		}
+	}
+	if op.Body != nil {
+		write("body", op.Body.Required)
+		content(op.Body.Contents)
+	}
+	for _, r := range op.Responses {
+		write("response", r.Status)
+		content(r.Contents)
+	}
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
@@ -102,7 +114,7 @@ func (c *Contract) bind(model *sdkmodel.Model, capture bool) (routes, error) {
 			if capture {
 				m.Shape = shape(model, op)
 			} else if m.Shape != shape(model, op) {
-				return nil, fmt.Errorf("wire contract changed for %s.%s (%s), review the model bindings before regenerating", service.Name, m.Name, key)
+				return nil, fmt.Errorf("operation layout changed for %s.%s (%s), review the published call bindings before regenerating", service.Name, m.Name, key)
 			}
 			locked[key] = op
 		}
@@ -148,7 +160,6 @@ func describe(op *sdkmodel.Operation, m method, opts sdkclient.Options) endpoint
 		e.Accept = m.TS.Accept
 		e.UserAgent = opts.UserAgent
 		e.FormJSON = m.TS.FormJSON
-		e.HTTPMeta = m.TS.HTTPMeta
 	} else {
 		e.Accept = m.Py.Accept
 	}
@@ -176,8 +187,7 @@ func describe(op *sdkmodel.Operation, m method, opts sdkclient.Options) endpoint
 }
 
 // Render regenerates every service and operation from the matched schema.
-// Only the opt-in migration profile needs the original project's assets.
-func (c *Contract) Render(dir string, model *sdkmodel.Model, o sdkclient.Options) (map[string][]byte, error) {
+func (c *Contract) Render(model *sdkmodel.Model, o sdkclient.Options) (map[string][]byte, error) {
 	if err := o.Check(); err != nil {
 		return nil, err
 	}
@@ -185,8 +195,17 @@ func (c *Contract) Render(dir string, model *sdkmodel.Model, o sdkclient.Options
 	if err != nil {
 		return nil, err
 	}
-	files, err := c.assets(dir)
+	names, err := c.symbols(model, ops)
 	if err != nil {
+		return nil, err
+	}
+	names.strict = o.StrictValidation
+	files := map[string][]byte{}
+	if c.Language == sdkclient.TypeScript {
+		if err := names.typescriptModels(files, c); err != nil {
+			return nil, err
+		}
+	} else if err := names.pythonModels(files, c); err != nil {
 		return nil, err
 	}
 	extra, err := c.additions(files, model, ops, o)
@@ -194,9 +213,13 @@ func (c *Contract) Render(dir string, model *sdkmodel.Model, o sdkclient.Options
 		return nil, err
 	}
 	if c.Language == sdkclient.TypeScript {
-		c.typescript(files, ops, o, extra)
+		if err := c.typescript(files, names, model, o, extra); err != nil {
+			return nil, err
+		}
 	} else {
-		c.python(files, ops, o, extra)
+		if err := c.python(files, names, model, o, extra); err != nil {
+			return nil, err
+		}
 	}
 	return files, nil
 }

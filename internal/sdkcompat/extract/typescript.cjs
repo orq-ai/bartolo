@@ -7,7 +7,8 @@ const root = process.argv[2];
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 
 function parse(file) {
-  if (!/^(sdk|funcs)\/[a-zA-Z_]\w*\.ts$/.test(file)) throw Error("Invalid SDK module " + file);
+  if (!/^(sdk|funcs|lib|models\/(?:components|operations|errors))\/[a-zA-Z_]\w*\.ts$/.test(file))
+    throw Error("Invalid SDK module " + file);
   const full = path.join(root, "src", file);
   const source = ts.createSourceFile(file, fs.readFileSync(full, "utf8"), ts.ScriptTarget.Latest, true);
   if (source.parseDiagnostics.length) throw Error("Cannot parse " + full);
@@ -15,14 +16,6 @@ function parse(file) {
 }
 
 const text = (node) => node.getText();
-const signature = (node) => node.parameters.map(text).join(", ");
-const declarations = (source) =>
-  source.statements
-    .filter(
-      (node) => ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isEnumDeclaration(node),
-    )
-    .map(text)
-    .join("\n");
 function visit(node, visitor) {
   visitor(node);
   ts.forEachChild(node, (child) => visit(child, visitor));
@@ -66,22 +59,32 @@ function readFunction(module) {
     throw Error("Unsupported response binding in " + module);
   }
 
-  // Capture the codec and argument mapping only. The new implementation
-  // constructs URLs, parameters, headers, requests and retries from OpenAPI.
-  let input = "undefined",
-    schema = "";
-  if (vars.parsed) {
-    const [arg, parser] = vars.parsed.arguments;
-    input = text(arg) === "input" ? text(vars.input) : text(arg);
-    if (
-      !ts.isArrowFunction(parser) ||
-      !ts.isCallExpression(parser.body) ||
-      !text(parser.body.expression).endsWith(".parse")
-    ) {
-      throw Error("Unsupported outbound codec in " + module);
+  const schema = vars.parsed ? text(vars.parsed.arguments[1]).replace(/\s/g, "") : "";
+  const requestName = schema.match(/([\w.]+)\$outboundSchema/)?.[1];
+  if (vars.parsed && !requestName) throw Error("Unsupported request model in " + module);
+  const results = [];
+  for (const call of match.arguments) {
+    const kind = call.expression.name.text;
+    if (kind === "fail") continue;
+    const [status, parser, options] = call.arguments;
+    const opts = options ? members(options) : {};
+    const symbol = text(parser)
+      .replace(/\s/g, "")
+      .match(/([\w.]+)\$inboundSchema/)?.[1];
+    const codes = ts.isArrayLiteralExpression(status) ? status.elements : [status];
+    for (const code of codes) {
+      if (!ts.isNumericLiteral(code)) throw Error("Unsupported response status in " + module);
+      const media = opts.ctype
+        ? string(opts.ctype)
+        : kind === "sse"
+          ? "text/event-stream"
+          : kind === "nil"
+            ? ""
+            : "application/json";
+      results.push({ status: code.text, media, model: kind === "nil" ? undefined : symbol });
     }
-    schema = text(parser.body.expression.expression);
   }
+  const override = file.statements.find(ts.isEnumDeclaration);
   let bodyKey = "";
   if (vars.body && vars.body.kind !== ts.SyntaxKind.NullKeyword && !ts.isNewExpression(vars.body)) {
     const body = ts.isConditionalExpression(vars.body) ? vars.body.whenFalse : vars.body;
@@ -100,17 +103,14 @@ function readFunction(module) {
     route,
     ts: {
       module,
-      preamble: declarations(file),
-      parameters: signature(fn),
-      returns: text(fn.type),
-      input,
-      schema,
+      request: requestName,
+      optional: !!fn.parameters[1]?.questionToken && fn.parameters[1].name.text === "request",
+      override: override?.name.text,
+      acceptNames: override?.members.map((m) => ({ name: m.name.text, value: string(m.initializer) })),
       bodyKey,
       formJSON,
-      httpMeta: !!vars.responseFields,
       accept: string(ts.isBinaryExpression(accept) ? accept.right : accept),
-      matchers: match.arguments.map(text),
-      resultTypes: match.typeArguments.map(text),
+      results,
     },
   };
 }
@@ -129,7 +129,6 @@ function walk(module, group) {
     module,
     group,
     name: cls.name.text,
-    preamble: declarations(file),
     children: [],
     methods: [],
   };
@@ -151,14 +150,83 @@ function walk(module, group) {
       service.methods.push({
         ...binding,
         name: m.name.text,
-        parameters: signature(m),
-        returns: text(m.type),
-        arguments: call.arguments.map(text),
+        arguments: call.arguments.slice(1, -1).map(text),
       });
     }
   }
 }
 
+// Produce an in-memory symbol graph. The importer discards the shapes after
+// matching field, alias, enum and union names to their OpenAPI origins.
+function shape(n) {
+  if (ts.isTypeLiteralNode(n)) {
+    if (n.members.length === 1 && ts.isIndexSignatureDeclaration(n.members[0]))
+      return ["map", shape(n.members[0].type)];
+    return Object.fromEntries(
+      n.members.map((f) => [f.name?.text ?? "*", [!!f.questionToken, shape(f.type)]]),
+    );
+  }
+  if (ts.isUnionTypeNode(n)) return ["or", ...n.types.map(shape)];
+  if (ts.isArrayTypeNode(n)) return ["Array", shape(n.elementType)];
+  if (ts.isTypeReferenceNode(n)) return [text(n.typeName), ...(n.typeArguments ?? []).map(shape)];
+  if (ts.isParenthesizedTypeNode(n)) return shape(n.type);
+  if (ts.isIntersectionTypeNode(n)) {
+    const [branch, discriminator] = n.types;
+    return ["tag", shape(branch), discriminator.members[0].name.text];
+  }
+  if (ts.isLiteralTypeNode(n) && ts.isStringLiteral(n.literal)) return JSON.stringify(n.literal.text);
+  return text(n);
+}
+
+function scanModels() {
+  const result = {};
+  for (const area of ["components", "operations", "errors"]) {
+    const dir = "models/" + area + "/";
+    const index = parse(dir + "index.ts");
+    for (const exp of index.statements) {
+      if (!ts.isExportDeclaration(exp)) continue;
+      const file = string(exp.moduleSpecifier).replace(/^\.\//, "").replace(/\.js$/, "");
+      function entry(name) {
+        return (result[area + "." + name] ??= { area, file, name });
+      }
+      for (const node of parse(dir + file + ".ts").statements) {
+        if (!node.modifiers?.some((t) => t.kind === ts.SyntaxKind.ExportKeyword)) continue;
+        if (ts.isTypeAliasDeclaration(node)) {
+          const [name, suffix] = node.name.text.split("$");
+          if (suffix === "Outbound") entry(name).wire = true;
+          else entry(name).type = shape(node.type);
+        } else if (ts.isClassDeclaration(node)) {
+          entry(node.name.text).type = "class";
+        } else if (ts.isVariableStatement(node)) {
+          for (const decl of node.declarationList.declarations) {
+            const [name, suffix] = decl.name.text.split("$");
+            if (suffix === "inboundSchema") entry(name).in = true;
+            else if (suffix === "outboundSchema") entry(name).out = true;
+            else {
+              const obj = ts.isAsExpression(decl.initializer)
+                ? decl.initializer.expression
+                : decl.initializer;
+              entry(name).members = Object.fromEntries(
+                obj.properties.map((p) => [JSON.parse(text(p.initializer)), p.name.text]),
+              );
+            }
+          }
+        } else if (ts.isFunctionDeclaration(node)) {
+          const name = node.name.text;
+          if (name.endsWith("FromJSON")) entry(text(node.type.typeArguments[0])).from = name;
+          else if (name.endsWith("ToJSON")) entry(text(node.parameters[0].type)).to = name;
+        }
+      }
+    }
+  }
+  return result;
+}
+
+const metadata = parse("lib/config.ts")
+  .statements.filter(ts.isVariableStatement)
+  .flatMap((stmt) => [...stmt.declarationList.declarations])
+  .find((n) => n.name.text === "SDK_METADATA");
+const headers = members(metadata.initializer.expression ?? metadata.initializer);
 walk("sdk", []);
 process.stdout.write(
   JSON.stringify({
@@ -167,6 +235,9 @@ process.stdout.write(
     version: pkg.version,
     client: services[0].name,
     services,
+    discovery: scanModels(),
+    userAgent: string(headers.userAgent),
+    generatorVersion: string(headers.genVersion),
     dependencies: pkg.dependencies,
     peers: pkg.peerDependencies,
   }),

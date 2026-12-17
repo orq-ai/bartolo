@@ -1,6 +1,7 @@
 package sdkcompat
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,17 +34,16 @@ func sampleModel() (*sdkmodel.Model, *Contract) {
 	return model, contract
 }
 
-func TestLockPinsReachableModelsAndRoutes(t *testing.T) {
+func TestLockPinsOperationLayouts(t *testing.T) {
 	for name, edit := range map[string]func(*sdkmodel.Model){
 		"removed": func(m *sdkmodel.Model) { m.Operations = nil },
 		"ignored": func(m *sdkmodel.Model) {
 			m.Operations[0].Overrides = map[string]sdkmodel.Override{"typescript": {Ignore: true}}
 		},
 		"renamed parameter": func(m *sdkmodel.Model) { m.Operations[0].Params[0].SDKName = "node_id" },
-		"nested field":      func(m *sdkmodel.Model) { m.Types[0].Fields[0].Type.Type.Kind = sdkmodel.KindString },
-		"nullable":          func(m *sdkmodel.Model) { m.Types[1].Fields[0].Type.Nullable = false },
-		"security":          func(m *sdkmodel.Model) { m.Operations[0].Security = []sdkmodel.SecurityRequirement{{"token": nil}} },
-		"status":            func(m *sdkmodel.Model) { m.Operations[0].Responses[0].Status = "201" },
+
+		"security": func(m *sdkmodel.Model) { m.Operations[0].Security = []sdkmodel.SecurityRequirement{{"token": nil}} },
+		"status":   func(m *sdkmodel.Model) { m.Operations[0].Responses[0].Status = "201" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			model, contract := sampleModel()
@@ -65,6 +65,8 @@ func TestLockAllowsAdditionsAndDescriptionChanges(t *testing.T) {
 	}
 	model.Operations[0].Summary = "Updated description"
 	model.Types[0].Input = true
+	model.Types[0].Fields[0].Type.Type.Kind = sdkmodel.KindString
+	model.Types[1].Fields[0].Type.Nullable = false
 	model.Types = append(model.Types, &sdkmodel.Type{Name: "Unrelated", Kind: sdkmodel.KindObject})
 	model.Operations = append(model.Operations, &sdkmodel.Operation{
 		ID: "add", Method: "POST", Path: "/nodes", Group: []string{"nodes"}, Name: "add",
@@ -89,7 +91,7 @@ func TestLockAllowsAdditionsAndDescriptionChanges(t *testing.T) {
 		t.Errorf("expected only the new operation's model graph, got %s", code)
 	}
 	if !model.Types[0].Input || !model.Types[1].Output {
-		t.Error("computing model fingerprints mutated the shared model")
+		t.Error("computing operation fingerprints mutated the shared model")
 	}
 }
 
@@ -109,28 +111,68 @@ func TestAdditionsCannotShadowPublishedSymbols(t *testing.T) {
 	}
 }
 
-func TestAssetBoundaryAndChecksums(t *testing.T) {
-	c := &Contract{Language: sdkclient.TypeScript, Package: "demo"}
-	for _, name := range []string{"../secret.ts", "src/lib/../../secret.ts", "src/lib/a.js", "src/sdk/sdk.ts", "src/funcs/list.ts", "src/models/../sdk/client.ts"} {
-		if c.asset(name) {
-			t.Errorf("invalid asset %q", name)
+func TestInvalidModelNames(t *testing.T) {
+	for _, name := range []string{"../secret", "models/foo", "index.ts", "a-b", "\\.."} {
+		c := &Contract{Language: sdkclient.TypeScript, Models: []projection{{Area: "components", File: name, Name: "Example"}}}
+		if err := c.checkModels(); err == nil {
+			t.Errorf("accepted model module %q", name)
 		}
 	}
+}
+
+func TestNoSourceInNamingProfile(t *testing.T) {
 	dir := t.TempDir()
-	path := "src/models/record.ts"
-	c.Assets = map[string]string{path: digest([]byte("export interface R {}"))}
-	file := filepath.Join(dir, "assets", path)
-	if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
-		t.Fatal(err)
+	for _, data := range []string{
+		`{"format":1,"assets":{"payload":"unexpected"}}`,
+		`{"format":2,"models":[],"preamble":"unexpected"}`,
+		`{"format":2} {"format":2}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "contract.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(dir, sdkclient.TypeScript); err == nil ||
+			!strings.Contains(err.Error(), "unknown field") && !strings.Contains(err.Error(), "trailing data") {
+			t.Errorf("unexpected result for %q: %v", data, err)
+		}
 	}
-	if err := os.WriteFile(file, []byte("changed"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.assets(dir); err == nil || !strings.Contains(err.Error(), "differs") {
-		t.Fatalf("changed asset was not detected: %v", err)
-	}
-	c.Language = sdkclient.Python
-	if !c.asset("src/demo/models/__init__.py") || c.asset("src/demo/sdk.py") || c.asset("src/demo/agents.py") || c.asset("src/other/models/__init__.py") {
-		t.Fatal("Python asset allowlist does not isolate package support code")
+}
+
+func TestModelEvolution(t *testing.T) {
+	for _, lang := range []string{sdkclient.TypeScript, sdkclient.Python} {
+		t.Run(lang, func(t *testing.T) {
+			model, c := sampleModel()
+			node, child := model.Types[1], model.Types[0]
+			node.Origin, child.Origin = "#/components/schemas/Node", "#/components/schemas/Child"
+			child.Fields[0].Name = "isAvailable"
+			c.Language = lang
+			d := projection{Origin: node.Origin, Name: "Published", File: "published"}
+			if lang == sdkclient.TypeScript {
+				d.Area, d.In = "components", true
+			} else {
+				d.Typed = true
+			}
+			c.Models = []projection{d}
+			before, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := c.symbols(model, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(g.models) != 2 || g.models[1].Name != "Child" || g.models[0].Fields["data"].Ref != g.models[1].id() {
+				t.Fatal("new nested model missing from the generated references")
+			}
+			if lang == sdkclient.Python && g.models[1].Fields["isAvailable"].Alias != "isAvailable" {
+				t.Fatal("new field lost its wire alias")
+			}
+			if after, err := json.Marshal(c); err != nil || string(before) != string(after) {
+				t.Fatal("rendering changed the imported names")
+			}
+			child.Fields = append(child.Fields, &sdkmodel.Field{Name: "is_available", Type: child.Fields[0].Type})
+			if _, err := c.symbols(model, nil); err == nil || !strings.Contains(err.Error(), "both map") {
+				t.Fatalf("ambiguous field mapping not rejected: %v", err)
+			}
+		})
 	}
 }

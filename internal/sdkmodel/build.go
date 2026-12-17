@@ -16,6 +16,9 @@ type Options struct {
 	// file. A type whose origin is listed gets that name whatever it would be
 	// called otherwise.
 	Names map[string]string
+	// PreserveShapes retains independently named branches and empty objects
+	// when a published SDK exposes them as distinct public declarations.
+	PreserveShapes bool
 }
 
 // Load parses an OpenAPI document for Build. It records where each element
@@ -34,13 +37,14 @@ func Build(doc *openapi3.T, opts Options) (*Model, error) {
 		return nil, err
 	}
 	b := &builder{
-		doc:        doc,
-		names:      names,
-		model:      &Model{},
-		components: map[string]*Type{},
-		active:     map[*openapi3.Schema]*Type{},
-		resolved:   map[string]Ref{},
-		anyType:    &Type{Kind: KindAny},
+		preserveShapes: opts.PreserveShapes,
+		doc:            doc,
+		names:          names,
+		model:          &Model{},
+		components:     map[string]*Type{},
+		active:         map[*openapi3.Schema]*Type{},
+		resolved:       map[string]Ref{},
+		anyType:        &Type{Kind: KindAny},
 	}
 	b.describe()
 	b.buildComponents()
@@ -62,9 +66,10 @@ func (m *Model) Names() map[string]string {
 }
 
 type builder struct {
-	doc   *openapi3.T
-	names *namer
-	model *Model
+	preserveShapes bool
+	doc            *openapi3.T
+	names          *namer
+	model          *Model
 	// components holds the type of each referenced component, by $ref. It is
 	// filled in before the component is built so a recursive reference finds
 	// it; resolved holds the finished reference.
@@ -196,6 +201,8 @@ func (b *builder) schema(s *openapi3.Schema, l loc, shell *Type) Ref {
 
 	var out Ref
 	switch {
+	case b.preserveShapes && len(s.Properties) > 0 && len(s.OneOf)+len(s.AnyOf) > 0:
+		out = b.union(s, l, shell)
 	case len(s.AllOf) > 0:
 		out = b.allOf(s, l, shell)
 	case len(s.OneOf)+len(s.AnyOf) > 0:
@@ -206,7 +213,29 @@ func (b *builder) schema(s *openapi3.Schema, l loc, shell *Type) Ref {
 		out = b.typed(s, l, shell)
 	}
 	out.Nullable = out.Nullable || null
+	if out.Type == shell {
+		shell.Constraints = constraints(s)
+		if shell.Origin == "" && b.preserveShapes {
+			shell.Origin = l.origin
+		}
+	}
 	return out
+}
+
+func constraints(s *openapi3.Schema) Constraints {
+	c := Constraints{Minimum: s.Min, Maximum: s.Max, MultipleOf: s.MultipleOf, Pattern: s.Pattern,
+		MinLength: s.MinLength, MaxLength: s.MaxLength, MinItems: s.MinItems, MaxItems: s.MaxItems}
+	if s.ExclusiveMin.Value != nil {
+		c.Minimum, c.ExclusiveMin = s.ExclusiveMin.Value, true
+	} else if s.ExclusiveMin.Bool != nil {
+		c.ExclusiveMin = *s.ExclusiveMin.Bool
+	}
+	if s.ExclusiveMax.Value != nil {
+		c.Maximum, c.ExclusiveMax = s.ExclusiveMax.Value, true
+	} else if s.ExclusiveMax.Bool != nil {
+		c.ExclusiveMax = *s.ExclusiveMax.Bool
+	}
+	return c
 }
 
 // declare makes shell a declared type of the given kind at l and registers it.
@@ -331,7 +360,7 @@ func (b *builder) allOf(s *openapi3.Schema, l loc, shell *Type) Ref {
 			at++
 			only = i
 		}
-		if at == 1 {
+		if at == 1 && (!b.preserveShapes || len(s.Required) == 0) {
 			return b.ref(s.AllOf[only], l.through("allOf", strconv.Itoa(only)))
 		}
 	}
@@ -347,7 +376,20 @@ func (b *builder) union(s *openapi3.Schema, l loc, shell *Type) Ref {
 	} else if len(s.AnyOf) > 0 {
 		b.warn("%s: has both oneOf and anyOf; anyOf is ignored", l.origin)
 	}
-	if len(s.Properties) > 0 {
+	if len(s.Properties) > 0 && b.preserveShapes && objectBranches(branches) {
+		// A published union can present the common fields on each branch.
+		// Keep the branch's narrower fields first when composing its shape.
+		base := *s
+		base.OneOf, base.AnyOf = nil, nil
+		combined := make(openapi3.SchemaRefs, len(branches))
+		for i, branch := range branches {
+			combined[i] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+				Title: branch.Value.Title, AllOf: openapi3.SchemaRefs{branch, {Value: &base}},
+				Required: branch.Value.Required,
+			}}
+		}
+		branches = combined
+	} else if len(s.Properties) > 0 {
 		// The schema is an object in its own right and the branches only
 		// constrain it ("`emails` is required when `type` is ..."). An SDK
 		// cannot express that, so it gets the object with every property.
@@ -372,6 +414,15 @@ func (b *builder) union(s *openapi3.Schema, l loc, shell *Type) Ref {
 
 	b.variants(shell, s, b.declare(shell, KindUnion, s, l), keyword, branches, kept)
 	return Ref{Type: shell, Nullable: null}
+}
+
+func objectBranches(branches openapi3.SchemaRefs) bool {
+	for _, branch := range branches {
+		if branch == nil || branch.Value == nil || len(branch.Value.Properties)+len(branch.Value.Required) == 0 {
+			return false
+		}
+	}
+	return len(branches) > 0
 }
 
 // variants models the kept branches of a union as shell's variants.
@@ -531,7 +582,7 @@ func (b *builder) object(s *openapi3.Schema, l loc, shell *Type) Ref {
 	m := &merged{props: map[string]mergedProp{}, required: map[string]bool{}, visited: map[*openapi3.Schema]bool{}}
 	b.collect(m, s, l, false)
 
-	if len(m.names) == 0 && !m.closed {
+	if len(m.names) == 0 && !m.closed && (!b.preserveShapes || m.open || m.additional != nil) {
 		// No named properties: a map.
 		elem := b.any()
 		if m.additional != nil {
@@ -607,7 +658,7 @@ func (b *builder) collect(m *merged, s *openapi3.Schema, l loc, optional bool) {
 	}
 	m.visited[s] = true
 
-	m.collectProperties(s, l, optional)
+	m.collectProperties(s, l, optional, b.preserveShapes)
 	b.collectAll(m, s.AllOf, l, "allOf", optional)
 	b.collectAll(m, s.OneOf, l, "oneOf", true)
 	b.collectAll(m, s.AnyOf, l, "anyOf", true)
@@ -615,9 +666,22 @@ func (b *builder) collect(m *merged, s *openapi3.Schema, l loc, optional bool) {
 
 // collectProperties adds s's own properties, requirements, and
 // additionalProperties to m.
-func (m *merged) collectProperties(s *openapi3.Schema, l loc, optional bool) {
+func (m *merged) collectProperties(s *openapi3.Schema, l loc, optional, preserve bool) {
 	for _, name := range orderedProperties(s) {
-		if _, exists := m.props[name]; exists || s.Properties[name] == nil || s.Properties[name].Value == nil {
+		if s.Properties[name] == nil || s.Properties[name].Value == nil {
+			continue
+		}
+		if first, exists := m.props[name]; exists {
+			// A later allOf member can supply a default for an inherited
+			// property without changing its type or declaration order.
+			if preserve && !optional && first.ref.Value.Default == nil && s.Properties[name].Value.Default != nil {
+				ref := *first.ref
+				value := *ref.Value
+				value.Default = s.Properties[name].Value.Default
+				ref.Value = &value
+				first.ref = &ref
+				m.props[name] = first
+			}
 			continue
 		}
 		m.names = append(m.names, name)

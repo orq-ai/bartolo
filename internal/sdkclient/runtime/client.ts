@@ -1,3 +1,6 @@
+import { convert, record, type Rule, type Codecs } from "./validation.js";
+export { SDKValidationError, type Codecs } from "./validation.js";
+
 export interface RequestOptions {
   serverURL?: string;
   headers?: HeadersInit;
@@ -24,29 +27,20 @@ export class APIError extends Error {
   }
 }
 
-interface Codec {
-  fields?: [string, string, string][];
-  variants?: string[];
-  property?: string;
-  tags?: Record<string, string>;
-  collection?: string;
-}
-export type Codecs = Record<string, Codec>;
-
 interface Parameter {
   key: string;
   name: string;
   in: string;
   style?: string;
   explode: boolean;
-  type?: string;
+  type?: Rule;
   required?: boolean;
 }
 
 interface Media {
   media: string;
   encoding: string;
-  type?: string;
+  type?: Rule;
   sentinel?: string;
   envelope?: boolean;
 }
@@ -64,59 +58,6 @@ interface Operation {
 }
 
 type Values = Record<string, unknown>;
-
-function record(value: unknown): value is Values {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Blob);
-}
-
-// Map only declared keys. Preserve extra keys and unknown union variants.
-function convert(codecs: Codecs, type: string, value: unknown, outbound: boolean): unknown {
-  if (!type || value == null) return value;
-  const codec = Object.hasOwn(codecs, type) ? codecs[type] : undefined;
-  if (codec?.collection) type = codec.collection;
-  if (type.startsWith("[]") && Array.isArray(value)) {
-    return value.map((item) => convert(codecs, type.slice(2), item, outbound));
-  }
-  if (type.startsWith("{}") && record(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, convert(codecs, type.slice(2), v, outbound)]),
-    );
-  }
-  if (!codec) return value;
-  if (codec.variants) {
-    if (Array.isArray(value)) {
-      const array = codec.variants.find((v) => v.startsWith("[]"));
-      return array ? convert(codecs, array, value, outbound) : value;
-    }
-    if (!record(value)) return value;
-    let best = "",
-      score = 0;
-    for (const variant of codec.variants) {
-      const fields = codecs[variant]?.fields;
-      if (!fields) continue;
-      const key = fields.find((f) => f[1] === codec.property)?.[outbound ? 0 : 1];
-      if (key && codec.tags && Object.hasOwn(codec.tags, String(value[key]))) {
-        best = codec.tags[String(value[key])]!;
-        break;
-      }
-      const hits = fields.filter((f) => Object.hasOwn(value, f[outbound ? 0 : 1])).length;
-      if (hits > score) {
-        score = hits;
-        best = variant;
-      }
-    }
-    return best ? convert(codecs, best, value, outbound) : value;
-  }
-  if (!codec.fields || !record(value)) return value;
-  const output: Values = Object.create(null);
-  const fields = new Map(codec.fields.map((f) => [f[outbound ? 0 : 1], f]));
-  for (const [k, v] of Object.entries(value)) {
-    const field = fields.get(k);
-    if (field) output[field[outbound ? 1 : 0]] = convert(codecs, field[2], v, outbound);
-    else output[k] = v;
-  }
-  return { ...output };
-}
 
 function scalar(value: unknown): string {
   return typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -227,7 +168,7 @@ async function* events(response: Response, media: Media, codecs: Codecs) {
       if (retry !== undefined) frame.retry = retry;
       parsed = frame;
     }
-    yield convert(codecs, media.type ?? "", parsed, false);
+    yield convert(codecs, media.type, parsed, false);
     data = [];
     event = undefined;
   }
@@ -285,7 +226,7 @@ export class Runtime {
         if (p.required) throw new TypeError("Missing parameter " + p.key);
         continue;
       }
-      for (const [key, value] of entries(p, convert(this.codecs, p.type ?? "", v, true))) {
+      for (const [key, value] of entries(p, convert(this.codecs, p.type, v, true, "request." + p.key))) {
         if (p.in === "path") {
           if (!value || value === "." || value === "..") throw new Error("Invalid path parameter " + key);
           path = path.replaceAll("{" + key + "}", () => encodeURIComponent(value));
@@ -323,7 +264,7 @@ export class Runtime {
     if (op.required && input.body === undefined) throw new TypeError("Missing request body");
     const body =
       op.body && input.body !== undefined
-        ? encodeBody(op.body, convert(this.codecs, op.body.type ?? "", input.body, true), headers)
+        ? encodeBody(op.body, convert(this.codecs, op.body.type, input.body, true), headers)
         : undefined;
     new Headers(options.headers).forEach((value, key) => headers.set(key, value));
     const timeout = options.timeoutMs ?? this.options.timeoutMs ?? op.timeout ?? this.defaults.timeoutMs;
@@ -369,9 +310,9 @@ export class Runtime {
       case "json-lines":
         return events(response, result, this.codecs) as T;
       case "text":
-        return (await response.text()) as T;
+        return convert(this.codecs, result.type, await response.text(), false) as T;
       case "json":
-        return convert(this.codecs, result.type ?? "", await response.json(), false) as T;
+        return convert(this.codecs, result.type, await response.json(), false) as T;
       default:
         return new Uint8Array(await response.arrayBuffer()) as T;
     }

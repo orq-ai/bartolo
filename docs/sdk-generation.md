@@ -29,8 +29,8 @@ clients with `@orq-ai/node` and `orq-ai-sdk` version `4.19.18`.
 | Decision | Choice |
 | --- | --- |
 | Languages | Go, TypeScript and Python use the shared model. Rust remains a proposal. |
-| Speakeasy compatibility | An optional release lock preserves published SDK names, call signatures, model modules and codecs. |
-| Response validation | Native TypeScript uses static types. Python uses Pydantic. Migrated clients retain the published Zod or Pydantic codecs. |
+| Speakeasy compatibility | An optional naming profile preserves imports, public names and argument layouts. |
+| Response validation | Bartolo generates runtime validators. TypeScript uses built-in checks or Zod for migrated clients. Python uses Pydantic. |
 | Annotations | `x-sdk-*` first, `x-speakeasy-*` as fallback. |
 | Hand-written code | Keep custom methods and libraries inside the SDK, in user-owned files. |
 | Prerelease SDKs | Same flow as the MCP repository's `staging` branch. |
@@ -115,14 +115,16 @@ from every surface, the SDK included.
 
 For new clients, pin individual type names with `type_names` keyed by the
 origins printed by `bartolo sdk model`. To preserve an existing Orq SDK,
-`bartolo sdk lock` captures its public bindings and the trusted model,
-transport and integration sources they need. The resulting directory is
-versioned as code by the SDK owner. It contains no endpoint implementations.
+`bartolo sdk lock` matches the published names and call layouts to
+OpenAPI once. Store the resulting `contract.json` with the SDK. It
+contains no source files, model definitions or executable fragments.
 
-`internal/sdkcompat` renders services and calls from the release bindings
-and current OpenAPI routes. Fingerprints guard published operations and
-the models reachable from them. New operations use the native renderer.
-Changes to locked graphs require explicit review, even for an additive field.
+`internal/sdkcompat` renders services, models, validators, serializers
+and HTTP calls from the current schema. It embeds Bartolo's Fetch and
+HTTPX runtimes. The naming profile lets the renderer preserve the
+historical public surface while deriving new fields and constraints from
+OpenAPI. Route fingerprints protect the layout of published calls. New
+operations use the native renderer.
 The [migration guide](sdk-packages.md#migrate-a-published-sdk) describes
 the supported profile and the release comparison.
 
@@ -221,7 +223,8 @@ uploads.
 - `make test-sdk-packages` exercises native TypeScript and Python clients.
 - `make test-sdk-compatibility` builds the full release schema with and
   without locks. It compares 398 Node methods and standalone functions,
-  5,008 exported TypeScript declarations, 796 Python methods and 9,140
+  5,008 exported TypeScript declarations, 1,920 outbound wire types,
+  796 Python methods and 9,140
   Python model exports. It also checks runtime exports, HTTP behavior and
   new operations as described in the [package guide](sdk-packages.md#verify-replacement-candidates).
 - Review golden changes with `go test ./internal/sdkgen -update` and `git diff`.
