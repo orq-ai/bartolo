@@ -109,6 +109,85 @@ function sample(schema, depth = 0) {
       throw Error(def.typeName);
   }
 }
+// The request examples exercise only a fraction of the generated types. Probe
+// every released validator separately, including optional and nested fields.
+// Test the decoded value as well as acceptance. Error text is not an API.
+function checkValidators() {
+  let schemas = 0,
+    checks = 0;
+  for (const ns of ["components", "operations", "errors"]) {
+    const file = "models/" + ns + "/index.js";
+    const source = require(path.join(original, file));
+    const generated = require(path.join(candidate, file));
+    for (const [name, expected] of Object.entries(source)) {
+      if (!name.endsWith("boundSchema")) continue;
+      schemas++;
+      const actual = generated[name];
+      const key = ns + "." + name;
+      const normalize = (value) => {
+        if (value instanceof Error) return [value.constructor.name, value.data$];
+        if (value instanceof ReadableStream) return "stream";
+        return value;
+      };
+      function check(input, scenario) {
+        const a = expected.safeParse(input);
+        const b = actual.safeParse(input);
+        const label = key + " · " + scenario;
+        assert.equal(b.success, a.success, label);
+        if (a.success) assert.deepEqual(normalize(b.data), normalize(a.data), label);
+        checks++;
+        return a.success;
+      }
+      let input = sample(expected);
+      if (ns === "errors" && input && "request$" in input) {
+        input.request$ = new Request("https://test.invalid");
+        input.response$ = new Response("");
+        input.body$ = "";
+      }
+      if (input?.fileName && input.content === "example") input.content = new Uint8Array([0, 1, 2]);
+      if (name === "ExperimentRunExportResponse$inboundSchema") input = new ReadableStream();
+      if (
+        ns === "operations" &&
+        ["StreamAgentResponseBody$inboundSchema", "StreamRunAgentResponseBody$inboundSchema"].includes(name)
+      ) {
+        const data = sample(components.AgentExecutionStartedStreamingEvent$inboundSchema);
+        input = { data };
+        assert.ok(check({ data: JSON.stringify(data) }, "SSE frame"), key);
+      }
+      assert.ok(check(input, "valid sample"), key);
+      for (const trial of [null, {}, 1.3, "bad_value", []]) check(trial, "alternate input");
+      if (!input || typeof input !== "object" || input instanceof ReadableStream) continue;
+      check({ ...input, future: "new" }, "extra field");
+      let root = expected;
+      while (root._def.schema || root._def.getter || root._def.in)
+        root = root._def.schema ?? root._def.in ?? root._def.getter();
+      if (root._def.typeName !== "ZodObject") continue;
+      for (const [field, schema] of Object.entries(root.shape)) {
+        const minimal = { ...input };
+        delete minimal[field];
+        check(minimal, "missing " + field);
+        let inner = schema;
+        while (inner._def.innerType) inner = inner._def.innerType;
+        for (const trial of [
+          null,
+          false,
+          1,
+          1.3,
+          "string",
+          "2020-01-02T03:04:05.000Z",
+          ["x"],
+          {},
+          sample(inner),
+        ]) {
+          check({ ...input, [field]: trial }, "field " + field);
+        }
+      }
+    }
+  }
+  assert.equal(schemas, 5075);
+  console.log("Node · " + schemas + " validators matched across " + checks + " cases");
+}
+
 function signature(m) {
   const file = path.join(original, "funcs", m.ts.module + ".d.ts");
   return fs.readFileSync(file, "utf8").replace(/\s+/g, "");
@@ -244,6 +323,7 @@ function client(dir) {
         route: url.pathname,
         query: [...url.searchParams].sort(),
         auth: req.headers.get("authorization") === "Bearer fake",
+        headers: [...req.headers].filter(([key]) => key !== "content-type"),
         userAgent: req.headers.get("user-agent"),
         accept: req.headers.get("accept"),
         type,
@@ -274,6 +354,7 @@ function client(dir) {
 }
 async function run() {
   await checkModules();
+  checkValidators();
   const ref = client(original),
     gen = client(candidate);
   let count = 0,

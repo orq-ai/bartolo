@@ -73,6 +73,48 @@ def sample(typ, depth=0):
     raise ValueError(f"unknown annotation {str(typ)[:180]}")
 
 
+def validate_models():
+    """Probe public model construction, validation and serialization separately from HTTP."""
+    output = {}
+    trials = 0
+    for name in sorted(models.__all__):
+        cls = getattr(models, name)
+        if not (inspect.isclass(cls) and issubclass(cls, BaseModel)):
+            continue
+        cls.model_rebuild()
+        fields = cls.model_fields
+        required = {key: sample(field.annotation) for key, field in fields.items() if field.is_required()}
+        present = {key: sample(field.annotation) for key, field in fields.items()}
+        cases = {}
+        for label, inputs in (("minimal", required), ("present", present)):
+            value = cls(**inputs)
+            cases[label] = [
+                json.loads(value.model_dump_json(**options))
+                for options in ({}, {"by_alias": True}, {"exclude_unset": True}, {"exclude_none": True})
+            ]
+        accepted = {}
+        for key in fields:
+            missing = dict(required)
+            missing.pop(key, None)
+            probes = [missing] + [{**required, key: value} for value in (None, True, 1.5, "invalid", [], {})]
+            outcome = []
+            for value in probes:
+                try:
+                    cls.model_validate(value)
+                except ValueError:  # Includes Pydantic errors and missing discriminators.
+                    outcome.append(False)
+                else:
+                    outcome.append(True)
+            accepted[key] = outcome
+            trials += len(probes)
+        output[name] = {**cases, "fields": accepted}
+    assert len(output) == 3211
+    print(
+        f"Python · compared inputs for {len(output)} models with {trials} field probes and direct JSON dumps"
+    )
+    return output
+
+
 def body(req):
     media = req.headers.get("content-type", "")
     if not req.content:
@@ -106,6 +148,7 @@ def handle(req):
             route=req.url.path,
             query=sorted(req.url.params.multi_items()),
             auth=req.headers.get("authorization") == "Bearer fake",
+            headers={k: v for k, v in req.headers.items() if k not in ("content-length", "content-type")},
             user_agent=req.headers.get("user-agent"),
             accept=req.headers.get("accept"),
             type=req.headers.get("content-type", "").split(";")[0],
@@ -220,6 +263,7 @@ async def run():
                         assert calls[0]["auth"], k
     assert len(output) == 796 * 2 + 944 + 20
     print("Python · 796 methods exercised for success and HTTP 418, plus 944 typed errors")
+    output["models"] = validate_models()
     pathlib.Path(sys.argv[2]).write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
 
 

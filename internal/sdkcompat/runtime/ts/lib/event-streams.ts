@@ -7,8 +7,7 @@ export type SseMessage<T> = {
 
 // A pull reads only as far as the next message. Forward cancellation and stop
 // reading immediately on the sentinel, even if the server keeps the body open.
-async function* messages(body: ReadableStream<Uint8Array>, required: boolean) {
-  const reader = body.getReader();
+async function* messages(reader: ReadableStreamDefaultReader<Uint8Array>, required: boolean) {
   const decoder = new TextDecoder();
   let buffer = "",
     data: string[] = [],
@@ -56,7 +55,8 @@ export class EventStream<T> extends ReadableStream<T> {
     parse: (message: SseMessage<string>) => IteratorResult<T, undefined>,
     opts?: { dataRequired?: boolean },
   ) {
-    const events = messages(body, opts?.dataRequired ?? true);
+    const reader = body.getReader();
+    const events = messages(reader, opts?.dataRequired ?? true);
     super({
       async pull(controller) {
         try {
@@ -75,8 +75,15 @@ export class EventStream<T> extends ReadableStream<T> {
           controller.error(error);
         }
       },
-      async cancel() {
-        await events.return(undefined);
+      async cancel(reason) {
+        // Interrupt an in-flight read before closing the async generator.
+        // .return() alone waits forever if the upstream connection is idle.
+        try {
+          await reader.cancel(reason);
+        } finally {
+          await events.return(undefined);
+          reader.releaseLock();
+        }
       },
     });
   }

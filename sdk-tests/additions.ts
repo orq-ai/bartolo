@@ -1,10 +1,30 @@
 // Check new operations attached to published groups and new subtrees.
+import { EventStream } from "./typescript/dist/lib/event-streams.js";
 import { HTTPClient, Orq } from "./typescript/dist/index.js";
 import type { DeliveryOptions } from "./typescript/dist/models/components/deliveryoptions.js";
 import { SDKValidationError, ResponseValidationError } from "./typescript/dist/models/errors/index.js";
 import type { AgentsStatusResponse } from "./typescript/dist/additional/models.js";
 
+async function cancelIdleStream() {
+  let cancelled = false;
+  const source = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const reader = EventStream.decode(source, { parse: (value) => value }).getReader();
+  const waiting = reader.read();
+  await Promise.resolve();
+  const timer = setTimeout(() => {
+    throw new Error("Cancelling a pending SSE read timed out");
+  }, 2000);
+  await reader.cancel();
+  if (!(await waiting).done || !cancelled || source.locked) throw new Error("SSE reader leaked");
+  clearTimeout(timer);
+}
+
 async function check() {
+  await cancelIdleStream();
   const paths: string[] = [];
   const calls: Request[] = [];
   const httpClient = new HTTPClient({
@@ -16,9 +36,12 @@ async function check() {
       }
       if (url.pathname === "/v2/deployments/invoke") {
         calls.push(request);
-        const { key, delivery_options: options } = await request.json();
+        const { key, context, delivery_options: options } = await request.json();
         if (
           request.headers.get("x-check") !== "evolution" ||
+          request.headers.get("x-orq-contact-id") !== "local" ||
+          request.headers.has("environment") ||
+          context.environments !== "test" ||
           options.client_tag !== "alpha" ||
           options.attemptCount !== 4 ||
           options.mode !== "normal" ||
@@ -78,7 +101,7 @@ async function check() {
     }
   }
   if (calls.length) throw new Error("Invalid input made a network request");
-  const opts = { headers: { "x-check": "evolution" } };
+  const opts = { headers: { "x-check": "evolution", environment: "test", contactId: "local" } };
   const result = await sdk.deployments.invoke({ key: "demo", deliveryOptions }, opts);
   if (result?.deliveryReceipt?.clientTag !== "alpha") throw new Error("Response not deserialized");
   try {

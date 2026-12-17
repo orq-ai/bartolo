@@ -94,6 +94,15 @@ export const v = {
   blob,
   upload: z.object({ fileName: z.string(), content: z.union([bytes, blob]) }),
   values: (values: unknown[]) => z.custom((value) => values.includes(value)),
+  eventData: z.unknown().transform((value, ctx) => {
+    if (typeof value !== "string") return value;
+    try {
+      return JSON.parse(value);
+    } catch {
+      ctx.addIssue({ code: "custom", message: "Invalid JSON event data" });
+      return z.NEVER;
+    }
+  }),
   toDateString: z.date().transform((date) => date.toISOString()),
   fromDateString: z
     .string()
@@ -102,7 +111,7 @@ export const v = {
   headers: (parser: Schema) =>
     z
       .object({
-        Headers: z.record(z.array(z.string())),
+        Headers: z.record(z.array(z.string())).default({}),
         Result: parser,
       })
       .transform(({ Headers, Result }) => ({ headers: Headers, result: Result })),

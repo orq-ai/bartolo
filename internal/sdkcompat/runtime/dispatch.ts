@@ -92,7 +92,9 @@ async function build(client: ClientSDK, op: Operation, parsed: unknown, bodyKey:
       } else url.searchParams.append(name, String(item));
     }
   }
-  const headers = new Headers({ Accept: acceptHeaderOverride ?? op.accept });
+  // Match the Node client's default header set, including the empty
+  // cookie field visible to custom fetchers. Explicit headers win below.
+  const headers = new Headers({ Accept: acceptHeaderOverride ?? op.accept, Cookie: "" });
   for (const name of op.headers ?? [])
     if (fields[op.aliases?.[name] ?? name] !== undefined)
       headers.set(name, String(fields[op.aliases?.[name] ?? name]));

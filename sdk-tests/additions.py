@@ -21,6 +21,8 @@ async def check():
             calls.append(request)
             value = json.loads(request.content)
             assert request.headers["x-check"] == "evolution"
+            assert request.headers["x-orq-contact-id"] == "local"
+            assert "environment" not in request.headers and value["context"]["environments"] == "test"
             assert value["delivery_options"] == {
                 "client_tag": "alpha",
                 "attemptCount": 4,
@@ -86,7 +88,7 @@ async def check():
                     continue
                 raise AssertionError(f"unvalidated request field {bad}")
             assert not calls
-            headers = {"x-check": "evolution"}
+            headers = {"x-check": "evolution", "environment": "test", "contactId": "local"}
             result = sdk.deployments.invoke(key="demo", delivery_options=options, http_headers=headers)
             assert isinstance(result.delivery_receipt, DeliveryOptions)
             assert result.delivery_receipt.attempt_count == 4

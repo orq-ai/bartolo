@@ -110,10 +110,20 @@ func (m *tsFile) object(d *projection, t *sdkmodel.Type, out bool) string {
 			continue
 		}
 		z := m.validator(f.Type, d.Fields[f.Name].Ref, out)
-		if m.hasDefault(f) {
-			z += ".default(" + literal(f.Default) + ")"
-		} else if !f.Required {
-			z += ".optional()"
+		if !m.strict && strings.HasPrefix(t.Origin, "req:") && f.Type.Type.Kind == sdkmodel.KindString && f.Type.Type.Constraints.Pattern != "" {
+			// The published client enforces patterns on parameters only.
+			z += ".refine(value => value === null || new RegExp(" + literal(f.Type.Type.Constraints.Pattern) + ").test(String(value)))"
+		}
+		if !out && f.Name == "data" && strings.HasSuffix(t.Origin, "/content/text~1event-stream/schema") && f.Type.Type.Kind == sdkmodel.KindUnion {
+			z = "v.eventData.pipe(" + z + ")"
+		}
+		// A discriminator is required even if its literal carries a default.
+		if f.Name != m.discriminators[t] {
+			if m.hasDefault(f) {
+				z += ".default(" + literal(f.Default) + ")"
+			} else if !f.Required {
+				z += ".optional()"
+			}
 		}
 		fields = append(fields, "["+literal(fieldName(d, f))+", "+literal(m.wireKey(t, f))+", "+z+"]")
 	}

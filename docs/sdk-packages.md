@@ -271,7 +271,9 @@ Set `PYTHON` to select the interpreter.
 The compatibility job checks all 398 operations from version `4.19.18`.
 It compares the eager and lazy Node classes, standalone functions, exported
 declarations, runtime model symbols, Python signatures, field aliases and
-model exports. It replays success and error responses through both versions,
+model exports. It probes all 5,075 published Zod validators, checks validation
+and JSON serialization on 3,211 Python model exports, replays success and
+error responses through both versions,
 runs unchanged consumers against a loopback HTTP server, and then generates
 four extra routes and a new nested model on an existing operation. It checks
 invalid inputs before sending a request and invalid responses during

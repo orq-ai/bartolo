@@ -340,8 +340,45 @@ func (m *pyFile) object(d *projection, t *sdkmodel.Type, typed bool) {
 			}
 		}
 	}
+	if !typed {
+		m.serializer(d, t)
+	}
 	if m.Len() == start {
 		m.line("    pass")
+	}
+}
+
+// A field the caller omitted is distinct from a field explicitly set to
+// null. The published models implement this even for direct model_dump calls.
+func (m *pyFile) serializer(d *projection, t *sdkmodel.Type) {
+	needs := d.Role == "file"
+	optional := []string{}
+	if d.Role == "" {
+		for _, other := range m.byOrigin[d.Origin] {
+			if other.Role == "error" && other.Target == d.id() {
+				return
+			}
+		}
+		for _, f := range t.Fields {
+			if omit(d, f) {
+				continue
+			}
+			_, literalType := f.Type.Type.Literal()
+			constant := literalType && d.Fields[f.Name].Ref == ""
+			if f.Type.Nullable || !f.Required && !constant {
+				needs = true
+			}
+			isBody := f.Name == "requestBody" && strings.HasPrefix(d.Origin, "req:")
+			if (!f.Required || f.Default != nil) && !f.Type.Nullable && !isBody && !strings.HasPrefix(d.Origin, "security:") {
+				optional = append(optional, pyFieldName(d, f))
+			}
+		}
+	}
+	if needs {
+		m.line(`
+    @pydantic.model_serializer(mode="wrap")
+    def _serialize_model_with_info(self, handler, info):
+        return self._serialize_fields(handler, info, %s)`, literal(optional))
 	}
 }
 
