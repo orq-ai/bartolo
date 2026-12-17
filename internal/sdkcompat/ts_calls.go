@@ -195,7 +195,11 @@ import { z } from "../lib/schemas.js";
 import { APIPromise } from "../types/async.js";
 import type { Result } from "../types/fp.js";`, c.Client, c.Client)
 	f.acceptEnum(&b)
-	b.line("\nexport function %s(client: %sCore, %s): APIPromise<Result<%s, %s>> {", f.Module, c.Client, call.params, call.result, call.errors)
+	b.line("")
+	if op.Deprecated {
+		b.line("/** @deprecated */")
+	}
+	b.line("export function %s(client: %sCore, %s): APIPromise<Result<%s, %s>> {", f.Module, c.Client, call.params, call.result, call.errors)
 	b.line("  return new APIPromise(dispatch(")
 	b.line("    client, %s,", literal(describe(op, m, o)))
 	b.line("    %s, %s, %s,", call.input, call.parser, literal(f.BodyKey))

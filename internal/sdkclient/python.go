@@ -57,6 +57,7 @@ from typing import Annotated, Any, AsyncIterator, Callable, Iterator, Mapping, O
 
 import httpx
 from pydantic import Field
+from typing_extensions import deprecated as _deprecated
 
 from . import models
 from ._runtime import RequestOptions, Runtime, UNSET
@@ -266,7 +267,11 @@ func (g *generator) pyMethod(b *source, s *service, m *method, async bool) {
 	if async {
 		prefix, suffix, await, iterator = "async ", "_async", "await ", "AsyncIterator"
 	}
-	b.line("\n    %sdef %s%s(\n        self, *,", prefix, m.name, suffix)
+	b.line("")
+	if m.op.Deprecated {
+		b.line("    @_deprecated(%s)", literal(m.op.ID+" is deprecated by the API."))
+	}
+	b.line("    %sdef %s%s(\n        self, *,", prefix, m.name, suffix)
 	var args, returns, types []string
 	arg := func(name, input, wire string, required bool) {
 		def := ""

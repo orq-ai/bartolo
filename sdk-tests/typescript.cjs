@@ -16,6 +16,7 @@ function parse(root, file) {
   );
 }
 const print = (node) => printer.printNode(ts.EmitHint.Unspecified, node, node.getSourceFile());
+const deprecated = (node) => ts.getJSDocTags(node).some((t) => t.tagName.text === "deprecated");
 const fixture = require(process.env.BARTOLO_COMPAT_RELEASE);
 const checks = [
   'import type { Orq as Ref } from "./reference/index.js";',
@@ -49,6 +50,7 @@ function walk(module, parts) {
       );
       assert.ok(matched, file + " lacks " + member.name.text);
       assert.equal(print(matched), print(member), file + " · " + member.name.text);
+      assert.equal(deprecated(matched), deprecated(member), file + " · " + member.name.text);
     }
   }
   for (const member of original.members) {
@@ -79,7 +81,7 @@ for (const name of fs.readdirSync(path.join(reference, "funcs")).filter((n) => n
   const exports = (root) =>
     parse(root, file)
       .statements.filter((n) => ts.isFunctionDeclaration(n) || ts.isEnumDeclaration(n))
-      .map(print);
+      .map((node) => [print(node), deprecated(node)]);
   assert.deepEqual(exports(candidate), exports(reference), file);
   functions++;
 }

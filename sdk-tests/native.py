@@ -97,6 +97,12 @@ def handle(req: httpx.Request) -> httpx.Response:
 options = {"api_key": "fake", "server_url": "https://local.invalid/v1"}
 with httpx.Client(transport=httpx.MockTransport(handle)) as http:
     with Demo(client=http, **options) as client:
+        assert not hasattr(client.widgets.get, "__deprecated__")
+        for method in (
+            client.widget_admin.delete_widgets_widget_id,
+            client.widget_admin.delete_widgets_widget_id_async,
+        ):
+            assert "deprecated" in method.__deprecated__
         try:
             client.widgets.get(widget_id="malformed", verbose="yes")
         except ValidationError as error:

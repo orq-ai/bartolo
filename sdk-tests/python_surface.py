@@ -115,6 +115,7 @@ def inspect_sdk(expected):
                 result["Orq." + path] = {
                     "owner": type(method.__self__).__module__ + "." + type(method.__self__).__qualname__,
                     "async": inspect.iscoroutinefunction(method),
+                    "deprecated": getattr(method, "__deprecated__", None),
                     "signature": str(inspect.signature(method)),
                 }
             except (TypeError, AttributeError, ValueError):

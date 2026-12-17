@@ -11,12 +11,17 @@ import (
 const pyServiceImports = `from datetime import datetime
 from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Union
+from typing_extensions import deprecated as _deprecated
 
 from . import models as _models
 from .basesdk import BaseSDK
 from .types import Nullable, OptionalNullable, UNSET
 from .utils import eventstreaming
 from .utils.retries import RetryConfig`
+
+// The message is observable through the published method's __deprecated__
+// attribute. The current OpenAPI operation decides whether to emit it.
+const deprecationWarning = "warning: ** DEPRECATED ** - This will be removed in a future release, please migrate away from it as soon as possible."
 
 // Python exposes fields as keyword arguments, including flattened bodies.
 // Retain their spelling and position. Resolve their types and defaults using
@@ -150,6 +155,9 @@ func (g *symbols) pythonMethod(b *source, method method, async bool) error {
 		return err
 	}
 	b.line("")
+	if op.Deprecated {
+		b.line("    @_deprecated(%s)", literal(deprecationWarning))
+	}
 	b.line("    %sdef %s%s(", prefix, method.Name, suffix)
 	b.line("        self, *,")
 	for _, arg := range method.Arguments {
