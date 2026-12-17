@@ -4,7 +4,7 @@ SHELL := /bin/sh
 TEST_ARGS ?=
 GENERATOR_BIN := $(CURDIR)/.bartolo-test-bin
 
-.PHONY: test test-sdk smoke verify conformance
+.PHONY: test test-sdk test-sdk-packages test-sdk-compatibility smoke verify conformance
 
 test:
 	@echo "==> go test $(TEST_ARGS) ./..."
@@ -98,5 +98,11 @@ smoke:
 test-sdk:
 	@echo "==> SDK: generate, compile, vet and exercise clients"
 	@go test -tags=integration -count=1 -run '^TestGeneratedModules$$' ./internal/sdkgen
+
+test-sdk-packages:
+	@sdk-tests/native.sh
+
+test-sdk-compatibility:
+	@sdk-tests/compatibility.sh
 
 verify: smoke test test-sdk
