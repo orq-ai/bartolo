@@ -61,6 +61,23 @@ x-sdk-python: { name: list_all }
 
 ## Timeouts and streams
 
-Use `x-sdk-timeout` in milliseconds for an operation. Set `x-sdk-sse-sentinel` for the payload that ends an event stream, and `x-sdk-sse-envelope` to choose between the frame and its payload.
+Set `x-sdk-timeout` on the operation in milliseconds. Put the two streaming settings under the response’s `text/event-stream` media type.
+
+```yaml
+get:
+  operationId: watchBooks
+  x-sdk-timeout: 60000
+  responses:
+    "200":
+      description: Stream of books
+      content:
+        text/event-stream:
+          x-sdk-sse-sentinel: "[DONE]"
+          x-sdk-sse-envelope: false
+          schema:
+            $ref: "#/components/schemas/Book"
+```
+
+Here, `[DONE]` ends the stream and each `data:` payload contains a `Book`. Set `x-sdk-sse-envelope` to `true` if the schema describes the whole event frame. Omit it to let Bartolo infer the shape.
 
 The [repository reference](https://github.com/orq-ai/bartolo#schema-shaping) also covers waiters, validation overrides, and compatibility aliases.

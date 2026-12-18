@@ -19,7 +19,9 @@ label: "Regeneration"
 
 ## Keep your changes
 
-- **Generated Go commands and MCP tools** live in `cli/generated/`. Generation replaces files there. It also writes the project README and generated examples.
+> **Keep handwritten files out of `cli/generated/`.** When Bartolo generates CLI commands or MCP tools, it deletes this entire directory and recreates it. This includes any files you added yourself. Move custom commands and hooks to [cli/custom/](/docs/custom-code/) before running `generate` or `sync`.
+
+- **Project documentation** goes to `README.md` on first generation if the file is absent. If it already exists, Bartolo writes `README.generated.md` and leaves `README.md` intact. It also rewrites `examples/README.md`.
 - **The scaffold** includes `cmd/<app_name>/main.go`. A sync can replace this entry point. Register handwritten code in [cli/custom/register.go](/docs/custom-code/) instead.
 - **SDK code** goes into each configured output directory. Put handwritten helpers in separate files. Bartolo preserves compatible user-owned package manifests and `tsconfig.json` after initial creation. Manage their versions and dependencies in your release process.
 

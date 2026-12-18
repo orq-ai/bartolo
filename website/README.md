@@ -16,6 +16,8 @@ Open the URL printed by Astro. The [quickstart](src/docs/quickstart.md) includes
 
 ## Edit documentation
 
+The public guides live in [src/docs](src/docs). The [repository docs](../docs) cover SDK design, implementation details, and extended examples. When a flag, configuration key, or generated API changes, check the generator’s help and output, then update the affected guides and reference examples in the same PR.
+
 - Add a Markdown file under [src/docs](src/docs). The file name becomes the URL under `/docs/`. The special file `overview.md` serves `/docs/`.
 - Set `title`, `description`, `group`, and a unique `order` in front matter. The optional `label` shortens the sidebar link. See the [content schema](src/content.config.ts) and the [CLI guide](src/docs/cli.md).
 - Use second-level headings for sections. The site builds the page outline, previous and next links, and [search index](src/pages/search.json.ts) from the guides.
