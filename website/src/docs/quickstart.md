@@ -14,7 +14,7 @@ go install github.com/orq-ai/bartolo@latest
 bartolo version
 ```
 
-If the shell cannot find `bartolo`, add `go env GOBIN` to your `PATH`. If that value is empty, Go installs executables in `$(go env GOPATH)/bin`. Use `@v0.29.0` in place of `@latest` to reproduce the CLI and MCP examples. For Rust and Ruby, [check your version](/docs/sdks/#check-your-version).
+If the shell cannot find `bartolo`, add `go env GOBIN` to your `PATH`. If that value is empty, Go installs executables in `$(go env GOPATH)/bin`. Use `@v0.30.0` in place of `@latest` to reproduce the examples, including [Rust and Ruby](/docs/sdks/#check-your-version).
 
 ## Create a project
 

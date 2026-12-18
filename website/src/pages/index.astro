@@ -1,6 +1,7 @@
 ---
 import { Icon } from "astro-icon/components";
 import { Code } from "astro:components";
+import { codeThemes } from "../lib/code-themes";
 import Site from "../layouts/Site.astro";
 import ProjectNav from "../components/ProjectNav.astro";
 import Builder from "../components/Builder.astro";
@@ -65,7 +66,7 @@ const headings = [
     <section class="landing-section" id="quickstart">
       <h2>Start with a <mark>working example.</mark></h2>
       <p>Install Bartolo with Go. Download the <a href="/openapi.yaml" download>Shelf schema</a> into an empty directory or use your own OpenAPI file. These commands build a CLI and list its MCP tools without calling an API.</p>
-      <Code lang="sh" theme="github-light" code={`${install}
+      <Code lang="sh" themes={codeThemes} code={`${install}
 
 bartolo init shelf
 bartolo generate openapi.yaml

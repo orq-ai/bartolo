@@ -18,6 +18,7 @@ export const outputs = [
 ] as const;
 export const sdkLanguages = outputs.filter(({ path }) => path !== "cli" && path !== "mcp");
 export const releases = [
+  { version: "v0.30.0", title: "Generate Rust crates and Ruby gems" },
   { version: "v0.29.0", title: "Generate Go, TypeScript, and Python SDKs" },
   { version: "v0.28.0", title: "Stream server-sent events in the CLI" },
   { version: "v0.27.1", title: "Clarify how MCP credentials work" },

@@ -1,6 +1,7 @@
 ---
 import { Icon } from "astro-icon/components";
 import { Code } from "astro:components";
+import { codeThemes } from "../lib/code-themes";
 import { outputs } from "../lib/site";
 ---
 <div class="example">
@@ -14,7 +15,7 @@ import { outputs } from "../lib/site";
   <div aria-live="polite">
     {outputs.map(({ path, code, label, lang }, i) =>
       <div id={"sample-" + path} hidden={i !== 0}>
-        <Code code={code} lang={lang} theme="github-light" />
+        <Code code={code} lang={lang} themes={codeThemes} />
         <a class="text-link sample-link" href={"/docs/" + path + "/"}>Read the {label} guide <Icon name="ph:arrow-right" /></a>
       </div>
     )}
