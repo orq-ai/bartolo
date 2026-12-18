@@ -30,7 +30,7 @@ components:
   schemas:
     Message:
       type: object
-      required: [pet, values, units, implicit, detail, tool]
+      required: [pet, values, units, implicit, detail, tool, color]
       properties:
         pet: {$ref: "#/components/schemas/Pet"}
         values: {type: array, items: {$ref: "#/components/schemas/Scalar"}}
@@ -38,7 +38,13 @@ components:
         implicit: {$ref: "#/components/schemas/ByName"}
         detail: {$ref: "#/components/schemas/Detail"}
         tool: {$ref: "#/components/schemas/Tool"}
+        color: {$ref: "#/components/schemas/Color"}
         child: {$ref: "#/components/schemas/Message"}
+    # Distinct wire formats of the same scalar type must stay separate.
+    Color:
+      oneOf:
+        - {type: string, pattern: '^#[0-9a-f]{6}$'}
+        - {type: string, pattern: '^[a-z]+$'}
     Tool:
       anyOf:
         - {$ref: "#/components/schemas/BuiltinTool"}
@@ -62,12 +68,14 @@ components:
       properties:
         pet-kind: {type: string, x-sdk-name: tag}
         name: {type: string}
+        friends: {type: array, items: {$ref: "#/components/schemas/Pet"}}
     Dog:
       type: object
       required: [pet-kind, name]
       properties:
         pet-kind: {type: string, x-sdk-name: tag}
         name: {type: string}
+        friends: {type: array, items: {$ref: "#/components/schemas/Pet"}}
     Pet:
       oneOf:
         - {$ref: "#/components/schemas/Cat"}

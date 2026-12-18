@@ -88,6 +88,10 @@ func (g *generator) swiftType(t *sdkmodel.Type) string {
 
 func (g *generator) swiftModel(b *source, t *sdkmodel.Type) {
 	name := g.types[t]
+	if scalar := t.SharedScalar(); scalar != nil {
+		b.line("\npublic typealias %s = %s", name, g.swiftType(scalar))
+		return
+	}
 	switch t.Kind {
 	case sdkmodel.KindObject:
 		// Classes allow a schema to contain itself without an infinite-size

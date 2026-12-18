@@ -112,8 +112,10 @@ and [HTTP contract](../internal/sdkgen/packages_integration_test.go).
 Each consumer sends a dog, decodes a cat returned under a second tag, and
 receives a future tag that it must keep as raw data. The test also covers
 an implicit component tag, inferred constants, a provider-prefixed pattern,
-a structural object union, and an array containing a string, integer and
-boolean. See the [usage table](https://withbartolo.dev/docs/unions/) and
+a structural object union, an array containing a string, integer and
+boolean, and two patterns for the same scalar type. The response includes
+both known and unknown tags inside a recursive array of pets.
+See the [usage table](https://withbartolo.dev/docs/unions/) and
 [consumer sources](../internal/sdkgen/testdata/consumers).
 
 An explicit discriminator mapping is checked before a pattern. Model and
@@ -125,6 +127,10 @@ matching, raw JSON and ambiguity errors. A native SDK is not a general
 JSON Schema validator. Go's JSON codec and Pydantic's native union matching
 in particular do not enforce every exclusive match. Compatibility profiles
 for TypeScript and Python retain the original published branch set.
+The Go client uses native scalar types and does not check scalar patterns.
+Recursion through fields, arrays and maps is supported. A direct cycle
+of union alternatives would decode the same bytes indefinitely, so
+Bartolo reports the offending schema location before writing SDK files.
 
 ## Run the consumers
 

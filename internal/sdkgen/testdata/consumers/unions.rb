@@ -10,10 +10,12 @@ message = Models::Message.new(
   units: Models::Hours.new(unit: "hour", amount: 2),
   implicit: Models::Dog.new(tag: "Dog", name: "Scout"),
   detail: Models::Score.new(points: 42),
-  tool: Models::ProviderTool.new(kind: "openai:web_search")
+  tool: Models::ProviderTool.new(kind: "openai:web_search"),
+  color: "red"
 )
 result = client.messages.echo(body: message)
 raise unless result.pet.is_a?(Models::Cat) && result.pet.tag == "kitten"
+raise unless result.color == "#ff0000" && result.pet.friends[0].name == "Jo" && result.pet.friends[1]["future"]
 raise unless result.implicit.is_a?(Models::Dog) && result.implicit.name == "Scout"
 raise unless result.units.is_a?(Models::Hours) && result.units.amount == 2
 raise unless result.detail.is_a?(Models::Score) && result.detail.points == 42

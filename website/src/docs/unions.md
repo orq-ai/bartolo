@@ -49,6 +49,9 @@ For new APIs, make the tag required on every branch and constrain it to the allo
 - **Inferred discriminator.** Without a declared discriminator, Bartolo looks for a property required on every branch with a distinct constant on each. In `Units`, `day` selects `Days` and `hour` selects `Hours`.
 - **Pattern-based selection.** An unmapped branch can constrain the discriminator with a string pattern. In `Tool`, `lookup` selects the built-in tool and `openai:web_search` selects the provider tool. Use portable patterns and avoid overlapping branches.
 - **Untagged alternatives.** Use `oneOf` when exactly one shape should match and `anyOf` when several can match. `Scalar` accepts a string, integer, or boolean. `Detail` distinguishes `Note` from `Score` by required properties.
+- **Different constraints on the same type.** The `Color` union accepts a lowercase name like `red` or a hex code like `#ff0000`. Both are ordinary strings in application code. Bartolo keeps both patterns in the model. The Go client uses native strings without pattern validation.
+
+The example also nests `Pet` inside the optional `friends` array on each pet. A known and an unknown tag can appear side by side. For recursive data, always recurse through a field, array, or map. A union that directly lists itself as an alternative would keep decoding the same JSON, so Bartolo rejects it.
 
 If alternatives overlap, the SDK may keep raw JSON, pick a compatible model, or report a validation error. Avoid relying on branch order. Use a discriminator when two object shapes can look identical. Generated clients cover common OpenAPI schemas and do not implement every JSON Schema constraint.
 

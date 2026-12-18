@@ -407,7 +407,7 @@ func enumValues(t *Type) []string {
 func variantSignatures(t *Type) []string {
 	out := make([]string, len(t.Variants))
 	for i, v := range t.Variants {
-		out[i] = signature(v.Type)
+		out[i] = signature(v.Type) + variantConstraints(v.Type)
 	}
 	return out
 }

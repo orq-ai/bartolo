@@ -12,9 +12,13 @@ $message = new Message(
     ByName::fromDog(new Dog('Dog', 'Scout')),
     Detail::fromScore(new Score(42)),
     Tool::fromProviderTool(new ProviderTool("openai:web_search")),
+    'red',
 );
 $result = $client->messages->echo($message);
 assert($result->pet->isCat() && !$result->pet->isDog() && $result->pet->asCat()->tag === 'kitten');
+$friends = $result->pet->asCat()->friends;
+assert($result->color === '#ff0000' && $friends[0]->asDog()->name === 'Jo');
+assert(!$friends[1]->isDog() && !$friends[1]->isCat() && $friends[1]->value->future);
 assert($result->implicit->asDog()->name === 'Scout');
 assert($result->values[0]->asString() === 'seven' && $result->values[1]->asInteger() === 7 && !$result->values[2]->asBoolean());
 assert($result->units->asHours()->amount === 2 && $result->detail->asScore()->points === 42);

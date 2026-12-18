@@ -52,6 +52,9 @@ func Build(doc *openapi3.T, opts Options) (*Model, error) {
 		return nil, err
 	}
 	b.finish()
+	if err := checkUnionCycles(b.model.Types); err != nil {
+		return nil, err
+	}
 	return b.model, nil
 }
 

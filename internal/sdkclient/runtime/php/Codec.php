@@ -261,7 +261,7 @@ final class Codec
             }
             if ($best !== -1 && ($shape['oneOf'] ?? false)) {
                 self::check(!$write, $path, 'ambiguous oneOf');
-                return new $class($raw, -1);
+                return ($shape['scalar'] ?? false) ? $raw : new $class($raw, -1);
             }
             $matches = isset($type['enum']) ? PHP_INT_MAX : 0;
             if ($raw instanceof \stdClass && isset($type['fields'])) {
@@ -273,7 +273,7 @@ final class Codec
                 $score = $index === $i ? PHP_INT_MAX : $matches;
             }
         }
-        if ($write) {
+        if ($write || ($shape['scalar'] ?? false)) {
             self::check($best !== -1 && ($index === null || $index === $best), $path, 'no matching variant');
             return $winner;
         }

@@ -22,7 +22,11 @@ func (g *generator) models(s *source) error {
 		case sdkmodel.KindEnum:
 			g.enum(s, t)
 		case sdkmodel.KindUnion:
-			g.union(s, t)
+			if scalar := t.SharedScalar(); scalar != nil {
+				s.line("type %s = %s", name, g.underlying(s, scalar, false))
+			} else {
+				g.union(s, t)
+			}
 		case sdkmodel.KindArray, sdkmodel.KindMap:
 			s.line("type %s %s", name, g.underlying(s, t, false))
 		default:
@@ -211,11 +215,6 @@ func (g *generator) union(s *source, t *sdkmodel.Type) {
 	values := []string{}
 	for _, variant := range t.Variants {
 		v := variant.Type.Type
-		// A direct union cycle would ask the decoder to process the same
-		// bytes indefinitely. It contributes no new shape on the wire.
-		if unionReaches(v, t, map[*sdkmodel.Type]bool{}) {
-			continue
-		}
 		typ := g.ref(s, variant.Type, false)
 		field := names.claim("As" + exported(typ))
 		s.line("%s *%s", field, typ)
@@ -268,22 +267,6 @@ func (g *generator) union(s *source, t *sdkmodel.Type) {
 	}
 	s.line("})")
 	s.line("}")
-}
-
-func unionReaches(t, target *sdkmodel.Type, seen map[*sdkmodel.Type]bool) bool {
-	if t == target {
-		return true
-	}
-	if t.Kind != sdkmodel.KindUnion || seen[t] {
-		return false
-	}
-	seen[t] = true
-	for _, v := range t.Variants {
-		if unionReaches(v.Type.Type, target, seen) {
-			return true
-		}
-	}
-	return false
 }
 
 func jsonTag(value string) string {

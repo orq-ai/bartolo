@@ -173,7 +173,7 @@ func packageContract(t *testing.T) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/echo":
-			const message = `{"pet":{"pet-kind":"dog","name":"Spot"},"values":["seven",7,false],"units":{"unit":"hour","amount":2},"implicit":{"pet-kind":"Dog","name":"Scout"},"detail":{"points":42},"tool":{"kind":"openai:web_search"}}`
+			const message = `{"pet":{"pet-kind":"dog","name":"Spot"},"values":["seven",7,false],"units":{"unit":"hour","amount":2},"implicit":{"pet-kind":"Dog","name":"Scout"},"detail":{"points":42},"tool":{"kind":"openai:web_search"},"color":"red"}`
 			var got, want any
 			if err := json.Unmarshal([]byte(message), &want); err != nil {
 				t.Error(err)
@@ -184,8 +184,9 @@ func packageContract(t *testing.T) http.HandlerFunc {
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("union round trip: got %#v, want %#v", got, want)
 			}
-			// Decode a different mapped branch, including its secondary tag.
-			fmt.Fprint(w, strings.Replace(message, `"dog"`, `"kitten"`, 1))
+			// The response uses an alias, nested known and future tags, and the other string pattern.
+			response := strings.Replace(message, `"dog"`, `"kitten","friends":[{"pet-kind":"dog","name":"Jo"},{"pet-kind":"ferret","name":"New","future":true}]`, 1)
+			fmt.Fprint(w, strings.Replace(response, `"red"`, `"#ff0000"`, 1))
 		case "GET /v1/future":
 			fmt.Fprint(w, `{"pet-kind":"ferret","name":"New","future":true}`)
 		case "GET /v1/books":

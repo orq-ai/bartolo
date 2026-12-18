@@ -108,7 +108,7 @@ func dumpUnion(w io.Writer, t *Type) {
 		fmt.Fprintf(w, "  discriminator %s%s\n", d.Property, words(d.Inferred, "inferred"))
 	}
 	for _, v := range t.Variants {
-		line := "  | " + spell(v.Type, true)
+		line := "  | " + spell(v.Type, true) + variantConstraints(v.Type)
 		if len(v.Tags) > 0 {
 			line += " when " + strings.Join(v.Tags, ", ")
 		} else if v.TagPattern != "" {

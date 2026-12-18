@@ -39,6 +39,38 @@ func (b *builder) finish() {
 	sort.Strings(b.model.Warnings)
 }
 
+// Only follow direct union-to-union edges. An object field or container
+// consumes part of the JSON, so recursive trees through either are safe.
+// Direct cycles would keep decoding the same bytes and can also produce
+// illegal circular type aliases.
+func checkUnionCycles(types []*Type) error {
+	active, done := map[*Type]bool{}, map[*Type]bool{}
+	var visit func(*Type) error
+	visit = func(t *Type) error {
+		if t.Kind != KindUnion || done[t] {
+			return nil
+		}
+		if active[t] {
+			return fmt.Errorf("%s: direct union cycle through %s; put recursive references inside an object field or container", t.Origin, t.Name)
+		}
+		active[t] = true
+		for _, v := range t.Variants {
+			if err := visit(v.Type.Type); err != nil {
+				return err
+			}
+		}
+		delete(active, t)
+		done[t] = true
+		return nil
+	}
+	for _, t := range types {
+		if err := visit(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // A recursive array or map needs a name. Without one, neither a signature
 // nor a generated declaration can ever finish spelling its element type.
 // Repeat after collapsing unions, which can expose another structural cycle.
@@ -176,13 +208,59 @@ func resolveAlias(r *Ref) {
 	}
 }
 
-// mergeVariants folds variants of the same type into one: two branches that
-// resolve to one declared type, or two structural types spelled the same.
+// Equal host-language types can still accept different JSON values. Keep
+// their constraints in the branch identity, including nested array items.
+func variantConstraints(r Ref) string {
+	t := r.Type
+	if t == nil || t.Declared() {
+		return ""
+	}
+	c := t.Constraints
+	var out strings.Builder
+	if c.Pattern != "" {
+		fmt.Fprintf(&out, " pattern=%q", c.Pattern)
+	}
+	if c.MinLength > 0 {
+		fmt.Fprintf(&out, " minLength=%d", c.MinLength)
+	}
+	if c.MaxLength != nil {
+		fmt.Fprintf(&out, " maxLength=%d", *c.MaxLength)
+	}
+	if c.Minimum != nil {
+		fmt.Fprintf(&out, " minimum=%v", *c.Minimum)
+		if c.ExclusiveMin {
+			out.WriteString(" exclusive")
+		}
+	}
+	if c.Maximum != nil {
+		fmt.Fprintf(&out, " maximum=%v", *c.Maximum)
+		if c.ExclusiveMax {
+			out.WriteString(" exclusive")
+		}
+	}
+	if c.MultipleOf != nil {
+		fmt.Fprintf(&out, " multipleOf=%v", *c.MultipleOf)
+	}
+	if c.MinItems > 0 {
+		fmt.Fprintf(&out, " minItems=%d", c.MinItems)
+	}
+	if c.MaxItems != nil {
+		fmt.Fprintf(&out, " maxItems=%d", *c.MaxItems)
+	}
+	if t.Kind == KindArray || t.Kind == KindMap {
+		if nested := variantConstraints(t.Elem); nested != "" {
+			out.WriteString(" items(" + nested[1:] + ")")
+		}
+	}
+	return out.String()
+}
+
+// mergeVariants folds only branches with equivalent types and constraints.
 func mergeVariants(t *Type) {
 	var out []*Variant
 	index := map[string]int{}
 	for _, v := range t.Variants {
-		key := signature(v.Type)
+		key := signature(v.Type) + variantConstraints(v.Type)
 		if i, seen := index[key]; seen {
 			out[i].Tags = append(out[i].Tags, v.Tags...)
 			continue

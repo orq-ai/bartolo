@@ -44,6 +44,9 @@ func (g *generator) php() map[string][]byte {
 }
 
 func (g *generator) phpRef(r sdkmodel.Ref, optional, doc bool) string {
+	if scalar := r.Type.SharedScalar(); scalar != nil {
+		r.Type = scalar
+	}
 	typ := g.types[r.Type]
 	if typ == "" {
 		typ = g.phpType(r.Type, doc)
@@ -87,6 +90,9 @@ func (g *generator) phpType(t *sdkmodel.Type, doc bool) string {
 }
 
 func (g *generator) phpModel(b *source, t *sdkmodel.Type) {
+	if t.SharedScalar() != nil {
+		return
+	}
 	name := g.types[t]
 	switch t.Kind {
 	case sdkmodel.KindObject:

@@ -16,13 +16,21 @@ async fn unions() -> Result<(), Error> {
         ByName::Dog(Box::new(Dog::new("Dog", "Scout"))),
         Detail::Score(Box::new(Score::new(42))),
         Tool::ProviderTool(Box::new(ProviderTool::new("openai:web_search"))),
+        "red".into(),
     );
     let result = client
         .messages()
         .echo(MessagesEchoParams::new(message))
         .send()
         .await?;
-    assert!(matches!(result.pet, Pet::Cat(p) if p.tag == "kitten"));
+    let Pet::Cat(cat) = result.pet else {
+        panic!("expected cat")
+    };
+    assert_eq!(cat.tag, "kitten");
+    assert_eq!(result.color, "#ff0000");
+    let friends = cat.friends.unwrap();
+    assert!(matches!(&friends[0], Pet::Dog(d) if d.name == "Jo"));
+    assert!(matches!(&friends[1], Pet::Unknown(v) if v["future"] == true));
     assert!(matches!(result.implicit, ByName::Dog(p) if p.name == "Scout"));
     assert!(matches!(result.units, Units::Hours(u) if u.amount == 2));
     assert!(matches!(result.detail, Detail::Score(s) if s.points == 42));

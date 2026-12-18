@@ -214,21 +214,23 @@ and `lib/<gem>/generated/` respectively. Ruby signatures live in `sig/`.
   An explicit mapping has precedence. A branch can use the original component
   name, a constrained string pattern, or literal tags. Without a declaration,
   Bartolo infers a discriminator when every branch requires the same property
-  with distinct constants. See [dispatch and limitations](sdk-targets.md#union-behavior).
+  with distinct constants. Alternatives with the same scalar type and
+  different constraints keep their validation rules and share one public
+  scalar type. See [dispatch and limitations](sdk-targets.md#union-behavior).
 - **`allOf`** flattens into one object. An object whose `oneOf` branches only
   constrain it ("`emails` is required when `type` is email") stays one object
   with every property.
 - **Usage.** Each type records whether requests, responses, or both use it,
   which strict mode and the breaking-change rules need.
 
-The checked-in `testdata/orq/openapi.json` produces 142 operations and 4,620
-declarations (2,359 objects, 1,661 enums and 600 unions, including 223 with
+The checked-in `testdata/orq/openapi.json` produces 142 operations and 4,697
+declarations (2,359 objects, 1,661 enums and 677 unions, including 223 with
 discriminators). `TestOrqSchema` checks this snapshot. To inspect another
 revision, run `bartolo sdk model path/to/openapi.json`. The 379-operation
 snapshot used in planning produced 4,838 declarations (2,705 objects, 1,599
 enums and 534 unions, including 180 with discriminators). Counts depend on
 the input schema. CI checks the stable release with 398 operations and
-the preview with 430. The pinned preview contains 652 unions, including
+the preview with 430. The pinned preview contains 660 unions, including
 214 with discriminators. Each job verifies the checksum of its schema.
 
 `bartolo sdk diff old.yaml new.yaml --fail-on-breaking` exits nonzero for

@@ -84,6 +84,9 @@ func (g *generator) jvm() map[string][]byte {
 }
 
 func (g *generator) jvmRef(ref sdkmodel.Ref, optional bool) string {
+	if scalar := ref.Type.SharedScalar(); scalar != nil && g.Language == Java {
+		return g.jvmType(scalar)
+	}
 	typ := g.types[ref.Type]
 	if typ == "" {
 		typ = g.jvmType(ref.Type)
@@ -140,6 +143,9 @@ func (g *generator) wrapperType(t *sdkmodel.Type) string {
 }
 
 func (g *generator) javaModel(b *source, t *sdkmodel.Type) {
+	if t.SharedScalar() != nil {
+		return
+	}
 	name := g.types[t]
 	if t.Kind == sdkmodel.KindObject {
 		var fields, required, values []string
@@ -186,6 +192,10 @@ func kotlinString(s string) string { return strings.ReplaceAll(literal(s), "$", 
 
 func (g *generator) kotlinModel(b *source, t *sdkmodel.Type) {
 	name := g.types[t]
+	if scalar := t.SharedScalar(); scalar != nil {
+		b.line("\ntypealias %s = %s", name, g.jvmType(scalar))
+		return
+	}
 	if t.Kind == sdkmodel.KindObject {
 		if len(t.Fields) == 0 {
 			b.line("\nclass %s", name)

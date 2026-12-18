@@ -138,6 +138,31 @@ type Type struct {
 // Declared reports whether a generator emits a definition for the type.
 func (t *Type) Declared() bool { return t.Name != "" }
 
+// SharedScalar returns the public scalar type of a union whose alternatives
+// have the same representation. UUID and ULID patterns need distinct
+// validators, but callers should still pass a string for an ID.
+func (t *Type) SharedScalar() *Type {
+	if t == nil || t.Kind != KindUnion || t.Discriminator != nil || len(t.Variants) < 2 {
+		return nil
+	}
+	first := t.Variants[0].Type
+	if first.Nullable || first.Type == nil || first.Type.Declared() {
+		return nil
+	}
+	switch first.Type.Kind {
+	case KindString, KindInteger, KindNumber, KindBoolean:
+	default:
+		return nil
+	}
+	key := signature(first)
+	for _, v := range t.Variants[1:] {
+		if signature(v.Type) != key {
+			return nil
+		}
+	}
+	return first.Type
+}
+
 // Literal returns the single value of an enum that allows exactly one, which
 // is how a schema spells a constant.
 func (t *Type) Literal() (any, bool) {

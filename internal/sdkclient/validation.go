@@ -218,6 +218,9 @@ func (g *generator) typeCodec(t *sdkmodel.Type) map[string]any {
 			}
 		}
 		union := map[string]any{"variants": variants}
+		if g.Language == PHP && t.SharedScalar() != nil {
+			union["scalar"] = true
+		}
 		if t.OneOf {
 			union["oneOf"] = true
 		}

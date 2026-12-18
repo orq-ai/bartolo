@@ -7,10 +7,13 @@ suspend fun main() {
         Pet.ofDog(Dog("dog", "Spot")),
         listOf(Scalar.ofString("seven"), Scalar.ofInteger(7), Scalar.ofBoolean(false)),
         Units.ofHours(Hours(HoursUnit.HOUR, 2)), ByName.ofDog(Dog("Dog", "Scout")),
-        Detail.ofScore(Score(42)), Tool.ofProviderTool(ProviderTool("openai:web_search"))
+        Detail.ofScore(Score(42)), Tool.ofProviderTool(ProviderTool("openai:web_search")), "red"
     )
     val result = client.messages.echo(request)
     check(result.pet.isCat() && result.pet.asCat().tag == "kitten")
+    val friends = result.pet.asCat().friends!!
+    check(result.color == "#ff0000" && friends[0].asDog().name == "Jo")
+    check(!friends[1].isCat() && !friends[1].isDog() && friends[1].value.path("future").asBoolean())
     check(!result.pet.isDog() && result.implicit.asDog().name == "Scout")
     check(result.values[0].asString() == "seven")
     check(result.values[1].asInteger() == 7L && !result.values[2].asBoolean())

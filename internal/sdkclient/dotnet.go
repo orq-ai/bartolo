@@ -119,6 +119,9 @@ func (g *generator) unityMeta(path, importer string, folder bool) []byte {
 }
 
 func (g *generator) csRef(r sdkmodel.Ref, optional bool) string {
+	if scalar := r.Type.SharedScalar(); scalar != nil {
+		r.Type = scalar
+	}
 	typ := g.types[r.Type]
 	if typ == "" {
 		typ = g.csType(r.Type)
@@ -158,6 +161,9 @@ func (g *generator) csType(t *sdkmodel.Type) string {
 }
 
 func (g *generator) csModel(b *source, t *sdkmodel.Type) {
+	if t.SharedScalar() != nil {
+		return
+	}
 	name := g.types[t]
 	if t.Kind == sdkmodel.KindObject {
 		b.line("    public sealed partial class %s\n    {", name)

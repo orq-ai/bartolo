@@ -155,7 +155,11 @@ func (g *generator) rustModel(b *source, t *sdkmodel.Type) {
 	case sdkmodel.KindEnum:
 		g.rustEnum(b, t)
 	case sdkmodel.KindUnion:
-		g.rustUnion(b, t)
+		if scalar := t.SharedScalar(); scalar != nil {
+			b.line("pub type %s = %s;", name, g.rustType(scalar))
+		} else {
+			g.rustUnion(b, t)
+		}
 	case sdkmodel.KindMap, sdkmodel.KindArray:
 		b.line("#[derive(Clone, Debug, Default, Serialize, Deserialize)]")
 		b.line("#[serde(transparent)]\npub struct %s(pub %s);", name, g.rustCollection(t))

@@ -11,9 +11,13 @@ async function check() {
       implicit: { tag: "Dog", name: "Scout" },
       detail: { points: 42 },
       tool: { kind: "openai:web_search" },
+      color: "red",
     },
   });
   if (result.pet.tag !== "kitten" || result.pet.name !== "Spot") throw Error("mapped tag");
+  const friends = result.pet.friends;
+  if (result.color !== "#ff0000" || friends?.[0]?.tag !== "dog" || friends[0].name !== "Jo" ||
+      !("$unknown" in friends[1]) || friends[1].$value.future !== true) throw Error("nested variants");
   const tag: "cat" | "kitten" = result.pet.tag;
   if (tag !== "kitten" || result.implicit.tag !== "Dog" || result.implicit.name !== "Scout") throw Error("implicit tag");
   if (result.units.unit !== "hour" || result.units.amount !== 2) throw Error("inferred tag");
