@@ -117,12 +117,25 @@ fn check(value: &mut Value, rule: &Value, input: bool, depth: usize) -> Result<(
             return check(value, selected, input, depth + 1);
         }
         if input {
+            if shape["tagged"] == true {
+                return Err(invalid("missing or unknown discriminator"));
+            }
+            let mut selected = None;
             for candidate in variants {
                 let mut copy = value.clone();
                 if check(&mut copy, candidate, true, depth + 1).is_ok() {
-                    *value = copy;
-                    return Ok(());
+                    if selected.is_some() {
+                        return Err(invalid("ambiguous oneOf"));
+                    }
+                    selected = Some(copy);
+                    if shape["oneOf"] != true {
+                        break;
+                    }
                 }
+            }
+            if let Some(selected) = selected {
+                *value = selected;
+                return Ok(());
             }
             return Err(invalid("no matching union variant"));
         }
@@ -200,7 +213,33 @@ fn length(size: usize, rule: &Value) -> Result<(), Error> {
 
 fn tag<'a>(shape: &'a Value, value: &Value) -> Option<&'a Value> {
     let property = shape["property"].as_str()?;
-    shape["tags"].get(value.get(property)?.as_str()?)
+    match value.get(property)? {
+        Value::String(tag) => shape["tags"].get(tag).or_else(|| {
+            array(&shape["tagPatterns"]).iter().find_map(|entry| {
+                let re = regex::Regex::new(entry["pattern"].as_str()?).ok()?;
+                re.is_match(tag).then_some(&entry["rule"])
+            })
+        }),
+        tag @ (Value::Number(_) | Value::Bool(_)) => shape["tags"].get(tag.to_string()),
+        _ => None,
+    }
+}
+
+#[allow(dead_code)] // Only schemas with tagged unions use this.
+pub(super) fn serialize_variant<S: serde::Serializer, T: Serialize>(
+    name: &str,
+    index: usize,
+    item: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let value = serde_json::to_value(item).map_err(serde::ser::Error::custom)?;
+    let shape = &types()[name];
+    if shape["tagged"] == true && tag(shape, &value) != shape["variants"].get(index) {
+        return Err(serde::ser::Error::custom(
+            "wrong discriminator for selected union variant",
+        ));
+    }
+    value.serialize(serializer)
 }
 
 // When multiple candidates fit, preserve the original JSON rather than
@@ -212,10 +251,7 @@ pub(super) fn variant(name: &str, value: &Value) -> Option<usize> {
     if let Some(rule) = tag(shape, value) {
         return variants.iter().position(|v| v == rule);
     }
-    if shape["property"]
-        .as_str()
-        .is_some_and(|p| value.get(p).is_some())
-    {
+    if shape["tagged"] == true {
         return None;
     }
     let mut matched = variants.iter().enumerate().filter(|(_, rule)| {

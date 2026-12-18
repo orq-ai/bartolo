@@ -119,6 +119,8 @@ type Type struct {
 
 	// Variants are a union's alternatives.
 	Variants []*Variant
+	// OneOf distinguishes exclusive alternatives from anyOf and type arrays.
+	OneOf bool
 	// Discriminator is set when one property tells a union's variants apart.
 	Discriminator *Discriminator
 
@@ -166,6 +168,12 @@ type Variant struct {
 	Type Ref
 	// Tags are the discriminator values that select this variant.
 	Tags []string
+	// TagPattern selects an open set of values such as "provider:tool".
+	// Explicit mappings take priority over a matching pattern.
+	TagPattern string
+	// OpenAPI's implicit mapping uses the original component name, even
+	// after a language renderer, name lock or allOf wrapper renames it.
+	implicitTag string
 }
 
 // Discriminator names the property that selects a union's variant.

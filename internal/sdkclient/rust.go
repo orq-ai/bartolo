@@ -296,7 +296,11 @@ func (g *generator) rustEnum(b *source, t *sdkmodel.Type) {
 
 func (g *generator) rustUnion(b *source, t *sdkmodel.Type) {
 	name := g.types[t]
-	b.line("#[derive(Clone, Debug, Serialize, Deserialize)]")
+	if t.Discriminator != nil {
+		b.line("#[derive(Clone, Debug, Deserialize)]")
+	} else {
+		b.line("#[derive(Clone, Debug, Serialize, Deserialize)]")
+	}
 	b.line(`#[serde(untagged, from = "Value")]`)
 	b.line("pub enum %s {", name)
 	taken := reserve("Self Unknown")
@@ -313,6 +317,15 @@ func (g *generator) rustUnion(b *source, t *sdkmodel.Type) {
 		b.line("    %s(%s),", members[i], ty)
 	}
 	b.line("    Unknown(Value),\n}")
+	if t.Discriminator != nil {
+		b.line("\nimpl Serialize for %s {", name)
+		b.line("    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {")
+		b.line("        match self {")
+		for i, member := range members {
+			b.line("            Self::%s(v) => schema::serialize_variant(%s, %d, v, serializer),", member, rustString(name), i)
+		}
+		b.line("            Self::Unknown(v) => v.serialize(serializer),\n        }\n    }\n}")
+	}
 	b.line("\nimpl From<Value> for %s {", name)
 	b.line("    fn from(value: Value) -> Self {")
 	b.line("        let selected = schema::variant(%s, &value);", rustString(name))

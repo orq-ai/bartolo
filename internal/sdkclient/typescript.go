@@ -59,6 +59,9 @@ export { APIError, SDKValidationError, type ClientOptions, type RequestOptions }
 	models.WriteString(TSHeader)
 	// APIs returning only primitives still need an importable module.
 	models.line("export {};")
+	if slices.ContainsFunc(g.model.Types, func(t *sdkmodel.Type) bool { return discriminatorFields(t) != nil }) {
+		models.line("export interface UnknownVariant { readonly $unknown: true; readonly $value: Record<string, unknown> }\n")
+	}
 	client.WriteString(TSHeader)
 	client.line(`import type * as models from "./models.js";`)
 	client.line(`import { Runtime, type ClientOptions, type RequestOptions, type Codecs } from "./runtime.js";`)
@@ -130,8 +133,23 @@ func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string
 		b.line("}\n")
 	case sdkmodel.KindUnion:
 		var types []string
-		for _, v := range t.Variants {
-			types = append(types, g.tsRef(v.Type, ""))
+		fields := discriminatorFields(t)
+		var unknown []string
+		for i, v := range t.Variants {
+			typ := g.tsRef(v.Type, "")
+			if fields != nil {
+				tag := g.fields[fields[i]]
+				if len(v.Tags) > 0 && fields[i].Type.Type.Kind == sdkmodel.KindString {
+					typ = "(" + typ + " & { " + tag + ": " + strings.Join(quoted(v.Tags), " | ") + " })"
+				}
+				if !slices.Contains(unknown, tag+"?: never") {
+					unknown = append(unknown, tag+"?: never")
+				}
+			}
+			types = append(types, typ)
+		}
+		if fields != nil {
+			types = append(types, "(UnknownVariant & { "+strings.Join(unknown, "; ")+" })")
 		}
 		b.line("export type %s = %s;\n", name, tsUnion(types))
 	case sdkmodel.KindEnum:

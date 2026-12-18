@@ -82,7 +82,7 @@ type Shape struct {
 }
 
 func (v Shape) MarshalJSON() ([]byte, error) {
-	return encodeUnion(v.Raw, v.AsCircle, v.AsSquare)
+	return encodeUnion(v.Raw, "type", []unionCase{{target: v.AsCircle, tags: []string{"circle", "round"}}, {target: v.AsSquare, tags: []string{"square"}}})
 }
 func (v *Shape) UnmarshalJSON(data []byte) error {
 	*v = Shape{}
@@ -100,7 +100,7 @@ type Size struct {
 }
 
 func (v Size) MarshalJSON() ([]byte, error) {
-	return encodeUnion(v.Raw, v.AsSizePx, v.AsSizePercent)
+	return encodeUnion(v.Raw, "unit", []unionCase{{target: v.AsSizePx, tags: []string{"px"}}, {target: v.AsSizePercent, tags: []string{"percent"}}})
 }
 func (v *Size) UnmarshalJSON(data []byte) error {
 	*v = Size{}
@@ -208,7 +208,7 @@ type WidgetCount struct {
 }
 
 func (v WidgetCount) MarshalJSON() ([]byte, error) {
-	return encodeUnion(v.Raw, v.AsInt, v.AsString)
+	return encodeUnion(v.Raw, "", []unionCase{{target: v.AsInt}, {target: v.AsString}})
 }
 func (v *WidgetCount) UnmarshalJSON(data []byte) error {
 	*v = WidgetCount{}
@@ -232,7 +232,7 @@ type WidgetMaterial struct {
 }
 
 func (v WidgetMaterial) MarshalJSON() ([]byte, error) {
-	return encodeUnion(v.Raw, v.AsWidgetMaterial1, v.AsString)
+	return encodeUnion(v.Raw, "", []unionCase{{target: v.AsWidgetMaterial1}, {target: v.AsString}})
 }
 func (v *WidgetMaterial) UnmarshalJSON(data []byte) error {
 	*v = WidgetMaterial{}

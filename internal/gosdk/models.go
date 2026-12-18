@@ -219,11 +219,17 @@ func (g *generator) union(s *source, t *sdkmodel.Type) {
 		typ := g.ref(s, variant.Type, false)
 		field := names.claim("As" + exported(typ))
 		s.line("%s *%s", field, typ)
-		values = append(values, "v."+field)
+		value := "{target: v." + field
 		opts := []string{"target: &v." + field}
 		if len(variant.Tags) > 0 {
 			opts = append(opts, "tags:"+stringSlice(variant.Tags))
+			value += ", tags:" + stringSlice(variant.Tags)
+		} else if variant.TagPattern != "" {
+			pattern := "pattern:" + strconv.Quote(variant.TagPattern)
+			opts = append(opts, pattern)
+			value += ", " + pattern
 		}
+		values = append(values, value+"}")
 		if len(v.Values) > 0 {
 			literals := make([]string, len(v.Values))
 			for i, value := range v.Values {
@@ -247,13 +253,13 @@ func (g *generator) union(s *source, t *sdkmodel.Type) {
 	s.line("// Raw retains an unrecognized variant for forward compatibility.")
 	s.line("Raw json.RawMessage")
 	s.line("}")
-	s.line("func (v %s) MarshalJSON() ([]byte, error) {", name)
-	s.line("return encodeUnion(%s)", strings.Join(append([]string{"v.Raw"}, values...), ","))
-	s.line("}")
 	disc := ""
 	if t.Discriminator != nil {
 		disc = t.Discriminator.Property
 	}
+	s.line("func (v %s) MarshalJSON() ([]byte, error) {", name)
+	s.line("return encodeUnion(v.Raw, %q, []unionCase{%s})", disc, strings.Join(values, ","))
+	s.line("}")
 	s.line("func (v *%s) UnmarshalJSON(data []byte) error {", name)
 	s.line("*v = %s{}", name)
 	s.line("return decodeUnion(data,&v.Raw,%q,[]unionCase{", disc)

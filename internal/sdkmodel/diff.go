@@ -295,6 +295,10 @@ func (d *differ) types(old, updated *Model) {
 			d.members(subject, "value", enumValues(was), enumValues(now))
 		case now.Kind == KindUnion:
 			d.members(subject, "variant", variantSignatures(was), variantSignatures(now))
+			if was.OneOf != now.OneOf {
+				d.add(Breaking, subject, "changed union exclusivity")
+			}
+			d.members(subject, "discriminator", discriminatorSignatures(was), discriminatorSignatures(now))
 		}
 	}
 }
@@ -404,6 +408,25 @@ func variantSignatures(t *Type) []string {
 	out := make([]string, len(t.Variants))
 	for i, v := range t.Variants {
 		out[i] = signature(v.Type)
+	}
+	return out
+}
+
+// Tag aliases are additive, but removing a tag or moving it to a different
+// branch changes how existing payloads are interpreted.
+func discriminatorSignatures(t *Type) []string {
+	if t.Discriminator == nil {
+		return nil
+	}
+	key := t.Discriminator.Property
+	out := []string{key}
+	for _, v := range t.Variants {
+		for _, tag := range v.Tags {
+			out = append(out, fmt.Sprintf("%s=%q selects %s", key, tag, signature(v.Type)))
+		}
+		if v.TagPattern != "" {
+			out = append(out, fmt.Sprintf("%s matching %q selects %s", key, v.TagPattern, signature(v.Type)))
+		}
 	}
 	return out
 }

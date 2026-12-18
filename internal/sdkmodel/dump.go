@@ -101,6 +101,9 @@ func dumpObject(w io.Writer, t *Type) {
 }
 
 func dumpUnion(w io.Writer, t *Type) {
+	if t.OneOf {
+		fmt.Fprintln(w, "  oneOf")
+	}
 	if d := t.Discriminator; d != nil {
 		fmt.Fprintf(w, "  discriminator %s%s\n", d.Property, words(d.Inferred, "inferred"))
 	}
@@ -108,6 +111,8 @@ func dumpUnion(w io.Writer, t *Type) {
 		line := "  | " + spell(v.Type, true)
 		if len(v.Tags) > 0 {
 			line += " when " + strings.Join(v.Tags, ", ")
+		} else if v.TagPattern != "" {
+			line += " when matching " + literal(v.TagPattern)
 		}
 		fmt.Fprintln(w, line)
 	}

@@ -158,6 +158,49 @@ func TestDiscriminators(t *testing.T) {
 	typeNamed(t, m, "SizePercent")
 }
 
+func TestUnionDispatch(t *testing.T) {
+	const path = "../sdkgen/testdata/unions.yaml"
+	m := load(t, path)
+	for _, tc := range []struct {
+		name      string
+		exclusive bool
+		tags      string
+	}{
+		{"Pet", true, "cat,kitten/dog"},
+		{"ByName", true, "Cat/Dog"},
+		{"WithCommonFields", true, "cat/dog"},
+		{"Tool", false, "lookup/^[a-z][a-z0-9_-]*:.+$"},
+		{"Detail", false, "/"},
+		{"Scalar", true, "//"},
+		{"Units", false, "day/hour"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typ := typeNamed(t, m, tc.name)
+			var choices []string
+			for _, v := range typ.Variants {
+				choices = append(choices, strings.Join(v.Tags, ",")+v.TagPattern)
+			}
+			if typ.OneOf != tc.exclusive || strings.Join(choices, "/") != tc.tags {
+				t.Errorf("oneOf=%t branches=%v", typ.OneOf, choices)
+			}
+		})
+	}
+	for _, v := range typeNamed(t, m, "WithCommonFields").Variants {
+		for _, k := range []string{"trace_id", "name", "pet-kind"} {
+			if !field(t, v.Type.Type, k).Required {
+				t.Errorf("lost %s on %s", k, v.Type.Type.Name)
+			}
+		}
+	}
+	locked := build(t, path, Options{PreserveShapes: true})
+	for _, name := range []string{"Tool", "ByName"} {
+		v := typeNamed(t, locked, name).Variants[1]
+		if v.TagPattern != "" || len(v.Tags) != 0 {
+			t.Errorf("%s: rewrote the tag table of a compatibility lock", name)
+		}
+	}
+}
+
 func TestUsage(t *testing.T) {
 	m := load(t, "testdata/fixture.yaml")
 	for name, want := range map[string][2]bool{

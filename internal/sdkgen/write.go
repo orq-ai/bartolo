@@ -24,12 +24,13 @@ import (
 // Plan owns just the generated sources. Package manifests are bootstrapped
 // once and may subsequently contain user-owned dependencies and scripts.
 type Plan struct {
-	Language string
-	Output   string
-	Lock     string
-	Warnings []string
-	module   string
-	files    map[string][]byte
+	Language  string
+	Output    string
+	Lock      string
+	Warnings  []string
+	module    string
+	namespace string
+	files     map[string][]byte
 }
 
 func (p *Plan) Write() error {
@@ -115,6 +116,13 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 		strings.HasSuffix(name, "/_hooks/globalhook.py") || strings.HasSuffix(name, "/_hooks/registration.py") {
 		return false, nil
 	}
+	if sdkclient.UsesNamespace(p.Language) && isManifest(name) {
+		return false, p.checkManifest(name, data)
+	}
+	if p.Language == sdkclient.Unity && strings.HasSuffix(name, ".meta") {
+		// The editor owns import settings and GUIDs after scaffolding.
+		return false, nil
+	}
 	if p.Language == sdkclient.Rust && name == "Cargo.toml" {
 		return false, p.checkCargo(data)
 	}
@@ -170,7 +178,10 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 	if p.Language == sdkclient.Python || p.Language == sdkclient.Ruby {
 		header = sdkclient.PyHeader
 	}
-	if filepath.Base(name) == "schema.json" && (p.Language == sdkclient.Rust || p.Language == sdkclient.Ruby) {
+	if p.Language == sdkclient.PHP && filepath.Ext(name) == ".php" {
+		header = sdkclient.PHPHeader
+	}
+	if filepath.Base(name) == "schema.json" && sdkclient.UsesSchema(p.Language) {
 		header = sdkclient.SchemaHeader
 	}
 	if !bytes.HasPrefix(data, []byte(header)) || !bytes.HasPrefix(p.files[name], []byte(header)) {

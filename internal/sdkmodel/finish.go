@@ -16,7 +16,7 @@ func (b *builder) finish() {
 	}
 	for _, t := range b.model.Types {
 		if t.Kind == KindUnion {
-			discriminate(t)
+			discriminate(t, b.preserveShapes)
 		}
 	}
 	for _, op := range b.model.Operations {
@@ -196,7 +196,7 @@ func mergeVariants(t *Type) {
 // discriminate finds the value of the discriminator property that selects
 // each variant of a union. Where the document declares no discriminator, it
 // looks for one.
-func discriminate(t *Type) {
+func discriminate(t *Type, preserve bool) {
 	if t.Discriminator == nil {
 		inferDiscriminator(t)
 		return
@@ -205,8 +205,31 @@ func discriminate(t *Type) {
 		if len(v.Tags) > 0 {
 			continue
 		}
-		if tag, ok := literalField(v.Type.Type, t.Discriminator.Property); ok {
+		property := t.Discriminator.Property
+		if tag, ok := literalField(v.Type.Type, property); ok {
 			v.Tags = []string{tag}
+			continue
+		}
+		// Locks reproduce the exact set of declared alternatives from the
+		// published SDK, including intentional omissions from its tag table.
+		if preserve {
+			continue
+		}
+		for _, f := range v.Type.Type.Fields {
+			if f.Name != property {
+				continue
+			}
+			switch typ := f.Type.Type; {
+			case typ.Kind == KindEnum:
+				for _, value := range typ.Values {
+					v.Tags = append(v.Tags, fmt.Sprint(value))
+				}
+			case typ.Kind == KindString && typ.Constraints.Pattern != "":
+				v.TagPattern = typ.Constraints.Pattern
+			case v.implicitTag != "":
+				v.Tags = []string{v.implicitTag}
+			}
+			break
 		}
 	}
 }

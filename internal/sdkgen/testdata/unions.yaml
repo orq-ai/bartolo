@@ -1,0 +1,125 @@
+openapi: 3.1.0
+info: {title: Shapes, version: 1.0.0}
+paths:
+  /echo:
+    post:
+      operationId: echo
+      x-sdk-group: messages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Message"}
+      responses:
+        "200":
+          description: The original object
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Message"}
+  /future:
+    get:
+      operationId: future
+      x-sdk-group: messages
+      responses:
+        "200":
+          description: New server-side variant
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Pet"}
+components:
+  schemas:
+    Message:
+      type: object
+      required: [pet, values, units, implicit, detail, tool]
+      properties:
+        pet: {$ref: "#/components/schemas/Pet"}
+        values: {type: array, items: {$ref: "#/components/schemas/Scalar"}}
+        units: {$ref: "#/components/schemas/Units"}
+        implicit: {$ref: "#/components/schemas/ByName"}
+        detail: {$ref: "#/components/schemas/Detail"}
+        tool: {$ref: "#/components/schemas/Tool"}
+        child: {$ref: "#/components/schemas/Message"}
+    Tool:
+      anyOf:
+        - {$ref: "#/components/schemas/BuiltinTool"}
+        - {$ref: "#/components/schemas/ProviderTool"}
+      discriminator:
+        propertyName: kind
+        mapping: {lookup: "#/components/schemas/BuiltinTool"}
+    BuiltinTool:
+      type: object
+      required: [kind]
+      properties: {kind: {type: string}}
+    ProviderTool:
+      type: object
+      required: [kind]
+      properties:
+        kind: {type: string, pattern: "^[a-z][a-z0-9_-]*:.+$"}
+    # Both variants have the same shape. Only the tag distinguishes them.
+    Cat:
+      type: object
+      required: [pet-kind, name]
+      properties:
+        pet-kind: {type: string, x-sdk-name: tag}
+        name: {type: string}
+    Dog:
+      type: object
+      required: [pet-kind, name]
+      properties:
+        pet-kind: {type: string, x-sdk-name: tag}
+        name: {type: string}
+    Pet:
+      oneOf:
+        - {$ref: "#/components/schemas/Cat"}
+        - {$ref: "#/components/schemas/Dog"}
+      discriminator:
+        propertyName: pet-kind
+        mapping:
+          cat: "#/components/schemas/Cat"
+          kitten: "#/components/schemas/Cat"
+          dog: "#/components/schemas/Dog"
+    ByName:
+      oneOf:
+        - {$ref: "#/components/schemas/Cat"}
+        - {$ref: "#/components/schemas/Dog"}
+      discriminator: {propertyName: pet-kind}
+    Units:
+      anyOf:
+        - {$ref: "#/components/schemas/Days"}
+        - {$ref: "#/components/schemas/Hours"}
+    Days:
+      type: object
+      required: [unit, amount]
+      properties: {unit: {type: string, const: day}, amount: {type: integer}}
+    Hours:
+      type: object
+      required: [unit, amount]
+      properties: {unit: {type: string, const: hour}, amount: {type: integer}}
+    Scalar:
+      oneOf: [{type: string}, {type: integer}, {type: boolean}]
+    Detail:
+      anyOf:
+        - {$ref: "#/components/schemas/Note"}
+        - {$ref: "#/components/schemas/Score"}
+    Note:
+      type: object
+      required: [text]
+      properties: {text: {type: string}}
+    Score:
+      type: object
+      required: [points]
+      properties: {points: {type: integer}}
+    WithCommonFields:
+      type: object
+      required: [trace_id, pet-kind]
+      properties:
+        trace_id: {type: string}
+        pet-kind: {type: string}
+      oneOf:
+        - {$ref: "#/components/schemas/Cat"}
+        - {$ref: "#/components/schemas/Dog"}
+      discriminator:
+        propertyName: pet-kind
+        mapping:
+          cat: "#/components/schemas/Cat"
+          dog: "#/components/schemas/Dog"

@@ -16,7 +16,7 @@ import (
 //	x-sdk-sse-sentinel  <- x-speakeasy-sse-sentinel
 //	x-sdk-timeout       <- x-speakeasy-timeout
 //
-// x-sdk-<language> (go, typescript, python, rust, ruby) holds a name, group, or ignore
+// x-sdk-<language> holds a name, group, or ignore
 // that applies to that language only.
 const (
 	annGroup    = "group"
@@ -37,7 +37,7 @@ var speakeasyKeys = map[string]string{
 }
 
 // Languages are the SDK languages a per-language annotation can name.
-var Languages = []string{"go", "typescript", "python", "rust", "ruby"}
+var Languages = []string{"go", "typescript", "python", "rust", "ruby", "php", "java", "kotlin", "csharp", "unity", "swift"}
 
 // annotation returns the value of an SDK annotation and whether it is set.
 func annotation(ext map[string]any, key string) (any, bool) {
