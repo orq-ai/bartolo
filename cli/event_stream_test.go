@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -135,14 +136,14 @@ func TestEventStreamStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream := decoded.(*EventStream)
-	errStop := io.EOF
+	errStop := errors.New("stop")
 	err = stream.Each(func(e Event) error {
 		if string(e.Data) != "1" {
 			t.Errorf("first event = %q", e.Data)
 		}
 		return errStop
 	})
-	if err != errStop {
+	if !errors.Is(err, errStop) {
 		t.Errorf("err = %v", err)
 	}
 	if time.Since(start) > 2*time.Second {
@@ -152,9 +153,9 @@ func TestEventStreamStreams(t *testing.T) {
 
 func TestWriteEvents(t *testing.T) {
 	cmd, stdout := outputCmd(t, "")
-	body := "event: response.created\ndata: {\"type\": \"response.created\",\ndata: \"id\": 1}\n\ndata: plain text\n\ndata: [DONE]\n\n"
+	body := "event: response.created\ndata: {\"type\": \"response.created\",\ndata: \"id\": 1}\n\ndata: plain\ndata: text\n\ndata: [DONE]\n\n"
 	err := WriteEvents(cmd, &EventStream{Body: io.NopCloser(strings.NewReader(body))}, nil)
-	want := "{\"type\":\"response.created\",\"id\":1}\nplain text\n"
+	want := "{\"type\":\"response.created\",\"id\":1}\n\"plain\\ntext\"\n"
 	if err != nil || stdout.String() != want {
 		t.Errorf("got %q, %v; want %q", stdout, err, want)
 	}
@@ -172,6 +173,8 @@ func TestWriteEventsFailsOnErrorEvent(t *testing.T) {
 		"error type":                  "data: {\"type\":\"error\",\"message\":\"boom\"}\n\n",
 		"error field":                 "data: {\"error\":{\"message\":\"boom\"}}\n\ndata: [DONE]\n\n",
 		"failed response":             "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"boom\"}}}\n\n",
+		"agent errored":               "data: {\"type\":\"event.agents.errored\",\"data\":{\"error\":\"boom\",\"code\":500}}\n\n",
+		"agent timeout":               "data: {\"type\":\"agents.timeout\",\"data\":{\"message\":\"boom\"}}\n\n",
 		"more events after the error": "event: error\ndata: {\"message\":\"boom\"}\n\ndata: 2\n\n",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -184,9 +187,9 @@ func TestWriteEventsFailsOnErrorEvent(t *testing.T) {
 	}
 
 	cmd, _ := outputCmd(t, "")
-	body := "data: {\"type\":\"response.created\",\"error\":null}\n\ndata: {\"type\":\"mcp_call.failed\"}\n\n"
+	body := "data: {\"type\":\"response.created\",\"error\":null}\n\ndata: {\"error\":\"\"}\n\ndata: {\"type\":\"mcp_call.failed\"}\n\n"
 	if err := WriteEvents(cmd, &EventStream{Body: io.NopCloser(strings.NewReader(body))}, nil); err != nil {
-		t.Errorf("a null error field or a failed tool call is not an error: %v", err)
+		t.Errorf("an empty error field or a failed tool call is not an error: %v", err)
 	}
 }
 
@@ -213,5 +216,15 @@ func TestWriteEventsInterrupted(t *testing.T) {
 	err := WriteEvents(cmd, &EventStream{Body: body}, nil)
 	if err == nil || err.Error() != "interrupted" || stdout.String() != "1\n" {
 		t.Errorf("err = %v, stdout = %q", err, stdout)
+	}
+}
+
+// Native OpenAI Responses streams end after response.completed with no [DONE].
+func TestEventStreamWithoutDone(t *testing.T) {
+	cmd, stdout := outputCmd(t, "")
+	body := "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"
+	err := WriteEvents(cmd, &EventStream{Body: io.NopCloser(strings.NewReader(body))}, nil)
+	if err != nil || stdout.String() != "{\"type\":\"response.completed\"}\n" {
+		t.Errorf("got %q, %v", stdout, err)
 	}
 }

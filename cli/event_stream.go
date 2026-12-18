@@ -25,6 +25,17 @@ type EventStream struct {
 	Body io.ReadCloser
 }
 
+// streamFailures are the event types that end a stream in failure: the
+// Responses API's error and response.failed, and the agent streams' errors and
+// timeout. A failed tool call along the way does not end the run.
+var streamFailures = map[string]bool{
+	"error":                true,
+	"response.failed":      true,
+	"agents.error":         true,
+	"agents.timeout":       true,
+	"event.agents.errored": true,
+}
+
 // Event is one server-sent event: its name, empty when the server sent none,
 // and its data lines joined by newlines.
 type Event struct {
@@ -62,6 +73,8 @@ func UnmarshalEventResponse(resp *gentleman.Response, params *viper.Viper, decod
 
 // Each calls fn for every event until the stream ends or sends the data
 // "[DONE]", then closes the body. Comments, ids and retry fields are skipped.
+// A stream may end without "[DONE]": the Responses API leaves it out on native
+// OpenAI streams, as OpenAI does.
 func (s *EventStream) Each(fn func(Event) error) error {
 	defer s.Body.Close()
 	r := bufio.NewReader(s.Body)
@@ -110,26 +123,37 @@ func (s *EventStream) Each(fn func(Event) error) error {
 	}
 }
 
-// failed reports an event that carries an error: one named "error" or
-// "response.failed", or JSON data whose type is one of those or that has an
-// "error" field. response.failed is how the Responses API ends a run that
-// failed; a failed tool call along the way is not the end of the run.
+// failed reports an event that ends the stream in failure: its name or JSON
+// type is in streamFailures, or its JSON data has a non-empty "error" field.
 func (e Event) failed() bool {
-	if e.Name == "error" || e.Name == "response.failed" {
+	if streamFailures[e.Name] {
 		return true
 	}
 	var body struct {
-		Type  string          `json:"type"`
-		Error json.RawMessage `json:"error"`
+		Type  string      `json:"type"`
+		Error interface{} `json:"error"`
 	}
 	if json.Unmarshal(e.Data, &body) != nil {
 		return false
 	}
-	return body.Type == "error" || body.Type == "response.failed" || len(body.Error) > 0 && string(body.Error) != "null"
+	if streamFailures[body.Type] {
+		return true
+	}
+	switch v := body.Error.(type) {
+	case nil:
+		return false
+	case string:
+		return v != ""
+	case bool:
+		return v
+	default:
+		return true
+	}
 }
 
 // WriteEvents prints the result of a command that can answer with an event
-// stream: the data of each event on its own line as it arrives, JSON compacted.
+// stream: the data of each event as one line of JSON as it arrives, compacted,
+// or as a JSON string when it is not JSON.
 // format prints a result that is not a stream. An event that carries an error
 // is printed too, and then fails the command once the stream ends.
 func WriteEvents(cmd *cobra.Command, decoded interface{}, format func() error) error {
@@ -157,7 +181,8 @@ func WriteEvents(cmd *cobra.Command, decoded interface{}, format func() error) e
 		buf.Reset()
 		if json.Compact(&buf, e.Data) != nil {
 			buf.Reset()
-			buf.Write(e.Data)
+			text, _ := json.Marshal(string(e.Data))
+			buf.Write(text)
 		}
 		buf.WriteByte('\n')
 		if e.failed() && failure == nil {
@@ -169,11 +194,8 @@ func WriteEvents(cmd *cobra.Command, decoded interface{}, format func() error) e
 	if ctx.Err() != nil {
 		return errors.New("interrupted")
 	}
-	if err != nil {
-		return err
-	}
 	if failure != nil {
 		return fmt.Errorf("the stream sent an error: %s", failure)
 	}
-	return nil
+	return err
 }
