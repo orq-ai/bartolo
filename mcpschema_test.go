@@ -545,17 +545,47 @@ paths:
       operationId: Canonical
       x-bartolo-mcp-hints: {destructive: true}
       responses: {"200": {description: ok}}
+  /soft-update:
+    put:
+      operationId: SoftUpdate
+      x-mcp-hints: {destructive: false}
+      responses: {"200": {description: ok}}
+  /soft-patch:
+    patch:
+      operationId: SoftPatch
+      x-mcp-hints: {destructive: false}
+      responses: {"200": {description: ok}}
+  /search:
+    post:
+      operationId: Search
+      x-mcp-hints: {readOnly: true}
+      responses: {"200": {description: ok}}
+  /manual:
+    put:
+      operationId: Manual
+      x-mcp-hints: {idempotent: false}
+      responses: {"200": {description: ok}}
+  /external:
+    get:
+      operationId: External
+      x-mcp-hints: {openWorld: true}
+      responses: {"200": {description: ok}}
 `))
 
 	cases := []struct {
-		path, method, why                 string
-		readOnly, destructive, idempotent bool
+		path, method, why                            string
+		readOnly, destructive, idempotent, openWorld bool
 	}{
-		{"/bulk-delete", "post", "x-mcp-hints destructive on POST", false, true, false},
-		{"/both", "post", "x-bartolo-mcp-hints wins over a malformed x-mcp-hints", false, true, false},
-		{"/canonical", "post", "x-bartolo-mcp-hints alone", false, true, false},
-		{"/plain", "get", "GET without hints keeps the method default", true, false, true},
-		{"/purge", "get", "destructive clears the GET readOnly default", false, true, true},
+		{"/bulk-delete", "post", "x-mcp-hints destructive on POST", false, true, false, false},
+		{"/both", "post", "x-bartolo-mcp-hints wins over a malformed x-mcp-hints", false, true, false, false},
+		{"/canonical", "post", "x-bartolo-mcp-hints alone", false, true, false, false},
+		{"/plain", "get", "GET without hints keeps the method default", true, false, true, false},
+		{"/purge", "get", "destructive clears the GET readOnly default", false, true, true, false},
+		{"/soft-update", "put", "destructive: false corrects the PUT default", false, false, true, false},
+		{"/soft-patch", "patch", "destructive: false corrects the PATCH default", false, false, false, false},
+		{"/search", "post", "readOnly: true on a read-style POST", true, false, true, false},
+		{"/manual", "put", "idempotent: false overrides the PUT default", false, true, false, false},
+		{"/external", "get", "openWorld: true opts out of the closed-domain default", true, false, true, true},
 	}
 	for _, tc := range cases {
 		op := findOp(api, tc.path, tc.method)
@@ -563,23 +593,44 @@ paths:
 			t.Fatalf("%s %s missing", tc.method, tc.path)
 		}
 		m := op.MCP
-		if m.ReadOnly != tc.readOnly || m.Destructive != tc.destructive || m.Idempotent != tc.idempotent {
-			t.Errorf("%s: ro=%v dest=%v idem=%v, want %v/%v/%v",
-				tc.why, m.ReadOnly, m.Destructive, m.Idempotent,
-				tc.readOnly, tc.destructive, tc.idempotent)
+		if m.ReadOnly != tc.readOnly || m.Destructive != tc.destructive || m.Idempotent != tc.idempotent || m.OpenWorld != tc.openWorld {
+			t.Errorf("%s: ro=%v dest=%v idem=%v open=%v, want %v/%v/%v/%v",
+				tc.why, m.ReadOnly, m.Destructive, m.Idempotent, m.OpenWorld,
+				tc.readOnly, tc.destructive, tc.idempotent, tc.openWorld)
 		}
 	}
 }
 
+func TestMCPHintsRejectDeleteNonDestructive(t *testing.T) {
+	spec := loadTestSpec(t, `
+openapi: 3.1.0
+info: {title: t, version: "1"}
+paths:
+  /resource:
+    delete:
+      operationId: DeleteResource
+      x-mcp-hints: {destructive: false}
+      responses: {"200": {description: ok}}
+`)
+	defer func() {
+		err, _ := recover().(error)
+		if err == nil || !strings.Contains(err.Error(), "DELETE cannot be destructive: false") {
+			t.Fatalf("a DELETE marked destructive: false should fail generation, got %v", err)
+		}
+	}()
+	ProcessAPI("example", spec, nil)
+}
+
 func TestMCPHintsMalformedFailsGeneration(t *testing.T) {
 	cases := []struct{ name, hints, want string }{
-		{"non-boolean value", `{destructive: "yes"}`, "cannot unmarshal string"},
-		{"unknown key", `{dangerous: true}`, `unknown field "dangerous"`},
-		{"other annotation", `{readOnly: true}`, `unknown field "readOnly"`},
-		{"not an object", `true`, "cannot unmarshal bool"},
-		{"empty object", `{}`, "destructive is missing or null"},
-		{"null value", `{destructive: null}`, "destructive is missing or null"},
-		{"false", `{destructive: false}`, "destructive: false is not supported"},
+		{"non-boolean value", `{destructive: "yes"}`, "destructive must be a boolean"},
+		{"unknown key", `{dangerous: true}`, `unknown hint "dangerous"`},
+		{"not an object", `true`, "must be an object of boolean hints"},
+		{"empty object", `{}`, "is empty; set at least one of"},
+		{"null value", `{destructive: null}`, "destructive is null"},
+		{"contradiction", `{readOnly: true, destructive: true}`, "contradict each other"},
+		{"non-boolean idempotent", `{idempotent: 1}`, "idempotent must be a boolean"},
+		{"null openWorld", `{openWorld: null}`, "openWorld is null"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -598,7 +649,7 @@ paths:
 				if err == nil {
 					t.Fatalf("x-mcp-hints: %s should fail generation", tc.hints)
 				}
-				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints accepts only {destructive: true}") || !strings.Contains(err.Error(), tc.want) {
+				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints") || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("error should name the operation and say %q, got %q", tc.want, err)
 				}
 			}()
