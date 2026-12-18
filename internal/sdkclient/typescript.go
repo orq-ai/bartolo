@@ -109,6 +109,7 @@ func optional(required bool) string {
 }
 
 func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string]any) {
+	codecs[g.types[t]] = g.typeCodec(t)
 	name := g.types[t]
 	if t.Deprecated {
 		b.line("/** @deprecated */")
@@ -116,48 +117,24 @@ func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string
 	switch t.Kind {
 	case sdkmodel.KindObject:
 		b.line("export interface %s {", name)
-		fields := make([]fieldRule, 0, len(t.Fields))
 		for _, f := range t.Fields {
 			prefix := ""
 			if f.ReadOnly {
 				prefix = "readonly "
 			}
 			b.line("  %s%s%s: %s;", prefix, g.fields[f], optional(f.Required && !f.ReadOnly), g.tsRef(f.Type, ""))
-			fields = append(fields, fieldRule{
-				Name: g.fields[f], Wire: f.Name, Type: g.codec(f.Type), Required: f.Required,
-				ReadOnly: f.ReadOnly, WriteOnly: f.WriteOnly,
-			})
 		}
 		if t.Additional != nil {
 			b.line("  [key: string]: unknown;")
 		}
 		b.line("}\n")
-		obj := map[string]any{"fields": fields, "closed": t.Closed}
-		if t.Additional != nil {
-			obj["extra"] = g.codec(*t.Additional)
-		}
-		codecs[name] = obj
 	case sdkmodel.KindUnion:
 		var types []string
-		var variants []*rule
-		tags := map[string]*rule{}
 		for _, v := range t.Variants {
 			types = append(types, g.tsRef(v.Type, ""))
-			ref := g.codec(v.Type)
-			variants = append(variants, ref)
-			for _, tag := range v.Tags {
-				tags[tag] = ref
-			}
 		}
-		union := map[string]any{"variants": variants}
-		if t.Discriminator != nil {
-			union["property"] = t.Discriminator.Property
-			union["tags"] = tags
-		}
-		codecs[name] = union
 		b.line("export type %s = %s;\n", name, tsUnion(types))
 	case sdkmodel.KindEnum:
-		codecs[name] = map[string]any{"enum": t.Values}
 		var values []string
 		for _, v := range t.Values {
 			values = append(values, literal(v))
@@ -169,7 +146,6 @@ func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string
 			wrapper, end = "{ [key: string]: ", " }"
 		}
 		b.line("export type %s = %s%s%s;\n", name, wrapper, g.tsRef(t.Elem, ""), end)
-		codecs[name] = map[string]any{"collection": g.inlineRule(t)}
 	}
 }
 

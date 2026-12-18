@@ -85,7 +85,7 @@ type fieldRule struct {
 
 func (g *generator) codec(ref sdkmodel.Ref) *rule {
 	t := ref.Type
-	if g.Language != TypeScript || t == nil {
+	if g.Language == Python || t == nil {
 		return nil
 	}
 	if t.Declared() {
@@ -158,4 +158,48 @@ func PydanticChecks(t *sdkmodel.Type) []string {
 		}
 	}
 	return args
+}
+
+// typeCodec is shared by the TypeScript, Rust and Ruby validators. Use the
+// same resolved field names as the generated model declarations.
+func (g *generator) typeCodec(t *sdkmodel.Type) map[string]any {
+	switch t.Kind {
+	case sdkmodel.KindObject:
+		fields := make([]fieldRule, 0, len(t.Fields))
+		for _, f := range t.Fields {
+			fields = append(fields, fieldRule{
+				Name: g.fields[f], Wire: f.Name, Type: g.codec(f.Type), Required: f.Required,
+				ReadOnly: f.ReadOnly, WriteOnly: f.WriteOnly,
+			})
+		}
+		obj := map[string]any{"fields": fields, "closed": t.Closed}
+		if t.Additional != nil {
+			obj["extra"] = g.codec(*t.Additional)
+		}
+		return obj
+	case sdkmodel.KindUnion:
+		variants := make([]*rule, 0, len(t.Variants))
+		tags := map[string]*rule{}
+		for _, v := range t.Variants {
+			ref := g.codec(v.Type)
+			variants = append(variants, ref)
+			for _, tag := range v.Tags {
+				tags[tag] = ref
+			}
+		}
+		union := map[string]any{"variants": variants}
+		if t.Discriminator != nil {
+			union["property"] = t.Discriminator.Property
+			union["tags"] = tags
+		}
+		return union
+	case sdkmodel.KindEnum:
+		values := map[string]any{"enum": t.Values}
+		if g.Language == Ruby || g.Language == Rust {
+			values["base"] = t.Base
+		}
+		return values
+	default:
+		return map[string]any{"collection": g.inlineRule(t)}
+	}
 }

@@ -16,7 +16,7 @@ import (
 func sdkCommand() *cobra.Command {
 	sdk := &cobra.Command{
 		Use:   "sdk",
-		Short: "Generate Go, TypeScript and Python SDKs, inspect models and compare API versions",
+		Short: "Generate Go, TypeScript, Python, Rust and Ruby SDKs, inspect models and compare API versions",
 	}
 
 	sdk.AddCommand(&cobra.Command{
@@ -202,6 +202,9 @@ func sdkGenerateCommand() *cobra.Command {
 						p.Lock = lock
 					}
 					dir, name, client = &p.Output, &p.Package, &p.ClientName
+					if pkg != "" {
+						p.Crate, p.Gem = "", ""
+					}
 				}
 				if output != "" {
 					*dir = output
@@ -229,7 +232,7 @@ func sdkGenerateCommand() *cobra.Command {
 				return err
 			}
 			for _, plan := range plans {
-				label := map[string]string{"go": "Go", "typescript": "TypeScript", "python": "Python"}[plan.Language]
+				label := map[string]string{"go": "Go", "typescript": "TypeScript", "python": "Python", "rust": "Rust", "ruby": "Ruby"}[plan.Language]
 				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Generated %s SDK in %s\n", label, plan.Output); err != nil {
 					return err
 				}
@@ -237,10 +240,10 @@ func sdkGenerateCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&language, "language", "", "Generate one language (go, typescript, python). Defaults to configured languages or Go")
+	cmd.Flags().StringVar(&language, "language", "", "Generate one language ("+strings.Join(sdkmodel.Languages, ", ")+"). Defaults to configured languages or Go")
 	cmd.Flags().StringVar(&output, "output", "", "SDK directory (default sdk/<language>)")
 	cmd.Flags().StringVar(&modulePath, "module", "", "Go module path")
-	cmd.Flags().StringVar(&pkg, "package", "", "Go, npm or Python import package name")
+	cmd.Flags().StringVar(&pkg, "package", "", "Go, npm or Python package name, Rust crate or Ruby gem")
 	cmd.Flags().StringVar(&clientName, "client-name", "", "Name of the generated client")
 	cmd.Flags().StringVar(&lock, "lock", "", "Directory created by sdk lock for an existing SDK")
 	return cmd
