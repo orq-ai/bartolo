@@ -1,0 +1,54 @@
+---
+title: "Regenerate a project"
+description: "Refresh generated files after a schema change, a configuration edit, or a Bartolo upgrade."
+group: "Customize"
+order: 34
+label: "Regeneration"
+---
+
+## Choose a command
+
+| Change | Command |
+| --- | --- |
+| New schema at a known path | `bartolo generate openapi.yaml` |
+| Regenerate from the saved path and refresh scaffolding | `bartolo sync` |
+| Move the schema and refresh scaffolding | `bartolo sync specs/api.yaml` |
+| Regenerate one SDK only | `bartolo sdk generate openapi.yaml --language go` |
+
+`sync` requires a project file. If no schema has been recorded and you supply no path, it refreshes the scaffold only. After a successful project generation, `last_spec_path` points to the selected schema.
+
+## Keep your changes
+
+> **Keep handwritten files out of `cli/generated/`.** When Bartolo generates CLI commands or MCP tools, it deletes this entire directory and recreates it. This includes any files you added yourself. Move custom commands and hooks to [cli/custom/](/docs/custom-code/) before running `generate` or `sync`.
+
+- **Project documentation** goes to `README.md` on first generation if the file is absent. If it already exists, Bartolo writes `README.generated.md` and leaves `README.md` intact. It also rewrites `examples/README.md`.
+- **The scaffold** includes `cmd/<app_name>/main.go`. A sync can replace this entry point. Register handwritten code in [cli/custom/register.go](/docs/custom-code/) instead.
+- **SDK code** goes into each configured output directory. Put handwritten helpers in separate files. Bartolo preserves compatible user-owned package manifests and `tsconfig.json` after initial creation. Manage their versions and dependencies in your release process.
+
+## Review a change
+
+Commit or inspect your current work first. For a CLI and MCP project like Shelf, generate, inspect the diff, and build the binary again.
+
+```sh
+bartolo sync
+git status --short
+git diff
+go build -o shelf ./cmd/shelf
+./shelf mcp list
+```
+
+If the change affects published SDKs, compare the old and new schemas with [sdk diff](/docs/commands/#sdk-inspection). Build release artifacts from a clean output directory to avoid packaging obsolete files.
+
+## Troubleshoot a module mismatch
+
+If Go cannot find `<module>/cli/generated` or `<module>/cli/custom`, compare `module_path` in `.bartolo.json` with the module declared in `go.mod`.
+
+```sh
+go list -m
+```
+
+Set `module_path` to the displayed module name, then run `bartolo sync` and rebuild. Bartolo creates `go.mod` when it is missing. Changing the project field alone leaves the existing module declaration in place.
+
+## Upgrade the generator
+
+Install the version you want, then run `bartolo version` and `bartolo sync`. Check the generated project’s own Go module requirements separately. Updating the generator executable does not automatically pin every consumer to that version.

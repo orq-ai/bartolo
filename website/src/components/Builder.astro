@@ -1,0 +1,95 @@
+---
+import { Icon } from "astro-icon/components";
+const choices = [
+  ["cli", "CLI", "ph:terminal-window"],
+  ["mcp", "MCP", "simple-icons:modelcontextprotocol"],
+  ["go", "Go", "simple-icons:go"],
+  ["typescript", "TypeScript", "simple-icons:typescript"],
+  ["python", "Python", "simple-icons:python"],
+];
+---
+<div class="builder">
+  <fieldset>
+    <legend>Generate for Shelf</legend>
+    {choices.map(([id, label, icon]) => (
+      <label>
+        <input type="checkbox" value={id} checked />
+        <Icon name={icon} size={17} /> {label}
+      </label>
+    ))}
+  </fieldset>
+  <div class="builder-formats" role="group" aria-label="Preview as">
+    <button type="button" aria-pressed="true" data-output="command">Terminal</button>
+    <button type="button" aria-pressed="false" data-output="json">.bartolo.json</button>
+  </div>
+  <p class="builder-warning" hidden>Choose at least one target to generate.</p>
+  <div class="builder-source" aria-live="polite">
+    <pre><code>bartolo init shelf --targets cli,mcp,sdk --sdk-languages go,typescript,python
+bartolo generate openapi.yaml</code></pre>
+  </div>
+</div>
+<script>
+  for (const builder of document.querySelectorAll(".builder")) {
+    const choices = Array.from(builder.querySelectorAll<HTMLInputElement>("input"));
+    const buttons = builder.querySelectorAll<HTMLButtonElement>("[data-output]");
+    const warning = builder.querySelector<HTMLElement>(".builder-warning")!;
+    const source = builder.querySelector<HTMLElement>(".builder-source")!;
+    const code = source.querySelector("code")!;
+    let mode = "command";
+
+    function update() {
+      const selected = choices.filter((input) => input.checked).map((input) => input.value);
+      source.hidden = !selected.length;
+      warning.hidden = !!selected.length;
+      const languages = selected.filter((item) => item !== "cli" && item !== "mcp");
+      const targets = selected.filter((item) => !languages.includes(item));
+      if (languages.length) targets.push("sdk");
+      const init = ["bartolo init shelf", "--targets " + targets.join(",")];
+      if (languages.length) init.push("--sdk-languages " + languages.join(","));
+      const config = {
+        app_name: "shelf",
+        app_version: "0.1.0",
+        module_path: "shelf",
+        env_prefix: "SHELF",
+        serialization_format: "json",
+        api_key_env_var: "SHELF_API_KEY",
+        last_spec_path: "openapi.yaml",
+        ...(selected.includes("cli") && { cli: {} }),
+        ...(selected.includes("mcp") && { mcp: {} }),
+        ...(languages.length && {
+          sdk: {
+            name: "shelf",
+            languages: Object.fromEntries(languages.map((lang) => [
+              lang, lang === "go" ? { module: "shelf-go", output: "sdk/go" } : {},
+            ])),
+          },
+        }),
+      };
+      code.textContent = mode === "command"
+        ? init.join(" \\\n  ") + "\nbartolo generate openapi.yaml"
+        : JSON.stringify(config, null, 2);
+    }
+
+    for (const input of choices) input.addEventListener("change", update);
+    for (const button of buttons) button.addEventListener("click", () => {
+      mode = button.dataset.output!;
+      buttons.forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+      update();
+    });
+    update();
+  }
+</script>
+<style>
+  .builder { margin: 24px 0; border: 1px solid var(--rule); border-radius: 3px; background: var(--surface); }
+  fieldset { display: flex; flex-wrap: wrap; padding: 0 18px 20px; border: 0; gap: 10px 20px; }
+  legend { padding: 16px 0 12px; font-size: 15px; font-weight: 550; }
+  label { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 14px; }
+  input { accent-color: var(--rust); width: 15px; height: 15px; margin: 0; }
+  label:has(input:not(:checked)) { color: var(--muted); }
+  .builder-formats { display: flex; gap: 15px; padding: 0 18px; background: var(--rail); border-block: 1px solid var(--rule); }
+  .builder-formats button { font: 500 12px var(--mono); padding-block: 11px 9px; border-bottom: 2px solid transparent; color: var(--muted); }
+  .builder-formats [aria-pressed=true] { border-color: var(--orange); color: var(--ink); }
+  .builder-warning { color: var(--rust); font-size: 14px; padding: 16px; }
+  .builder-source pre { border: 0; border-radius: 0; line-height: 1.65; }
+  .builder-source code { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>

@@ -4,6 +4,8 @@ Bartolo generates a Go CLI, an MCP server and SDKs for [Go](docs/go-sdk.md), [Ty
 
 It is designed for teams that want more than a thin REST wrapper. The generated CLIs are readable for humans, stable for agents, and practical to ship inside real product workflows.
 
+Follow the [Shelf quickstart](website/src/docs/quickstart.md) to try a sample API, or [run the documentation website locally](website/README.md).
+
 ## Why Bartolo
 
 - Generates grouped commands from tags or `x-bartolo-group`, so large APIs feel like product CLIs instead of flat path dumps.

@@ -1,0 +1,55 @@
+---
+import { Icon } from "astro-icon/components";
+import { Code } from "astro:components";
+const examples = [
+  { label: "CLI", icon: "ph:terminal-window", lang: "sh", path: "cli", code: "./shelf books get 42" },
+  { label: "MCP", icon: "simple-icons:modelcontextprotocol", lang: "json", path: "mcp", code: '{ "name": "books_get", "arguments": { "id": "42" } }' },
+  { label: "Go", icon: "simple-icons:go", lang: "go", path: "go", code: 'book, err := client.Books.Get(ctx, shelf.BooksGetParams{ID: "42"})' },
+  { label: "TypeScript", icon: "simple-icons:typescript", lang: "ts", path: "typescript", code: 'const book = await client.books.get({ id: "42" });' },
+  { label: "Python", icon: "simple-icons:python", lang: "python", path: "python", code: 'book = client.books.get(id="42")' },
+] as const;
+---
+<div class="example">
+  <div class="endpoint">
+    <code>GET</code><code>/books/&#123;id&#125;</code>
+    <a class="text-link" href="/openapi.yaml" download><Icon name="ph:download" /> openapi.yaml</a>
+  </div>
+  <div class="example-tabs" role="group" aria-label="Show a generated call">
+    {examples.map(({ label, icon, path }, i) => <button type="button" aria-pressed={i === 0} aria-controls={"sample-" + path}><Icon name={icon} size={17} />{label}</button>)}
+  </div>
+  <div aria-live="polite">
+    {examples.map(({ path, code, label, lang }, i) =>
+      <div id={"sample-" + path} hidden={i !== 0}>
+        <Code code={code} lang={lang} theme="github-light" />
+        <a class="text-link sample-link" href={"/docs/" + path + "/"}>Read the {label} guide <Icon name="ph:arrow-right" /></a>
+      </div>
+    )}
+  </div>
+</div>
+<script>
+  const tabs = document.querySelectorAll<HTMLButtonElement>(".example-tabs button");
+  for (const tab of tabs) tab.addEventListener("click", () => {
+    for (const item of tabs) {
+      item.setAttribute("aria-pressed", String(tab === item));
+      document.getElementById(item.getAttribute("aria-controls")!)!.hidden = item !== tab;
+    }
+  });
+</script>
+<style>
+  .example { margin-block: 26px; border: 1px solid var(--rule); background: var(--surface); border-radius: 3px; }
+  .endpoint, .example-tabs, .example-tabs button { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+  .endpoint { background: var(--rail); font-size: 14px; padding: 16px 18px; border-bottom: 1px solid var(--rule); }
+  .endpoint code:first-child { font-weight: 650; color: var(--rust); }
+  .endpoint .text-link { margin-left: auto; font-size: 13px; }
+  .example-tabs { padding: 0 17px; column-gap: 25px; row-gap: 0; border-bottom: 1px solid var(--rule); }
+  .example-tabs button { font-size: 14px; gap: 7px; padding: 13px 0 11px; color: var(--muted); border-bottom: 2px solid transparent; }
+  .example-tabs button:hover, .example-tabs button[aria-pressed=true] { color: var(--ink); }
+  .example-tabs button[aria-pressed=true] { border-color: var(--orange); font-weight: 550; }
+  .example :global(pre) { border: 0; }
+  .example :global(pre code) { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sample-link { margin: 6px 18px 18px; }
+  @media (max-width: 470px) {
+    .endpoint .text-link { flex-basis: 100%; }
+    .example-tabs { column-gap: 16px; }
+  }
+</style>
