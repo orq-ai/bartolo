@@ -102,6 +102,15 @@ func TestListToolsExposesSchema(t *testing.T) {
 	}
 }
 
+func TestAnnotationsOpenWorld(t *testing.T) {
+	if a := (ToolDef{}).annotations(); a.OpenWorldHint == nil || *a.OpenWorldHint {
+		t.Errorf("expected OpenWorldHint false by default, got %v", a.OpenWorldHint)
+	}
+	if a := (ToolDef{OpenWorld: true}).annotations(); a.OpenWorldHint == nil || !*a.OpenWorldHint {
+		t.Errorf("expected OpenWorldHint true after opt-in, got %v", a.OpenWorldHint)
+	}
+}
+
 func TestHappyCallStructuredContentAndTextAgree(t *testing.T) {
 	defs := []ToolDef{{
 		Name:        "echo",

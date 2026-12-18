@@ -46,6 +46,7 @@ func mcpTools() []mcpserver.ToolDef {
 			ReadOnly:    {{ $op.MCP.ReadOnly }},
 			Destructive: {{ $op.MCP.Destructive }},
 			Idempotent:  {{ $op.MCP.Idempotent }},
+			OpenWorld:   {{ $op.MCP.OpenWorld }},
 			Routes: []mcpserver.ArgRoute{
 				{{- range $op.MCP.Routes }}
 				{Prop: {{ .Prop | printf "%q" }}, WireName: {{ .WireName | printf "%q" }}, In: {{ .In | printf "%q" }}{{ if .Flag }}, Flag: {{ .Flag | printf "%q" }}{{ end }}{{ if .Required }}, Required: true{{ end }}},
