@@ -52,6 +52,25 @@ jobs:
       - if: matrix.release == 'preview'
         run: make test-sdk-preview
 
+  sdk-rust-ruby:
+    name: Rust and Ruby SDKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - run: gem install rbs --version 3.10.0 --no-document
+      - run: rustup component add clippy rustfmt
+      - run: make test-sdk-rust-ruby
+
   # The official MCP conformance suite (pinned in conformance/run.sh) against a
   # generated server, for the 2025-11-25 and 2026-07-28 requirement sets. Every
   # check it cannot pass is baselined with its reason in

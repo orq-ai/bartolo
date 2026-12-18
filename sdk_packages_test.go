@@ -15,7 +15,9 @@ func TestInitPackageLanguages(t *testing.T) {
 		{"", "typescript,python", "typescript,python"},
 		{"cli,mcp,sdk", "go,python,go", "go,python"},
 		{"sdk", "python", "python"},
-		{"sdk", "rust", ""},
+		{"sdk", "ruby,rust", "rust,ruby"},
+		{"cli,mcp,sdk", "go,typescript,python,rust,ruby", "go,typescript,python,rust,ruby"},
+		{"sdk", "unknown", ""},
 		{"mcp", "typescript", ""},
 	} {
 		t.Run(tc.targets+"-"+tc.languages, func(t *testing.T) {
@@ -122,6 +124,7 @@ func TestPackageSDKPreflight(t *testing.T) {
 	}
 	for name, config := range map[string]string{
 		"overlap":              `{"typescript":{"output":"out"},"python":{"output":"out/src"}}`,
+		"overlap rust ruby":    `{"rust":{"output":"out"},"ruby":{"output":"out/src"}}`,
 		"invalid npm name":     `{"typescript":{"package":"@evil/../name"}}`,
 		"invalid import path":  `{"python":{"package":"../x"}}`,
 		"invalid identifier":   `{"python":{"client_name":"class"}}`,
@@ -161,7 +164,7 @@ func TestPackageSDKPreflight(t *testing.T) {
 			if err := generateFromSpec(spec); err == nil {
 				t.Fatal("expected failure")
 			}
-			for _, path := range []string{"sdk/typescript/package.json", "out/package.json", target + "/client.py"} {
+			for _, path := range []string{"sdk/typescript/package.json", "out/package.json", "out/Cargo.toml", "out/src/demo-sdk.gemspec", target + "/client.py"} {
 				if fileExists(t, path) {
 					t.Fatalf("unexpected output %s", path)
 				}
