@@ -2,7 +2,7 @@
 title: "Migrate a published SDK"
 description: "Preserve the public names and call signatures of a supported TypeScript or Python SDK while moving generation to Bartolo."
 group: "Customize"
-order: 35
+order: 36
 label: "SDK migration"
 ---
 

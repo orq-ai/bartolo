@@ -1,6 +1,6 @@
 # Bartolo
 
-Bartolo generates a Go CLI, an MCP server and SDKs for [Go](docs/go-sdk.md), [TypeScript and Python](docs/sdk-packages.md), [Rust](docs/rust-sdk.md) and [Ruby](docs/ruby-sdk.md) from one OpenAPI schema. You can ship them together or separately.
+Bartolo generates a Go CLI, an MCP server and [11 SDK targets](https://withbartolo.dev/docs/sdks/) from one OpenAPI schema. You can ship them together or separately.
 
 It is designed for teams that want more than a thin REST wrapper. The generated CLIs are readable for humans, stable for agents, and practical to ship inside real product workflows.
 
@@ -255,6 +255,26 @@ cargo check --manifest-path sdk/rust/Cargo.toml
 
 The [Rust guide](docs/rust-sdk.md) covers Serde models, request builders and async streams. The [Ruby guide](docs/ruby-sdk.md) covers keyword arguments, model validation and RBS signatures. Use `--language rust` or `--language ruby` with `bartolo sdk generate` to generate just one. Neither toolchain is required to run the generator.
 
+## PHP, Java, Kotlin, C#, Unity and Swift
+
+Generate one client with `bartolo sdk generate openapi.yaml --language swift --package acme-sdk`. To maintain several, start a project with the targets you need.
+
+```sh
+bartolo init acme --sdk-languages php,java,kotlin,csharp,unity,swift
+bartolo generate openapi.yaml
+```
+
+| Guide | Output |
+| --- | --- |
+| [PHP](https://withbartolo.dev/docs/php/) | Composer package with readonly models and cURL |
+| [Java](https://withbartolo.dev/docs/java/) | Maven project with Java 17 records |
+| [Kotlin](https://withbartolo.dev/docs/kotlin/) | Separate JVM artifact with data classes and suspend functions |
+| [C#](https://withbartolo.dev/docs/csharp/) | .NET Standard 2.1 library for NuGet |
+| [Unity](https://withbartolo.dev/docs/unity/) | UPM package with an assembly definition and stable GUIDs |
+| [Swift](https://withbartolo.dev/docs/swift/) | SwiftPM library with Codable models and async methods |
+
+Use `--namespace` to choose the import name independently of `--package`. See [package settings, test commands, and platform limits](docs/sdk-targets.md). All targets share the [union fixture](internal/sdkgen/testdata/unions.yaml). Inspect the tags with `bartolo sdk model` and see [unions and discriminators](https://withbartolo.dev/docs/unions/) for language-specific examples.
+
 ## Generation Targets
 
 Choose targets in the interactive wizard or pass a comma-separated list to `init`. The default is CLI and MCP.
@@ -263,7 +283,7 @@ Choose targets in the interactive wizard or pass a comma-separated list to `init
 bartolo init my-cli --targets cli
 bartolo init my-mcp --targets mcp
 bartolo init my-sdk --targets sdk --module-path example.com/my-sdk
-bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby
+bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift
 ```
 
 The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}` or `"sdk": {}` to use the corresponding defaults. Omit a block to disable that target.
@@ -271,7 +291,7 @@ The project records each enabled target as a block in `.bartolo.json`. Set `"cli
 - **cli + mcp** (default) generates CLI commands and an `mcp` subcommand.
 - **cli only** omits `mcp_tools.go` and the `mcp` command. `go mod tidy` prunes the MCP SDK dependency.
 - **mcp only** generates a standalone MCP server. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential setup.
-- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of `go`, `typescript`, `python`, `rust` and `ruby`. SDK-only projects skip CLI scaffolding.
+- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of the [supported targets](docs/sdk-generation.md#configuration). SDK-only projects skip CLI scaffolding.
 
 The next successful `generate` or `sync` migrates a legacy `targets` list to blocks. If a block is present but its target is absent from the list, add the target or remove the block. Projects with neither a list nor any blocks get both CLI and MCP. A project with only an `mcp` block generates only MCP. Add `"cli": {}` to keep both.
 
@@ -545,6 +565,7 @@ make verify
 - `make test-sdk` regenerates, tests and vets isolated Go SDK modules, including the checked-in orq.ai schema.
 - `make test-sdk-packages` exercises native TypeScript and Python clients with mock transports.
 - `make test-sdk-rust-ruby` compiles Rust crates, validates RBS, builds Ruby gems and exercises both clients against a local HTTP server. Requires stable Rust with rustfmt and Clippy, Ruby 3.2+ and the `rbs` gem.
+- `make test-sdk-consumers SDK_LANGUAGES=java` builds an SDK and runs its consumer programs. Omit the selector for PHP, Java, Kotlin, C#, Unity and Swift together. See [toolchain requirements](docs/sdk-targets.md#run-the-consumers).
 - `make test-sdk-compatibility` compares packed candidates against the pinned npm and PyPI releases using isolated consumers and a local HTTP server.
 - `make verify` runs smoke, the full Go test suite and `make test-sdk`.
 

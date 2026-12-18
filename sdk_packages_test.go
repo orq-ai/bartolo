@@ -16,6 +16,7 @@ func TestInitPackageLanguages(t *testing.T) {
 		{"cli,mcp,sdk", "go,python,go", "go,python"},
 		{"sdk", "python", "python"},
 		{"sdk", "ruby,rust", "rust,ruby"},
+		{"sdk", "swift,unity,csharp,java,php,kotlin", "php,java,kotlin,csharp,unity,swift"},
 		{"cli,mcp,sdk", "go,typescript,python,rust,ruby", "go,typescript,python,rust,ruby"},
 		{"sdk", "unknown", ""},
 		{"mcp", "typescript", ""},
@@ -43,6 +44,37 @@ func TestInitPackageLanguages(t *testing.T) {
 				t.Fatal("SDK language selection changed unrelated targets")
 			}
 		})
+	}
+}
+
+func TestSDKNamespaceFlag(t *testing.T) {
+	spec, err := filepath.Abs("website/public/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	run := func(language string, flags ...string) error {
+		cmd := sdkCommand()
+		cmd.SetArgs(append([]string{"generate", spec, "--language", language}, flags...))
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		return cmd.Execute()
+	}
+	if err := run("kotlin", "--package", "library-sdk", "--namespace", "dev.library", "--client-name", "BooksApi", "--output", "custom"); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContains(t, "custom/src/main/kotlin/dev/library/BooksApi.kt", "class BooksApi")
+	assertFileContains(t, "custom/pom.xml", "<artifactId>library-sdk</artifactId>")
+	for _, lang := range []string{"go", "rust", "ruby", "typescript", "python"} {
+		if err := run(lang, "--namespace", "Demo"); err == nil || !strings.Contains(err.Error(), "namespace") {
+			t.Errorf("%s accepted a namespace: %v", lang, err)
+		}
+	}
+	if err := run("swift", "--module", "example.com/lib"); err == nil || !strings.Contains(err.Error(), "--module") {
+		t.Fatalf("Swift accepted a Go module path: %v", err)
+	}
+	if fileExists(t, projectConfigFilename) || fileExists(t, "sdk") {
+		t.Fatal("standalone generation wrote outside the selected output directory")
 	}
 }
 

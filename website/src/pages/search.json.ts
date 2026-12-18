@@ -23,7 +23,7 @@ export const GET: APIRoute = async () => {
         text: ((i === 0 ? page.data.description + " " : "") + prose)
           .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
           .replace(/^\|[-: |]+\|$/gm, "")
-          .replace(/[`*#|]+/g, "").replace(/[ \t]+/g, " ").trim(),
+          .replace(/^#{1,6}\s+/gm, "").replace(/[`*|]+/g, "").replace(/[ \t]+/g, " ").trim(),
         code: examples.join(" ").replace(/\s+/g, " ").trim(),
       });
     }

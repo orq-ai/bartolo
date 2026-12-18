@@ -2,7 +2,7 @@
 title: "The .bartolo.json file"
 description: "Use the project file to select outputs, configure command behavior, and give each SDK its own names, paths, and transport defaults."
 group: "Customize"
-order: 30
+order: 31
 label: "Configuration"
 ---
 
@@ -26,7 +26,7 @@ Try the [target picker](/#configuration) to see the equivalent init command.
 
 ## Complete example
 
-Start with `bartolo init shelf` and the [Shelf schema](/openapi.yaml). Replace `.bartolo.json` in this new project with the example below. It keeps read operations in the CLI and MCP server while generating all five SDKs with every eligible operation.
+Start with `bartolo init shelf` and the [Shelf schema](/openapi.yaml). Replace `.bartolo.json` in this new project with the example below. It keeps read operations in the CLI and MCP server while generating all eleven SDK targets with every eligible operation.
 
 ```json
 {
@@ -74,7 +74,13 @@ Start with `bartolo init shelf` and the [Shelf schema](/openapi.yaml). Replace `
       "ruby": {
         "gem": "shelf-sdk",
         "module": "ShelfSDK"
-      }
+      },
+      "php": { "package": "shelf/shelf-sdk", "namespace": "ShelfSdk" },
+      "java": { "package": "shelf-sdk", "namespace": "shelf.sdk" },
+      "kotlin": { "package": "shelf-sdk-kotlin", "namespace": "shelf.sdk.kotlin" },
+      "csharp": { "package": "Shelf.Sdk", "namespace": "ShelfSdk" },
+      "unity": { "package": "com.shelf.sdk", "namespace": "ShelfSdk" },
+      "swift": { "package": "shelf-sdk", "namespace": "ShelfSdk" }
     }
   }
 }
@@ -113,7 +119,7 @@ Configure these inside `mcp`. Transport and authentication are selected at [runt
 
 ## SDK options
 
-Use `sdk.languages` to enable one or more of `go`, `typescript`, `python`, `rust`, and `ruby`. An empty language map is invalid. If you omit the entire map, Bartolo generates Go.
+Use `sdk.languages` to enable one or more [SDK targets](/docs/sdks/#generate-one-package). An empty map is invalid. If you omit the entire map, Bartolo generates Go.
 
 | Key | Meaning |
 | --- | --- |
@@ -129,7 +135,10 @@ The first five settings can be overridden inside a language block. Each language
 - **Go** accepts `module` for the Go import path.
 - **TypeScript** uses `package` for the npm name. **Python** uses it for the import name and `distribution` for the package index.
 - [Rust](/docs/rust/) accepts `crate` as an alias for `package`. [Ruby](/docs/ruby/) accepts `gem` as an alias and `module` for the top-level Ruby constant. Pick one spelling for the package name.
-- TypeScript, Python, Rust, and Ruby use `version` when creating package manifests. Later version changes are yours to manage.
+- [PHP](/docs/php/) separates its Composer `package` from its PHP `namespace`. In JSON, write nested namespaces with escaped backslashes, such as `"Example\\Shelf"`.
+- [Java](/docs/java/) and [Kotlin](/docs/kotlin/) use `package` for the Maven artifact ID and `namespace` for the Maven group and source package. Keep their coordinates distinct.
+- [C#](/docs/csharp/) and [Unity](/docs/unity/) use `namespace` for the C# namespace. Unity uses it for the assembly name too. [Swift](/docs/swift/) uses it for the module and product.
+- All targets except Go use `version` when creating package manifests. Manage subsequent version changes in those files.
 - Only TypeScript and Python support `lock` and `strict_validation` for [SDK migrations](/docs/migration/). A lock pins published names. Omit `sdk.operations` and `type_names` when you use one.
 
 ## Upgrade an older file

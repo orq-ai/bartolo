@@ -52,6 +52,9 @@ func Build(doc *openapi3.T, opts Options) (*Model, error) {
 		return nil, err
 	}
 	b.finish()
+	if err := checkUnionCycles(b.model.Types); err != nil {
+		return nil, err
+	}
 	return b.model, nil
 }
 
@@ -367,8 +370,7 @@ func (b *builder) allOf(s *openapi3.Schema, l loc, shell *Type) Ref {
 	return b.object(s, l, shell)
 }
 
-// union models `oneOf` and `anyOf`, which an SDK treats alike: a value is one
-// of the branches.
+// union builds the list of alternatives and preserves oneOf exclusivity.
 func (b *builder) union(s *openapi3.Schema, l loc, shell *Type) Ref {
 	keyword, branches := "oneOf", s.OneOf
 	if len(branches) == 0 {
@@ -376,13 +378,17 @@ func (b *builder) union(s *openapi3.Schema, l loc, shell *Type) Ref {
 	} else if len(s.AnyOf) > 0 {
 		b.warn("%s: has both oneOf and anyOf; anyOf is ignored", l.origin)
 	}
-	if len(s.Properties) > 0 && b.preserveShapes && objectBranches(branches) {
+	if len(s.Properties) > 0 && objectBranches(branches, b.preserveShapes) {
 		// A published union can present the common fields on each branch.
 		// Keep the branch's narrower fields first when composing its shape.
 		base := *s
 		base.OneOf, base.AnyOf = nil, nil
 		combined := make(openapi3.SchemaRefs, len(branches))
 		for i, branch := range branches {
+			if isNull(branch.Value) {
+				combined[i] = branch
+				continue
+			}
 			combined[i] = &openapi3.SchemaRef{Value: &openapi3.Schema{
 				Title: branch.Value.Title, AllOf: openapi3.SchemaRefs{branch, {Value: &base}},
 				Required: branch.Value.Required,
@@ -413,21 +419,35 @@ func (b *builder) union(s *openapi3.Schema, l loc, shell *Type) Ref {
 	}
 
 	b.variants(shell, s, b.declare(shell, KindUnion, s, l), keyword, branches, kept)
+	shell.OneOf = keyword == "oneOf"
 	return Ref{Type: shell, Nullable: null}
 }
 
-func objectBranches(branches openapi3.SchemaRefs) bool {
+func objectBranches(branches openapi3.SchemaRefs, preserve bool) bool {
+	found := false
 	for _, branch := range branches {
-		if branch == nil || branch.Value == nil || len(branch.Value.Properties)+len(branch.Value.Required) == 0 {
+		if branch == nil || branch.Value == nil {
 			return false
 		}
+		if isNull(branch.Value) {
+			continue
+		}
+		// A conditional required list alone doesn't introduce a new shape.
+		if len(branch.Value.Properties)+len(branch.Value.AllOf) == 0 && !(preserve && len(branch.Value.Required) > 0) {
+			return false
+		}
+		found = true
 	}
-	return len(branches) > 0
+	return found
 }
 
 // variants models the kept branches of a union as shell's variants.
 func (b *builder) variants(shell *Type, s *openapi3.Schema, l loc, keyword string, branches openapi3.SchemaRefs, kept []int) {
 	tags := discriminatorTags(s.Discriminator)
+	original := s.OneOf
+	if keyword == "anyOf" {
+		original = s.AnyOf
+	}
 	if s.Discriminator != nil && s.Discriminator.PropertyName != "" {
 		shell.Discriminator = &Discriminator{Property: s.Discriminator.PropertyName}
 	}
@@ -438,10 +458,17 @@ func (b *builder) variants(shell *Type, s *openapi3.Schema, l loc, keyword strin
 	constants := branchConstants(keptBranches, shell.Discriminator)
 	for n, i := range kept {
 		branch := branches[i]
-		variantTags := tags[wrappedRef(branch)]
+		ref := wrappedRef(original[i])
+		variantTags := tags[ref]
+		implicit := ""
+		if shell.Discriminator != nil && len(variantTags) == 0 {
+			if key, ok := strings.CutPrefix(ref, componentPrefix); ok && !strings.Contains(key, "/") {
+				implicit = strings.NewReplacer("~1", "/", "~0", "~").Replace(key)
+			}
+		}
 		at := l.through(keyword, strconv.Itoa(i))
 		at.name = l.name + variantWord(branch.Value, variantTags, constants[n], i)
-		shell.Variants = append(shell.Variants, &Variant{Type: b.ref(branch, at), Tags: variantTags})
+		shell.Variants = append(shell.Variants, &Variant{Type: b.ref(branch, at), Tags: variantTags, implicitTag: implicit})
 	}
 }
 

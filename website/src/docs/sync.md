@@ -2,7 +2,7 @@
 title: "Regenerate a project"
 description: "Refresh generated files after a schema change, a configuration edit, or a Bartolo upgrade."
 group: "Customize"
-order: 34
+order: 35
 label: "Regeneration"
 ---
 

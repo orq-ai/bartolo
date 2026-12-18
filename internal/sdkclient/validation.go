@@ -83,6 +83,32 @@ type fieldRule struct {
 	WriteOnly bool   `json:"writeOnly,omitempty"`
 }
 
+// Only generate a closed dispatch table when every branch can be selected.
+// The same type can participate in two unions under different tag values.
+func discriminatorFields(t *sdkmodel.Type) []*sdkmodel.Field {
+	if t.Discriminator == nil || len(t.Variants) < 2 {
+		return nil
+	}
+	var fields []*sdkmodel.Field
+	for _, v := range t.Variants {
+		if len(v.Tags) == 0 && v.TagPattern == "" {
+			return nil
+		}
+		var tag *sdkmodel.Field
+		for _, f := range v.Type.Type.Fields {
+			if f.Name == t.Discriminator.Property {
+				tag = f
+				break
+			}
+		}
+		if tag == nil {
+			return nil
+		}
+		fields = append(fields, tag)
+	}
+	return fields
+}
+
 func (g *generator) codec(ref sdkmodel.Ref) *rule {
 	t := ref.Type
 	if g.Language == Python || t == nil {
@@ -160,7 +186,7 @@ func PydanticChecks(t *sdkmodel.Type) []string {
 	return args
 }
 
-// typeCodec is shared by the TypeScript, Rust and Ruby validators. Use the
+// typeCodec is shared by schema-based validators. Use the
 // same resolved field names as the generated model declarations.
 func (g *generator) typeCodec(t *sdkmodel.Type) map[string]any {
 	switch t.Kind {
@@ -180,22 +206,38 @@ func (g *generator) typeCodec(t *sdkmodel.Type) map[string]any {
 	case sdkmodel.KindUnion:
 		variants := make([]*rule, 0, len(t.Variants))
 		tags := map[string]*rule{}
+		var patterns []map[string]any
 		for _, v := range t.Variants {
 			ref := g.codec(v.Type)
 			variants = append(variants, ref)
 			for _, tag := range v.Tags {
 				tags[tag] = ref
 			}
+			if v.TagPattern != "" {
+				patterns = append(patterns, map[string]any{"pattern": v.TagPattern, "rule": ref})
+			}
 		}
 		union := map[string]any{"variants": variants}
+		if g.Language == PHP && t.SharedScalar() != nil {
+			union["scalar"] = true
+		}
+		if t.OneOf {
+			union["oneOf"] = true
+		}
 		if t.Discriminator != nil {
 			union["property"] = t.Discriminator.Property
 			union["tags"] = tags
+			if len(patterns) > 0 {
+				union["tagPatterns"] = patterns
+			}
+			if discriminatorFields(t) != nil {
+				union["tagged"] = true
+			}
 		}
 		return union
 	case sdkmodel.KindEnum:
 		values := map[string]any{"enum": t.Values}
-		if g.Language == Ruby || g.Language == Rust {
+		if UsesSchema(g.Language) {
 			values["base"] = t.Base
 		}
 		return values

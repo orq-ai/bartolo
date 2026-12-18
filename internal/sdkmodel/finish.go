@@ -16,7 +16,7 @@ func (b *builder) finish() {
 	}
 	for _, t := range b.model.Types {
 		if t.Kind == KindUnion {
-			discriminate(t)
+			discriminate(t, b.preserveShapes)
 		}
 	}
 	for _, op := range b.model.Operations {
@@ -37,6 +37,38 @@ func (b *builder) finish() {
 		return b.model.Operations[i].Name < b.model.Operations[j].Name
 	})
 	sort.Strings(b.model.Warnings)
+}
+
+// Only follow direct union-to-union edges. An object field or container
+// consumes part of the JSON, so recursive trees through either are safe.
+// Direct cycles would keep decoding the same bytes and can also produce
+// illegal circular type aliases.
+func checkUnionCycles(types []*Type) error {
+	active, done := map[*Type]bool{}, map[*Type]bool{}
+	var visit func(*Type) error
+	visit = func(t *Type) error {
+		if t.Kind != KindUnion || done[t] {
+			return nil
+		}
+		if active[t] {
+			return fmt.Errorf("%s: direct union cycle through %s; put recursive references inside an object field or container", t.Origin, t.Name)
+		}
+		active[t] = true
+		for _, v := range t.Variants {
+			if err := visit(v.Type.Type); err != nil {
+				return err
+			}
+		}
+		delete(active, t)
+		done[t] = true
+		return nil
+	}
+	for _, t := range types {
+		if err := visit(t); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A recursive array or map needs a name. Without one, neither a signature
@@ -176,13 +208,59 @@ func resolveAlias(r *Ref) {
 	}
 }
 
-// mergeVariants folds variants of the same type into one: two branches that
-// resolve to one declared type, or two structural types spelled the same.
+// Equal host-language types can still accept different JSON values. Keep
+// their constraints in the branch identity, including nested array items.
+func variantConstraints(r Ref) string {
+	t := r.Type
+	if t == nil || t.Declared() {
+		return ""
+	}
+	c := t.Constraints
+	var out strings.Builder
+	if c.Pattern != "" {
+		fmt.Fprintf(&out, " pattern=%q", c.Pattern)
+	}
+	if c.MinLength > 0 {
+		fmt.Fprintf(&out, " minLength=%d", c.MinLength)
+	}
+	if c.MaxLength != nil {
+		fmt.Fprintf(&out, " maxLength=%d", *c.MaxLength)
+	}
+	if c.Minimum != nil {
+		fmt.Fprintf(&out, " minimum=%v", *c.Minimum)
+		if c.ExclusiveMin {
+			out.WriteString(" exclusive")
+		}
+	}
+	if c.Maximum != nil {
+		fmt.Fprintf(&out, " maximum=%v", *c.Maximum)
+		if c.ExclusiveMax {
+			out.WriteString(" exclusive")
+		}
+	}
+	if c.MultipleOf != nil {
+		fmt.Fprintf(&out, " multipleOf=%v", *c.MultipleOf)
+	}
+	if c.MinItems > 0 {
+		fmt.Fprintf(&out, " minItems=%d", c.MinItems)
+	}
+	if c.MaxItems != nil {
+		fmt.Fprintf(&out, " maxItems=%d", *c.MaxItems)
+	}
+	if t.Kind == KindArray || t.Kind == KindMap {
+		if nested := variantConstraints(t.Elem); nested != "" {
+			out.WriteString(" items(" + nested[1:] + ")")
+		}
+	}
+	return out.String()
+}
+
+// mergeVariants folds only branches with equivalent types and constraints.
 func mergeVariants(t *Type) {
 	var out []*Variant
 	index := map[string]int{}
 	for _, v := range t.Variants {
-		key := signature(v.Type)
+		key := signature(v.Type) + variantConstraints(v.Type)
 		if i, seen := index[key]; seen {
 			out[i].Tags = append(out[i].Tags, v.Tags...)
 			continue
@@ -196,7 +274,7 @@ func mergeVariants(t *Type) {
 // discriminate finds the value of the discriminator property that selects
 // each variant of a union. Where the document declares no discriminator, it
 // looks for one.
-func discriminate(t *Type) {
+func discriminate(t *Type, preserve bool) {
 	if t.Discriminator == nil {
 		inferDiscriminator(t)
 		return
@@ -205,8 +283,31 @@ func discriminate(t *Type) {
 		if len(v.Tags) > 0 {
 			continue
 		}
-		if tag, ok := literalField(v.Type.Type, t.Discriminator.Property); ok {
+		property := t.Discriminator.Property
+		if tag, ok := literalField(v.Type.Type, property); ok {
 			v.Tags = []string{tag}
+			continue
+		}
+		// Locks reproduce the exact set of declared alternatives from the
+		// published SDK, including intentional omissions from its tag table.
+		if preserve {
+			continue
+		}
+		for _, f := range v.Type.Type.Fields {
+			if f.Name != property {
+				continue
+			}
+			switch typ := f.Type.Type; {
+			case typ.Kind == KindEnum:
+				for _, value := range typ.Values {
+					v.Tags = append(v.Tags, fmt.Sprint(value))
+				}
+			case typ.Kind == KindString && typ.Constraints.Pattern != "":
+				v.TagPattern = typ.Constraints.Pattern
+			case v.implicitTag != "":
+				v.Tags = []string{v.implicitTag}
+			}
+			break
 		}
 	}
 }

@@ -15,9 +15,18 @@ export const outputs = [
   { label: "Python", icon: "simple-icons:python", lang: "python", path: "python", category: "Wheel", code: 'book = client.books.get(id="42")' },
   { label: "Rust", icon: "simple-icons:rust", lang: "rust", path: "rust", category: "Crate", code: 'let book = client.books().get(BooksGetParams::new("42")).send().await?;' },
   { label: "Ruby", icon: "simple-icons:ruby", lang: "ruby", path: "ruby", category: "Gem", code: 'book = client.books.get(id: "42")' },
+  { label: "PHP", icon: "simple-icons:php", lang: "php", path: "php", category: "Composer", code: '$book = $client->books->get("42");' },
+  { label: "Java", icon: "simple-icons:openjdk", lang: "java", path: "java", category: "Maven", code: 'var book = client.books().get("42");' },
+  { label: "Kotlin", icon: "simple-icons:kotlin", lang: "kotlin", path: "kotlin", category: "Maven", code: 'val book = client.books.get("42")' },
+  { label: "C#", icon: "simple-icons:csharp", lang: "csharp", path: "csharp", category: "NuGet", code: 'var book = await client.Books.GetAsync("42");' },
+  { label: "Unity", icon: "simple-icons:unity", lang: "csharp", path: "unity", category: "UPM", code: 'var book = await client.Books.GetAsync("42", cancellationToken: destroyCancellationToken);' },
+  { label: "Swift", icon: "simple-icons:swift", lang: "swift", path: "swift", category: "SwiftPM", code: 'let book = try await client.books.get(id: "42")' },
 ] as const;
+const split = Math.ceil(outputs.length / 2);
+export const outputRows = [outputs.slice(0, split), outputs.slice(split)];
 export const sdkLanguages = outputs.filter(({ path }) => path !== "cli" && path !== "mcp");
 export const releases = [
+  { version: "v0.31.0", title: "Six new SDK targets and discriminated unions" },
   { version: "v0.30.0", title: "Generate Rust crates and Ruby gems" },
   { version: "v0.29.0", title: "Generate Go, TypeScript, and Python SDKs" },
   { version: "v0.28.0", title: "Stream server-sent events in the CLI" },

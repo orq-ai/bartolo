@@ -1,6 +1,6 @@
 ---
 title: "Generate SDKs"
-description: "Generate Go, TypeScript, Python, Rust, and Ruby clients on their own or alongside your CLI and MCP server."
+description: "Build a single client library or generate several packages from the same OpenAPI file. Each package includes models, validation, and an HTTP client."
 group: "Generators"
 order: 12
 label: "Client SDKs"
@@ -8,54 +8,49 @@ label: "Client SDKs"
 
 ## Check your version
 
-Rust and Ruby require [Bartolo v0.30.0](https://github.com/orq-ai/bartolo/releases/tag/v0.30.0) or newer. Run `bartolo sdk generate --help` to see which languages your binary supports. If Rust or Ruby is missing, install the first release that includes both.
+Run `bartolo sdk generate --help` to see which targets your binary supports. [Bartolo v0.31.0](https://github.com/orq-ai/bartolo/releases/tag/v0.31.0) includes all eleven targets and the [union handling](/docs/unions/) used in these guides.
 
 ```sh
-go install github.com/orq-ai/bartolo@v0.30.0
+go install github.com/orq-ai/bartolo@v0.31.0
 bartolo version
 ```
 
 ## Generate one package
 
-Start in a directory with the [Shelf schema](/openapi.yaml). Choose one of these independent commands. `bartolo sdk generate` writes just the selected SDK without setting up a CLI project.
+Start in a directory with the [Shelf schema](/openapi.yaml). Choose a target below and pass its ID to `--language`. This command builds only the PHP client and leaves your saved project settings alone.
 
 ```sh
-bartolo sdk generate openapi.yaml --language go \
-  --module example.com/shelf-go --package shelf
-
-bartolo sdk generate openapi.yaml --language typescript \
-  --package shelf-sdk
-
-bartolo sdk generate openapi.yaml --language python \
-  --package shelf_sdk
-
-bartolo sdk generate openapi.yaml --language rust \
-  --package shelf-sdk
-
-bartolo sdk generate openapi.yaml --language ruby \
-  --package shelf-sdk
+bartolo sdk generate openapi.yaml --language php --package shelf/shelf-sdk
 ```
 
-| Guide | Output | Client |
+| Guide | Target ID | Generated package |
 | --- | --- | --- |
-| [Go](/docs/go/) | `sdk/go` | Typed parameters, contexts, and a standard HTTP transport |
-| [TypeScript](/docs/typescript/) | `sdk/typescript` | Fetch, typed models, runtime validation, and declarations |
-| [Python](/docs/python/) | `sdk/python` | Pydantic models and HTTPX clients for sync and async calls |
-| [Rust](/docs/rust/) | `sdk/rust` | Async reqwest client, Serde types, and fallible streams |
-| [Ruby](/docs/ruby/) | `sdk/ruby` | Net::HTTP client, keyword arguments, models, and RBS signatures |
+| [Go](/docs/go/) | `go` | Go module with typed parameters and context-aware requests |
+| [TypeScript](/docs/typescript/) | `typescript` | npm package with Fetch, validation and declarations |
+| [Python](/docs/python/) | `python` | Pydantic models and sync and async HTTPX clients |
+| [Rust](/docs/rust/) | `rust` | Cargo crate with Serde models and async reqwest calls |
+| [Ruby](/docs/ruby/) | `ruby` | Gem with Net::HTTP, keyword arguments and RBS signatures |
+| [PHP](/docs/php/) | `php` | Composer library with readonly models and cURL |
+| [Java](/docs/java/) | `java` | Maven project with Java 17 records and HttpClient |
+| [Kotlin](/docs/kotlin/) | `kotlin` | Maven project with data classes and suspend functions for the JVM |
+| [C#](/docs/csharp/) | `csharp` | .NET Standard 2.1 library that builds into a NuGet package |
+| [Unity](/docs/unity/) | `unity` | Unity Package Manager package with a C# runtime assembly |
+| [Swift](/docs/swift/) | `swift` | Swift package with Codable models and async URLSession requests |
 
-Pass `--output` to select another directory. Use one directory per language. With no `--language`, Bartolo uses the project’s configured SDK languages, or Go by default.
+The default output is `sdk/<target ID>`. Use `--output` to select another directory. Give each package its own directory. With no `--language`, Bartolo uses the project's configured SDKs, or Go by default.
 
 ## Generate several targets
 
-For a repeatable SDK-only project, run this once in a new directory containing your schema.
+Run this once in a new directory containing your schema. Install each target’s toolchain only when you want to build or run that package.
 
 ```sh
-bartolo init shelf --sdk-languages go,typescript,python,rust,ruby
+bartolo init shelf --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift
 bartolo generate openapi.yaml
 ```
 
-`--sdk-languages` implies an SDK-only build when you omit `--targets`. To add the CLI and MCP server to a new project, pass `--targets cli,mcp,sdk` as well. In an existing project, edit the [SDK settings](/docs/configuration/#sdk-options) and run `bartolo sync`.
+When you omit `--targets`, this creates an SDK-only project. To add the CLI and MCP server, pass `--targets cli,mcp,sdk` during initialization. In an existing project, edit the [SDK settings](/docs/configuration/#sdk-options) and run `bartolo sync`.
+
+Java and Kotlin have separate Maven coordinates by default. Choose `csharp` for a .NET application or `unity` for a Unity project. Both generate C# with the same method names.
 
 ## Inspect the model
 
@@ -63,7 +58,9 @@ bartolo generate openapi.yaml
 bartolo sdk model openapi.yaml
 ```
 
-Look for operation IDs and type origins before overriding a generated name. For example, `#/components/schemas/Book` identifies the book model. Use `type_names` to rename it per language. Use [SDK annotations](/docs/extensions/#sdk-names) to change a service, method, or field name.
+Look for operation IDs and type origins before overriding a generated name. For example, `#/components/schemas/Book` identifies the book model. Use `type_names` to rename it per target or [SDK annotations](/docs/extensions/#sdk-names) to change a service, method, or field name.
+
+For `oneOf` and `anyOf`, inspect the alternatives and which discriminator values select them. The [union guide](/docs/unions/) shows how to test the wire format and handle new server-side variants.
 
 ## Review a schema change
 
@@ -71,4 +68,4 @@ Look for operation IDs and type origins before overriding a generated name. For 
 bartolo sdk diff release.yaml next.yaml --fail-on-breaking
 ```
 
-The flag makes a breaking change return a nonzero exit code for CI. Inspect the reported changes and compile a consumer against the new package. When replacing a supported TypeScript or Python generator, [capture the published naming contract](/docs/migration/) before regenerating.
+The flag makes a breaking change return a nonzero exit code for CI. Compile a consumer against the new package. When replacing an existing TypeScript or Python generator, [capture the published naming contract](/docs/migration/) before regenerating.

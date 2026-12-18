@@ -158,6 +158,120 @@ func TestDiscriminators(t *testing.T) {
 	typeNamed(t, m, "SizePercent")
 }
 
+func TestUnionDispatch(t *testing.T) {
+	const path = "../sdkgen/testdata/unions.yaml"
+	m := load(t, path)
+	for _, tc := range []struct {
+		name      string
+		exclusive bool
+		tags      string
+	}{
+		{"Pet", true, "cat,kitten/dog"},
+		{"ByName", true, "Cat/Dog"},
+		{"WithCommonFields", true, "cat/dog"},
+		{"Tool", false, "lookup/^[a-z][a-z0-9_-]*:.+$"},
+		{"Detail", false, "/"},
+		{"Color", true, "/"},
+		{"Scalar", true, "//"},
+		{"Units", false, "day/hour"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typ := typeNamed(t, m, tc.name)
+			var choices []string
+			for _, v := range typ.Variants {
+				choices = append(choices, strings.Join(v.Tags, ",")+v.TagPattern)
+			}
+			if typ.OneOf != tc.exclusive || strings.Join(choices, "/") != tc.tags {
+				t.Errorf("oneOf=%t branches=%v", typ.OneOf, choices)
+			}
+		})
+	}
+	for _, v := range typeNamed(t, m, "WithCommonFields").Variants {
+		for _, k := range []string{"trace_id", "name", "pet-kind"} {
+			if !field(t, v.Type.Type, k).Required {
+				t.Errorf("lost %s on %s", k, v.Type.Type.Name)
+			}
+		}
+	}
+	locked := build(t, path, Options{PreserveShapes: true})
+	for _, name := range []string{"Tool", "ByName"} {
+		v := typeNamed(t, locked, name).Variants[1]
+		if v.TagPattern != "" || len(v.Tags) != 0 {
+			t.Errorf("%s: rewrote the tag table of a compatibility lock", name)
+		}
+	}
+}
+
+func TestUnionConstraints(t *testing.T) {
+	const schema = `
+openapi: 3.1.0
+info: {title: Alternatives, version: "1"}
+paths: {}
+components:
+  schemas:
+    Range: {oneOf: [{type: integer, maximum: 0}, {type: integer, minimum: 10}]}
+    Distinct: {anyOf: [{type: string, maxLength: 0}, {type: string, minLength: 2}]}
+    Nested:
+      oneOf:
+        - {type: array, items: {type: string, pattern: '^red'}}
+        - {type: array, items: {type: string, pattern: '^blue'}}
+    Mixed: {anyOf: [{type: integer}, {type: string}]}
+    Copies: {anyOf: [{type: integer, maximum: 0}, {type: integer, maximum: 0}]}
+`
+	m := buildData(t, []byte(schema), Options{})
+	for _, tc := range []struct {
+		name   string
+		shared Kind
+	}{
+		{"Range", KindInteger}, {"Distinct", KindString}, {"Nested", ""}, {"Mixed", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typ := typeNamed(t, m, tc.name)
+			var shared Kind
+			if scalar := typ.SharedScalar(); scalar != nil {
+				shared = scalar.Kind
+			}
+			if len(typ.Variants) != 2 || shared != tc.shared {
+				t.Fatalf("variants = %d, shared scalar = %q", len(typ.Variants), shared)
+			}
+		})
+	}
+	if strings.Contains(dump(m), "union Copies") {
+		t.Error("identical constraints should still collapse")
+	}
+	changed := buildData(t, []byte(strings.Replace(schema, "^red", "^green", 1)), Options{})
+	if Bump(Diff(m, changed)) != "major" {
+		t.Fatal("removing a nested pattern was not reported")
+	}
+}
+
+func TestDirectUnionCycles(t *testing.T) {
+	for _, tc := range []struct{ name, branch string }{
+		{"direct", "A"}, {"indirect", "B"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := Load([]byte(`
+openapi: 3.1.0
+info: {title: Recursion, version: "1"}
+paths: {}
+components:
+  schemas:
+    A: {anyOf: [{$ref: "#/components/schemas/` + tc.branch + `"}, {type: integer}]}
+    B: {oneOf: [{$ref: "#/components/schemas/A"}, {type: boolean}]}
+`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, preserve := range []bool{false, true} {
+				_, err := Build(doc, Options{PreserveShapes: preserve})
+				if err == nil || !strings.Contains(err.Error(), "#/components/schemas/A: direct union cycle") {
+					t.Errorf("preserve=%t: got %v", preserve, err)
+				}
+			}
+		})
+	}
+}
+
 func TestUsage(t *testing.T) {
 	m := load(t, "testdata/fixture.yaml")
 	for name, want := range map[string][2]bool{
@@ -300,7 +414,7 @@ func TestOrqSchema(t *testing.T) {
 	if len(m.Operations) != 142 || discriminated != 223 {
 		t.Errorf("got %d operations and %d discriminated unions", len(m.Operations), discriminated)
 	}
-	for kind, want := range map[Kind]int{KindObject: 2359, KindEnum: 1661, KindUnion: 600} {
+	for kind, want := range map[Kind]int{KindObject: 2359, KindEnum: 1661, KindUnion: 677} {
 		if counts[kind] != want {
 			t.Errorf("%s count = %d, want %d", kind, counts[kind], want)
 		}

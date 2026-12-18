@@ -171,11 +171,27 @@ module BartoloSDK
     def union(value, schema, mode, path)
       raw = value.is_a?(Model) ? value.to_h : value
       invalid(path, "unexpected null") if value.nil?
-      if (property = schema["property"]) && raw.is_a?(Hash)
-        key = raw.transform_keys(&:to_s)[property]
-        selected = schema["tags"][key.to_s]
+      if (property = schema["property"]) && (!schema["tags"].empty? || schema["tagPatterns"])
+        data = raw.is_a?(Hash) ? raw.transform_keys(&:to_s) : {}
+        key = data[property]
+        if !data.key?(property) && mode != :read
+          schema["variants"].each do |variant|
+            field = SCHEMA["types"].dig(variant["kind"], "fields")&.find { |f| f["wire"] == property }
+            next unless field && data.key?(field["name"])
+            key = data[field["name"]]
+            break
+          end
+        end
+        selected = schema["tags"][key.to_s] unless key.nil?
+        if !selected && key.is_a?(String)
+          selected = schema["tagPatterns"]&.find do |entry|
+            Regexp.new(entry["pattern"], timeout: 0.1).match?(key)
+          end&.fetch("rule")
+        end
         return convert(value, selected, mode, path) if selected
-        return raw if mode == :read && key
+        return raw if mode == :read
+
+        invalid(path, "missing or unknown discriminator")
       end
       candidates = schema["variants"].filter_map do |rule|
         begin
@@ -187,6 +203,7 @@ module BartoloSDK
       end
       # Keep false and nil alternatives, which filter_map would otherwise drop.
       return candidates.first.first if candidates.length == 1
+      invalid(path, "ambiguous oneOf") if schema["oneOf"] && mode != :read && candidates.length > 1
       return raw if mode == :read || candidates.any?
 
       invalid(path, "no matching variant")

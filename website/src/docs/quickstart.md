@@ -14,7 +14,7 @@ go install github.com/orq-ai/bartolo@latest
 bartolo version
 ```
 
-If the shell cannot find `bartolo`, add `go env GOBIN` to your `PATH`. If that value is empty, Go installs executables in `$(go env GOPATH)/bin`. Use `@v0.30.0` in place of `@latest` to reproduce the examples, including [Rust and Ruby](/docs/sdks/#check-your-version).
+If the shell cannot find `bartolo`, add `go env GOBIN` to your `PATH`. If that value is empty, Go installs executables in `$(go env GOPATH)/bin`. Use `@v0.31.0` in place of `@latest` to reproduce the [SDK examples](/docs/sdks/#check-your-version).
 
 ## Create a project
 
@@ -70,4 +70,4 @@ Add a standalone SDK without changing the saved project targets.
 bartolo sdk generate openapi.yaml --language python --package shelf_sdk
 ```
 
-Next, call the same endpoint from [Python](/docs/python/), [TypeScript](/docs/typescript/), [Go](/docs/go/), [Rust](/docs/rust/), or [Ruby](/docs/ruby/). For a repeatable multi-language build, [enable the SDK target](/docs/configuration/#enable-targets) in the project file.
+Next, call the same endpoint from [Python](/docs/python/) or [pick another SDK](/docs/sdks/#generate-one-package). For a repeatable multi-language build, [enable the SDK target](/docs/configuration/#enable-targets) in the project file.

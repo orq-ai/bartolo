@@ -13,6 +13,9 @@ import (
 //go:embed runtime/client.py
 var pyRuntime string
 
+//go:embed runtime/unions.py
+var pyUnions string
+
 func (g *generator) python() map[string][]byte {
 	pkg := "src/" + g.Package + "/"
 	files := map[string][]byte{
@@ -72,6 +75,10 @@ from . import models
 from ._runtime import RequestOptions, Runtime, UNSET
 `)
 	var exports []string
+	if slices.ContainsFunc(g.model.Types, func(t *sdkmodel.Type) bool { return discriminatorFields(t) != nil }) {
+		models.line("\n\n%s", pyUnions)
+		exports = append(exports, "UnknownVariant")
+	}
 	for _, t := range g.model.Types {
 		g.pyDeclaration(&models, t)
 		exports = append(exports, g.types[t])
@@ -218,7 +225,28 @@ func (g *generator) pyDeclaration(b *source, t *sdkmodel.Type) {
 			}
 			choices = append(choices, wrapper+g.pyRef(t.Elem, "", false)+"]")
 		}
-		b.line("\n\n%s = TypeAliasType(%s, %s)", name, literal(name), literal(pyUnion(choices)))
+		expression := pyUnion(choices)
+		if fields := discriminatorFields(t); fields != nil {
+			tags := map[string]string{}
+			patterns := [][2]string{}
+			var aliases []string
+			for i, field := range fields {
+				member := g.types[t.Variants[i].Type.Type]
+				choices[i] = fmt.Sprintf("Annotated[%s, _Tag(%s)]", choices[i], literal(member))
+				for _, tag := range t.Variants[i].Tags {
+					tags[tag] = member
+				}
+				if pattern := t.Variants[i].TagPattern; pattern != "" {
+					patterns = append(patterns, [2]string{pattern, member})
+				}
+				if alias := g.fields[field]; !slices.Contains(aliases, alias) {
+					aliases = append(aliases, alias)
+				}
+			}
+			choices = append(choices, `Annotated[UnknownVariant, _Tag("_unknown")]`)
+			expression = fmt.Sprintf("Annotated[%s, _tagged(%s, %s, %s, %s)]", pyUnion(choices), literal(t.Discriminator.Property), literal(aliases), literal(tags), literal(patterns))
+		}
+		b.line("\n\n%s = TypeAliasType(%s, %s)", name, literal(name), literal(expression))
 	}
 }
 

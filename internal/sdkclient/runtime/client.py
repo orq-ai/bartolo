@@ -153,7 +153,7 @@ class _Decoder:
             if self.retry is not None:
                 frame["retry"] = self.retry
             value = frame
-        return _adapter(self.typ).validate_python(value)
+        return _adapter(self.typ).validate_python(value, context={"sdk_response": True})
 
     def read(self, response: httpx.Response) -> Iterator:
         try:
@@ -197,7 +197,7 @@ def _decode(response: httpx.Response, media: dict, typ: Any) -> Any:
     if not media or response.status_code == 204 or response.request.method == "HEAD":
         return None
     if media["encoding"] == "json":
-        return _adapter(typ).validate_json(response.content)
+        return _adapter(typ).validate_json(response.content, context={"sdk_response": True})
     if media["encoding"] == "text":
         return response.text
     return response.content

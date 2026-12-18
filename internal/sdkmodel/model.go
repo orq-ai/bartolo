@@ -119,6 +119,8 @@ type Type struct {
 
 	// Variants are a union's alternatives.
 	Variants []*Variant
+	// OneOf distinguishes exclusive alternatives from anyOf and type arrays.
+	OneOf bool
 	// Discriminator is set when one property tells a union's variants apart.
 	Discriminator *Discriminator
 
@@ -135,6 +137,31 @@ type Type struct {
 
 // Declared reports whether a generator emits a definition for the type.
 func (t *Type) Declared() bool { return t.Name != "" }
+
+// SharedScalar returns the public scalar type of a union whose alternatives
+// have the same representation. UUID and ULID patterns need distinct
+// validators, but callers should still pass a string for an ID.
+func (t *Type) SharedScalar() *Type {
+	if t == nil || t.Kind != KindUnion || t.Discriminator != nil || len(t.Variants) < 2 {
+		return nil
+	}
+	first := t.Variants[0].Type
+	if first.Nullable || first.Type == nil || first.Type.Declared() {
+		return nil
+	}
+	switch first.Type.Kind {
+	case KindString, KindInteger, KindNumber, KindBoolean:
+	default:
+		return nil
+	}
+	key := signature(first)
+	for _, v := range t.Variants[1:] {
+		if signature(v.Type) != key {
+			return nil
+		}
+	}
+	return first.Type
+}
 
 // Literal returns the single value of an enum that allows exactly one, which
 // is how a schema spells a constant.
@@ -166,6 +193,12 @@ type Variant struct {
 	Type Ref
 	// Tags are the discriminator values that select this variant.
 	Tags []string
+	// TagPattern selects an open set of values such as "provider:tool".
+	// Explicit mappings take priority over a matching pattern.
+	TagPattern string
+	// OpenAPI's implicit mapping uses the original component name, even
+	// after a language renderer, name lock or allOf wrapper renames it.
+	implicitTag string
 }
 
 // Discriminator names the property that selects a union's variant.

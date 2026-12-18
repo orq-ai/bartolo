@@ -42,6 +42,12 @@ type Languages struct {
 	Python     *PackageConfig `json:"python,omitempty"`
 	Rust       *PackageConfig `json:"rust,omitempty"`
 	Ruby       *PackageConfig `json:"ruby,omitempty"`
+	PHP        *PackageConfig `json:"php,omitempty"`
+	Java       *PackageConfig `json:"java,omitempty"`
+	Kotlin     *PackageConfig `json:"kotlin,omitempty"`
+	CSharp     *PackageConfig `json:"csharp,omitempty"`
+	Unity      *PackageConfig `json:"unity,omitempty"`
+	Swift      *PackageConfig `json:"swift,omitempty"`
 }
 
 // PackageConfig describes a published package. The crate and gem keys are
@@ -54,6 +60,7 @@ type PackageConfig struct {
 	Crate            string            `json:"crate,omitempty"`
 	Gem              string            `json:"gem,omitempty"`
 	Module           string            `json:"module,omitempty"`
+	Namespace        string            `json:"namespace,omitempty"`
 	Lock             string            `json:"lock,omitempty"`
 	Version          string            `json:"version,omitempty"`
 	Output           string            `json:"output,omitempty"`
@@ -97,6 +104,18 @@ func (l *Languages) packageSlot(lang string) **PackageConfig {
 		return &l.Rust
 	case sdkclient.Ruby:
 		return &l.Ruby
+	case sdkclient.PHP:
+		return &l.PHP
+	case sdkclient.Java:
+		return &l.Java
+	case sdkclient.Kotlin:
+		return &l.Kotlin
+	case sdkclient.CSharp:
+		return &l.CSharp
+	case sdkclient.Unity:
+		return &l.Unity
+	case sdkclient.Swift:
+		return &l.Swift
 	default:
 		return nil
 	}
@@ -230,7 +249,10 @@ func (p PackageConfig) checkPackage(lang string) error {
 	if lang != sdkclient.Ruby && (p.Gem != "" || p.Module != "") {
 		return fmt.Errorf("gem and module are only supported for Ruby")
 	}
-	if lang != sdkclient.Rust && lang != sdkclient.Ruby {
+	if p.Namespace != "" && !sdkclient.UsesNamespace(lang) {
+		return fmt.Errorf("namespace is not supported for %s", lang)
+	}
+	if lang == sdkclient.TypeScript || lang == sdkclient.Python {
 		return nil
 	}
 	if p.Lock != "" || p.StrictValidation {
@@ -286,9 +308,20 @@ func (c *Config) packageOptions(lang, app string, model *sdkmodel.Model) sdkclie
 		words = []string{"sdk"}
 	}
 	pkg := cmp.Or(p.Package, p.Crate, p.Gem, strings.Join(words, "-")+"-sdk")
-	if (lang == sdkclient.Rust || lang == sdkclient.Ruby) && cmp.Or(p.Package, p.Crate, p.Gem) == "" {
+	if sdkclient.UsesSchema(lang) && cmp.Or(p.Package, p.Crate, p.Gem) == "" {
 		if pkg[0] >= '0' && pkg[0] <= '9' {
 			pkg = "sdk-" + pkg
+		}
+		vendor := strings.TrimSuffix(pkg, "-sdk")
+		switch lang {
+		case sdkclient.PHP:
+			pkg = vendor + "/" + pkg
+		case sdkclient.Kotlin:
+			// A project building both JVM clients must be able to install
+			// them side by side without overwriting the Java artifact.
+			pkg += "-kotlin"
+		case sdkclient.Unity:
+			pkg = "com." + vendor + ".sdk"
 		}
 	}
 	if lang == sdkclient.Python {
@@ -303,6 +336,9 @@ func (c *Config) packageOptions(lang, app string, model *sdkmodel.Model) sdkclie
 		UserAgent:  cmp.Or(p.UserAgent, c.UserAgent, pkg+"-"+lang),
 		TimeoutMS:  cmp.Or(model.Timeout, 30*time.Second).Milliseconds(),
 		Retries:    2, TypeNames: p.TypeNames,
+	}
+	if sdkclient.UsesNamespace(lang) {
+		opts.Namespace = cmp.Or(p.Namespace, sdkclient.DefaultNamespace(lang, pkg))
 	}
 	if lang == sdkclient.Ruby {
 		opts.ModuleName = cmp.Or(p.Module, sdkclient.RubyModule(pkg))
@@ -402,6 +438,7 @@ func (c *Config) prepareLanguage(app string, doc *openapi3.T, lang string) (*Pla
 			plan.files, err = sdkclient.Render(model, opts)
 		}
 		plan.module = cmp.Or(opts.Distribution, opts.Package)
+		plan.namespace = opts.Namespace
 	}
 	return plan, err
 }

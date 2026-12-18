@@ -71,6 +71,50 @@ jobs:
       - run: rustup component add clippy rustfmt
       - run: make test-sdk-rust-ruby
 
+  sdk-consumers:
+    name: ${{ matrix.label }} SDK
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: php, label: PHP }
+          - { language: java, label: Java }
+          - { language: kotlin, label: Kotlin }
+          - { language: csharp, label: "C#" }
+          - { language: unity, label: Unity }
+          - { language: swift, label: Swift, runner: macos-latest }
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - if: matrix.language == 'java' || matrix.language == 'kotlin'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - if: matrix.language == 'csharp' || matrix.language == 'unity'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          dotnet-version: "10.0.x"
+      - if: matrix.language == 'php'
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: "8.2"
+          extensions: curl
+          tools: composer:v2
+          coverage: none
+      - run: make test-sdk-consumers
+        env:
+          SDK_LANGUAGES: ${{ matrix.language }}
+          MAVEN_OPTS: -Xmx5g -Dkotlin.compiler.daemon=false
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
   # The official MCP conformance suite (pinned in conformance/run.sh) against a
   # generated server, for the 2025-11-25 and 2026-07-28 requirement sets. Every
   # check it cannot pass is baselined with its reason in

@@ -52,6 +52,7 @@ object ParentChild  # unused, #/components/schemas/Parent/properties/child
   depth: integer
 
 union Shape  # output, #/components/schemas/Shape
+  oneOf
   discriminator type
   | Circle when circle, round
   | Square when square

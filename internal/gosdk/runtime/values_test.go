@@ -34,8 +34,42 @@ func TestTolerantVariantAndExtraFields(t *testing.T) {
 	if item == nil || item.ID != "a" || generic != nil || raw != nil {
 		t.Fatalf("selected %v %v %s", item, generic, raw)
 	}
-	if got, err := encodeUnion(raw, generic, item); err != nil || string(got) != `{"id":"a"}` {
+	if got, err := encodeUnion(raw, "", []unionCase{{target: generic}, {target: item}}); err != nil || string(got) != `{"id":"a"}` {
 		t.Fatalf("encoded variant %s %v", got, err)
+	}
+}
+
+func TestDiscriminatorPrecedence(t *testing.T) {
+	type tool struct {
+		Kind string `json:"kind"`
+	}
+	const pattern = "^[a-z]+:.+$"
+	for _, tc := range []struct{ tag, want string }{
+		{"acme:search", "mapped"},
+		{"acme:run", "pattern"},
+		{"unrecognized", "unknown"},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			var mapped, open *tool
+			var raw json.RawMessage
+			data, _ := json.Marshal(tool{Kind: tc.tag})
+			if err := decodeUnion(data, &raw, "kind", []unionCase{
+				{target: &open, pattern: pattern},
+				{target: &mapped, tags: []string{"acme:search"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if (tc.want == "mapped") != (mapped != nil) || (tc.want == "pattern") != (open != nil) || (tc.want == "unknown") != (len(raw) != 0) {
+				t.Fatalf("mapped=%v open=%v raw=%s", mapped, open, raw)
+			}
+			got, err := encodeUnion(raw, "kind", []unionCase{
+				{target: open, pattern: pattern},
+				{target: mapped, tags: []string{"acme:search"}},
+			})
+			if err != nil || string(got) != string(data) {
+				t.Fatalf("round trip: %s %v", got, err)
+			}
+		})
 	}
 }
 
