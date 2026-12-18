@@ -8,7 +8,12 @@ label: "Client SDKs"
 
 ## Check your version
 
-Run `bartolo sdk generate --help` to see which languages your binary supports. Rust and Ruby were added after v0.29.0. If your release lacks them, run `go install .` from a [Bartolo checkout](https://github.com/orq-ai/bartolo) containing the new generators, then return to your API project.
+Rust and Ruby require [Bartolo v0.30.0](https://github.com/orq-ai/bartolo/releases/tag/v0.30.0) or newer. Run `bartolo sdk generate --help` to see which languages your binary supports. If Rust or Ruby is missing, install the first release that includes both.
+
+```sh
+go install github.com/orq-ai/bartolo@v0.30.0
+bartolo version
+```
 
 ## Generate one package
 
