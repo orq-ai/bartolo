@@ -1,0 +1,81 @@
+openapi: 3.0.3
+info:
+  title: Shelf
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:8080
+tags:
+  - name: Books
+    description: Manage the books in your library
+    x-bartolo-help-section: Library
+paths:
+  /books:
+    get:
+      operationId: listBooks
+      summary: List books
+      tags: [Books]
+      x-bartolo-name: list
+      x-bartolo-list-fields: [id, title]
+      x-sdk-group: books
+      x-sdk-name: list
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: The books on the shelf
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Book" }
+    post:
+      operationId: createBook
+      summary: Add a book
+      tags: [Books]
+      x-bartolo-name: create
+      x-sdk-group: books
+      x-sdk-name: create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string }
+      responses:
+        "201":
+          description: The new book
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+  /books/{id}:
+    get:
+      operationId: getBook
+      summary: Find a book by ID
+      tags: [Books]
+      x-bartolo-name: get
+      x-sdk-group: books
+      x-sdk-name: get
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The requested book
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+components:
+  schemas:
+    Book:
+      type: object
+      required: [id, title]
+      properties:
+        id: { type: string }
+        title: { type: string }

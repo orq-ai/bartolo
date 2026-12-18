@@ -1,0 +1,22 @@
+---
+import { Icon } from "astro-icon/components";
+---
+<dialog class="search" aria-label="Search documentation" id="search">
+  <form method="dialog" class="search-bar">
+    <Icon name="ph:magnifying-glass" size={21} />
+    <input autofocus type="search" placeholder="Search the docs…" aria-label="Search the docs"
+      autocomplete="off" spellcheck="false" aria-controls="matches" />
+    <button aria-label="Close search"><kbd>Esc</kbd></button>
+  </form>
+  <div class="search-body">
+    <p class="search-status" aria-live="polite"></p>
+    <ul id="matches"></ul>
+  </div>
+  <div class="search-footer">
+    <Icon name="ph:arrow-up" /><Icon name="ph:arrow-down" /> Navigate
+    <Icon name="ph:arrow-elbow-down-left" /> Open
+  </div>
+</dialog>
+<script>
+  import "./search";
+</script>
