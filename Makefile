@@ -4,7 +4,7 @@ SHELL := /bin/sh
 TEST_ARGS ?=
 GENERATOR_BIN := $(CURDIR)/.bartolo-test-bin
 
-.PHONY: test test-sdk test-sdk-packages test-sdk-rust-ruby test-sdk-compatibility test-sdk-preview smoke verify conformance
+.PHONY: test test-sdk test-sdk-packages test-sdk-rust-ruby test-sdk-consumers test-sdk-compatibility test-sdk-preview smoke verify conformance
 
 test:
 	@echo "==> go test $(TEST_ARGS) ./..."
@@ -104,6 +104,10 @@ test-sdk-packages:
 
 test-sdk-rust-ruby:
 	@go test -tags=integration -count=1 -timeout=15m -run '^TestRustRubyConsumers$$' ./internal/sdkgen
+
+SDK_LANGUAGES ?= php|java|kotlin|csharp|unity|swift
+test-sdk-consumers:
+	@go test -tags=integration -count=1 -timeout=30m -run '^TestPackageConsumers$$/^($(SDK_LANGUAGES))$$' ./internal/sdkgen
 
 test-sdk-compatibility:
 	@sdk-tests/compatibility.sh

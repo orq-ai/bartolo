@@ -27,6 +27,7 @@ func TestRustRubyConsumers(t *testing.T) {
 	}
 	type fixtureCase struct{ name, spec string }
 	cases := []fixtureCase{
+		{"unions", "testdata/unions.yaml"},
 		{"widgets", fixture},
 		{"formats", "testdata/formats.yaml"},
 		{"forms", "../../sdk-tests/options.yaml"},
@@ -58,8 +59,8 @@ func TestRustRubyConsumers(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
-			if tc.name == "widgets" {
-				cfg.Languages.Go = &GoConfig{Module: "example.com/widgets", Output: filepath.Join(dir, "go")}
+			if tc.name == "widgets" || tc.name == "unions" {
+				cfg.Languages.Go = &GoConfig{Module: "example.com/" + tc.name, Output: filepath.Join(dir, "go")}
 			}
 			cfg.Languages.Rust.Output = filepath.Join(dir, "rust")
 			cfg.Languages.Ruby.Output = filepath.Join(dir, "ruby")
@@ -67,7 +68,7 @@ func TestRustRubyConsumers(t *testing.T) {
 			if err := WriteAll(plans); err != nil {
 				t.Fatal(err)
 			}
-			server := httptest.NewServer(clientContract(t))
+			server := httptest.NewServer(packageContract(t))
 			defer server.Close()
 			endpoint := server.URL + "/v1"
 			if tc.name == "orq" {
@@ -136,7 +137,7 @@ func TestRustRubyConsumers(t *testing.T) {
 			if err := WriteAll(renderTargets(t, cfg, string(data))); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "widgets" {
+			if cfg.Languages.Go != nil {
 				copyConsumer(".go", "go/consumer_test.go")
 				run("go", "go", "test", "-count=1", ".")
 			}
