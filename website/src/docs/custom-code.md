@@ -2,7 +2,7 @@
 title: "Keep custom code"
 description: "Extend a generated CLI or MCP server in Go and keep your own SDK helpers separate from the files Bartolo rewrites."
 group: "Customize"
-order: 33
+order: 34
 label: "Custom code"
 ---
 
@@ -56,5 +56,7 @@ Rebuild and run `./shelf mcp list` to check the description. Use `AddTools` for 
 ## Extend SDKs
 
 Keep handwritten files separate from the generated client. In Go, add methods in another file in the same package or wrap the client. In TypeScript, pass your own `fetch` function. In Python, supply an HTTPX client. In [Rust](/docs/rust/), declare a custom module in `src/lib.rs`. In [Ruby](/docs/ruby/), require custom files from `lib/<gem>.rb`. The transport options in the [SDK guides](/docs/sdks/) work without editing generated files.
+
+Use a wrapper or extension method for platform-specific behavior. Java and Kotlin accept a JDK HTTP client. C# and Unity accept an `HttpClient`. Swift accepts a `URLSessionConfiguration`. For PHP, pass headers, timeouts, and credential callbacks to the generated client.
 
 If you already maintain integrations alongside a published SDK, see [preserving hooks during migration](/docs/migration/#keep-integrations).

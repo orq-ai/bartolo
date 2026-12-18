@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - "website/**"
+      - "internal/sdkgen/testdata/unions.yaml"
       - ".github/workflows/website.yml"
   push:
     branches: [main]
     paths:
       - "website/**"
+      - "internal/sdkgen/testdata/unions.yaml"
       - ".github/workflows/website.yml"
 
 permissions:

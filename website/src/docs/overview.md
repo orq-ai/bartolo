@@ -15,6 +15,7 @@ The [quickstart](/docs/quickstart/) walks through a small bookstore API named Sh
 | Give people terminal commands | [Build a Go CLI](/docs/cli/) |
 | Let an agent call my API | [Generate an MCP server](/docs/mcp/) |
 | Publish a client library | [Choose an SDK language](/docs/sdks/) |
+| Model several valid payload shapes | [Unions and discriminators](/docs/unions/) |
 | Generate several outputs together | [Configure a project](/docs/configuration/) |
 | Keep existing customer code working | [Migrate an SDK](/docs/migration/) |
 

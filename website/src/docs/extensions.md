@@ -2,7 +2,7 @@
 title: "OpenAPI extensions"
 description: "Give generated commands and methods names that fit your product while keeping the API routes and JSON keys intact."
 group: "Customize"
-order: 32
+order: 33
 label: "OpenAPI extensions"
 ---
 
@@ -57,9 +57,17 @@ x-sdk-go: { name: ListAll }
 x-sdk-python: { name: list_all }
 x-sdk-rust: { name: list_all }
 x-sdk-ruby: { name: list_all }
+x-sdk-php: { name: listAll }
+x-sdk-java: { name: listAll }
+x-sdk-kotlin: { name: listAll }
+x-sdk-csharp: { name: listAll }
+x-sdk-unity: { name: listAll }
+x-sdk-swift: { name: listAll }
 ```
 
 `x-sdk-group` accepts a dotted path or a list. Language overrides accept `group`, `name`, and `ignore`. Use `x-sdk-name` on a field or parameter to adjust the SDK name without changing the wire key. Existing Speakeasy annotations are fallbacks when a matching `x-sdk-` annotation is absent.
+
+Use the target ID after `x-sdk-`. The C# and Unity clients append `Async`, so `listAll` becomes `ListAllAsync`. Renaming a [discriminator field](/docs/unions/) changes the SDK spelling and keeps the original wire key.
 
 ## Timeouts and streams
 

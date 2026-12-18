@@ -10,5 +10,8 @@
 /openapi.yaml
   Content-Disposition: attachment; filename="openapi.yaml"
 
+/unions.yaml
+  Content-Disposition: attachment; filename="unions.yaml"
+
 /shelf.mjs
   Content-Disposition: attachment; filename="shelf.mjs"

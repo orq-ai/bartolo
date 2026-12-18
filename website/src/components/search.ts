@@ -41,7 +41,7 @@ function snippet(source: string, word: string) {
 
 function showResults() {
   if (!entries) return;
-  const query = input.value.toLowerCase().trim();
+  const query = input.value.toLowerCase().trim().replace(/\bcsharp\b/g, "c#");
   const terms = query.split(/\s+/).filter(Boolean);
   const matches = entries.map((entry) => {
     const names = [entry.title, entry.section, entry.text, entry.code].map((s) => s.toLowerCase());

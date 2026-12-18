@@ -2,7 +2,7 @@
 title: "Select operations"
 description: "Generate a smaller CLI, give agents a different tool catalog, or publish a client with only selected methods."
 group: "Customize"
-order: 31
+order: 32
 label: "Filter operations"
 ---
 
