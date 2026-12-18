@@ -55,6 +55,6 @@ Rebuild and run `./shelf mcp list` to check the description. Use `AddTools` for 
 
 ## Extend SDKs
 
-Keep handwritten files separate from the generated client. In Go, add methods in another file in the same package or wrap the client. In TypeScript, pass your own `fetch` function. In Python, supply an HTTPX client. The transport options in the [SDK guides](/docs/sdks/) work without editing generated files.
+Keep handwritten files separate from the generated client. In Go, add methods in another file in the same package or wrap the client. In TypeScript, pass your own `fetch` function. In Python, supply an HTTPX client. In [Rust](/docs/rust/), declare a custom module in `src/lib.rs`. In [Ruby](/docs/ruby/), require custom files from `lib/<gem>.rb`. The transport options in the [SDK guides](/docs/sdks/) work without editing generated files.
 
 If you already maintain integrations alongside a published SDK, see [preserving hooks during migration](/docs/migration/#keep-integrations).

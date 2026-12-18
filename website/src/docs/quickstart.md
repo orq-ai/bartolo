@@ -7,14 +7,14 @@ order: 2
 
 ## Install Bartolo
 
-Use [Go](https://go.dev/dl/) 1.25 or newer. The generator is a Go binary. You only need the TypeScript or Python toolchain when you build or use those SDKs.
+Use [Go](https://go.dev/dl/) 1.25 or newer. The generator is a Go binary. You only need each target language’s toolchain to build or use its SDK.
 
 ```sh
 go install github.com/orq-ai/bartolo@latest
 bartolo version
 ```
 
-If the shell cannot find `bartolo`, add `go env GOBIN` to your `PATH`. If that value is empty, Go installs executables in `$(go env GOPATH)/bin`. Use `@v0.29.0` in place of `@latest` to reproduce these examples.
+If the shell cannot find `bartolo`, add `go env GOBIN` to your `PATH`. If that value is empty, Go installs executables in `$(go env GOPATH)/bin`. Use `@v0.29.0` in place of `@latest` to reproduce the CLI and MCP examples. For Rust and Ruby, [check your version](/docs/sdks/#check-your-version).
 
 ## Create a project
 
@@ -70,4 +70,4 @@ Add a standalone SDK without changing the saved project targets.
 bartolo sdk generate openapi.yaml --language python --package shelf_sdk
 ```
 
-Next, call the same endpoint from [Python](/docs/python/), [TypeScript](/docs/typescript/), or [Go](/docs/go/). For a repeatable multi-language build, [enable the SDK target](/docs/configuration/#enable-targets) in the project file.
+Next, call the same endpoint from [Python](/docs/python/), [TypeScript](/docs/typescript/), [Go](/docs/go/), [Rust](/docs/rust/), or [Ruby](/docs/ruby/). For a repeatable multi-language build, [enable the SDK target](/docs/configuration/#enable-targets) in the project file.

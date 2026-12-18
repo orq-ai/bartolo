@@ -17,7 +17,7 @@ Run without a name to use the wizard or supply a name for scripted generation. `
 | Flag | Purpose |
 | --- | --- |
 | `--targets` | Comma-separated `cli`, `mcp`, `sdk`. Defaults to `cli,mcp`. |
-| `--sdk-languages` | Select `go`, `typescript`, or `python` in a comma-separated list. Implies `--targets sdk` if you omit targets. |
+| `--sdk-languages` | Select `go`, `typescript`, `python`, `rust`, or `ruby` in a comma-separated list. Implies `--targets sdk` if you omit targets. |
 | `--module-path` | Set the Go module path for the generated application. |
 | `--serialization-format` | Set `json`, `yaml`, or `toon`. |
 | `--api-key-env-var` | Set the variable name for the generated application’s API key. |
@@ -45,7 +45,7 @@ bartolo sdk generate openapi.yaml --language go \
 | --- | --- |
 | `--language` | Generate one language. Select it before overriding one target in a multi-language project. |
 | `--module` | Go module path. |
-| `--package` | Go package, npm package, or Python import name. |
+| `--package` | Go package, npm package, Python import name, Rust crate, or Ruby gem name. |
 | `--client-name` | Public client type or class. |
 | `--output` | Output directory for the chosen SDK. |
 | `--lock` | Existing TypeScript or Python naming contract directory. |
