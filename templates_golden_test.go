@@ -93,6 +93,25 @@ paths:
                   warnings:
                     type: array
                     items: {type: string}
+  /widgets/stream:
+    post:
+      operationId: StreamWidgets
+      summary: Stream widgets
+      tags: [widgets]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stream: {type: boolean}
+      responses:
+        "200":
+          description: ok
+          content:
+            # The object schema must not make the return type a map.
+            application/json: {schema: {type: object}}
+            text/event-stream: {schema: {type: string}}
   /widgets/search:
     post:
       operationId: SearchWidgets

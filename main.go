@@ -133,8 +133,10 @@ type Operation struct {
 	ReturnType   string
 	// FileResponse marks an operation that can answer with a file; AlwaysFile,
 	// one whose spec declares nothing else.
-	FileResponse   bool
-	AlwaysFile     bool
+	FileResponse bool
+	AlwaysFile   bool
+	// EventStream marks an operation that can answer with server-sent events.
+	EventStream    bool
 	Path           string
 	AllParams      []*Param
 	RequiredParams []*Param
@@ -701,6 +703,10 @@ func (b *irBuilder) addOperation(scope pathScope, httpMethod string, operation *
 		ownFlags = []string{bartolocli.OutputFileFlag}
 		returnType = "interface{}"
 	}
+	eventStream := !fileResponse && eventStreamResponse(operation)
+	if eventStream {
+		returnType = "interface{}"
+	}
 	renamedFlags := reserveGeneratedFlagNames(reqInfo.bodyFields, optionalParams, ownFlags...)
 	warnRenamedFlags(httpMethod, path, renamedFlags)
 	description, examples := operationDescription(operation, reqInfo, renamedFlags)
@@ -757,6 +763,7 @@ func (b *irBuilder) addOperation(scope pathScope, httpMethod string, operation *
 		ReturnType:     returnType,
 		FileResponse:   fileResponse,
 		AlwaysFile:     alwaysFile,
+		EventStream:    eventStream,
 		Path:           path,
 		AllParams:      params,
 		RequiredParams: requiredParams,
@@ -1985,6 +1992,13 @@ func fileResponses(operation *openapi3.Operation) (file, always bool) {
 		return false
 	})
 	return file, file && !other
+}
+
+// eventStreamResponse reports whether a 2xx response can be server-sent events.
+func eventStreamResponse(operation *openapi3.Operation) bool {
+	return forEachSuccessResponseContent(operation, func(mediaType string, _ *openapi3.MediaType) bool {
+		return bartolocli.IsEventStreamMediaType(mediaType)
+	})
 }
 
 func isCollectionResponse(operation *openapi3.Operation) bool {
