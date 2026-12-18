@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -114,6 +115,18 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 		strings.HasSuffix(name, "/_hooks/globalhook.py") || strings.HasSuffix(name, "/_hooks/registration.py") {
 		return false, nil
 	}
+	if p.Language == sdkclient.Rust && name == "Cargo.toml" {
+		return false, p.checkCargo(data)
+	}
+	if p.Language == sdkclient.Ruby && name == p.module+".gemspec" {
+		return false, p.checkGem(data)
+	}
+	// The package entry points are user-owned after scaffolding. They can
+	// import custom modules alongside the generated files.
+	if (p.Language == sdkclient.Rust && name == "src/lib.rs") ||
+		(p.Language == sdkclient.Ruby && name == "lib/"+p.module+".rb") {
+		return false, nil
+	}
 	switch name {
 	case "package.json":
 		var pkg struct {
@@ -154,8 +167,11 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 		return false, nil
 	}
 	header := gosdk.Header
-	if p.Language == sdkclient.Python {
+	if p.Language == sdkclient.Python || p.Language == sdkclient.Ruby {
 		header = sdkclient.PyHeader
+	}
+	if filepath.Base(name) == "schema.json" && (p.Language == sdkclient.Rust || p.Language == sdkclient.Ruby) {
+		header = sdkclient.SchemaHeader
 	}
 	if !bytes.HasPrefix(data, []byte(header)) || !bytes.HasPrefix(p.files[name], []byte(header)) {
 		return false, errors.New("refusing to overwrite a file without the Bartolo SDK header")
@@ -178,4 +194,48 @@ func replace(root *os.Root, name string, data []byte) error {
 		return err
 	}
 	return root.Rename(tmp, name)
+}
+
+type cargoManifest struct {
+	Package      struct{ Name string }
+	Dependencies map[string]any
+}
+
+func (p *Plan) checkCargo(data []byte) error {
+	var existing, generated cargoManifest
+	if err := toml.Unmarshal(data, &existing); err != nil {
+		return err
+	}
+	if existing.Package.Name != p.module {
+		return fmt.Errorf("existing crate %q differs from configured crate %q", existing.Package.Name, p.module)
+	}
+	if err := toml.Unmarshal(p.files["Cargo.toml"], &generated); err != nil {
+		return err
+	}
+	missing := []string{}
+	for name := range generated.Dependencies {
+		if _, ok := existing.Dependencies[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) != 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("add the required dependencies before regenerating: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// A gemspec is executable Ruby. Read only a literal name assignment and
+// never evaluate a package's code during generation.
+var gemName = regexp.MustCompile(`(?m)^\s*\w+\.name\s*=\s*['"]([^'"]+)['"]\s*(?:#.*)?$`)
+
+func (p *Plan) checkGem(data []byte) error {
+	match := gemName.FindSubmatch(data)
+	if match == nil {
+		return errors.New("expected a literal gem name in the existing gemspec")
+	}
+	if name := string(match[1]); name != p.module {
+		return fmt.Errorf("existing gem %q differs from configured gem %q", name, p.module)
+	}
+	return nil
 }

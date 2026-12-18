@@ -49,6 +49,26 @@ func TestSDKOnlyCommands(t *testing.T) {
 	if got, err := os.ReadFile(configPath); err != nil || !bytes.Equal(got, config) {
 		t.Error("standalone sdk generate rewrote the project")
 	}
+
+	t.Run("Rust and Ruby without language toolchains", func(t *testing.T) {
+		dir = t.TempDir()
+		t.Setenv("PATH", dir)
+		run("init", "widgets", "--sdk-languages", "rust,ruby")
+		run("generate", spec)
+		run("sync")
+		assertFileContains(t, filepath.Join(dir, "sdk/rust/Cargo.toml"), `name = "widgets-sdk"`)
+		assertFileContains(t, filepath.Join(dir, "sdk/ruby/lib/widgets-sdk/generated/client.rb"), "module WidgetsSDK")
+		for _, path := range []string{"cli", "cmd", "go.mod", "sdk/go", "sdk/python", "sdk/typescript"} {
+			if fileExists(t, filepath.Join(dir, path)) {
+				t.Errorf("unexpected output %s", path)
+			}
+		}
+		for _, lang := range []string{"rust", "ruby"} {
+			run("sdk", "generate", spec, "--language", lang, "--output", lang, "--package", "custom", "--client-name", "Store")
+		}
+		assertFileContains(t, filepath.Join(dir, "rust/src/generated/client.rs"), "pub struct Store")
+		assertFileContains(t, filepath.Join(dir, "ruby/lib/custom/generated/client.rb"), "class Store")
+	})
 }
 
 func assertFileContains(t *testing.T, path, part string) {
@@ -153,7 +173,7 @@ func TestInvalidProjectLeavesOutputsAlone(t *testing.T) {
 		"null block":           `{"sdk":null}`,
 		"invalid module":       `{"cli":{},"sdk":{"languages":{"go":{"module":"bad dir"}}}}`,
 		"package":              `{"cli":{},"sdk":{"languages":{"go":{"package":"package"}}}}`,
-		"unsupported language": `{"sdk":{"languages":{"rust":{}}}}`,
+		"unsupported language": `{"sdk":{"languages":{"unknown":{}}}}`,
 		"typo":                 `{"sdk":{"languages":{"go":{"modul":"x"}}}}`,
 		"empty languages":      `{"sdk":{"languages":{}}}`,
 		"bad operation":        `{"cli":{},"sdk":{"operations":["Unknown"]}}`,

@@ -1,19 +1,14 @@
 ---
 import { Icon } from "astro-icon/components";
-const choices = [
-  ["cli", "CLI", "ph:terminal-window"],
-  ["mcp", "MCP", "simple-icons:modelcontextprotocol"],
-  ["go", "Go", "simple-icons:go"],
-  ["typescript", "TypeScript", "simple-icons:typescript"],
-  ["python", "Python", "simple-icons:python"],
-];
+import { outputs, sdkLanguages } from "../lib/site";
+const init = "bartolo init shelf --targets cli,mcp,sdk --sdk-languages " + sdkLanguages.map(({ path }) => path).join(",");
 ---
 <div class="builder">
   <fieldset>
     <legend>Generate for Shelf</legend>
-    {choices.map(([id, label, icon]) => (
+    {outputs.map(({path, label, icon}) => (
       <label>
-        <input type="checkbox" value={id} checked />
+        <input type="checkbox" value={path} checked />
         <Icon name={icon} size={17} /> {label}
       </label>
     ))}
@@ -24,8 +19,7 @@ const choices = [
   </div>
   <p class="builder-warning" hidden>Choose at least one target to generate.</p>
   <div class="builder-source" aria-live="polite">
-    <pre><code>bartolo init shelf --targets cli,mcp,sdk --sdk-languages go,typescript,python
-bartolo generate openapi.yaml</code></pre>
+    <pre><code>{init + "\nbartolo generate openapi.yaml"}</code></pre>
   </div>
 </div>
 <script>
@@ -81,7 +75,7 @@ bartolo generate openapi.yaml</code></pre>
 </script>
 <style>
   .builder { margin: 24px 0; border: 1px solid var(--rule); border-radius: 3px; background: var(--surface); }
-  fieldset { display: flex; flex-wrap: wrap; padding: 0 18px 20px; border: 0; gap: 10px 20px; }
+  fieldset { display: flex; flex-wrap: wrap; padding: 0 18px 20px; border: 0; gap: 12px clamp(12px, 1.8cqi, 20px); }
   legend { padding: 16px 0 12px; font-size: 15px; font-weight: 550; }
   label { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 14px; }
   input { accent-color: var(--rust); width: 15px; height: 15px; margin: 0; }
@@ -92,4 +86,15 @@ bartolo generate openapi.yaml</code></pre>
   .builder-warning { color: var(--rust); font-size: 14px; padding: 16px; }
   .builder-source pre { border: 0; border-radius: 0; line-height: 1.65; }
   .builder-source code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  @container (max-width: 820px) {
+    fieldset { column-gap: 0; }
+    label { flex: 0 0 25%; }
+  }
+  @media (max-width: 490px) {
+    label { flex-basis: 33.333%; gap: 5px; font-size: 13px; }
+    label :global(svg) { display: none; }
+  }
+  @media (max-width: 360px) {
+    label { flex-basis: 50%; }
+  }
 </style>

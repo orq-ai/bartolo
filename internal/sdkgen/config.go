@@ -40,15 +40,20 @@ type Languages struct {
 	Go         *GoConfig      `json:"go,omitempty"`
 	TypeScript *PackageConfig `json:"typescript,omitempty"`
 	Python     *PackageConfig `json:"python,omitempty"`
+	Rust       *PackageConfig `json:"rust,omitempty"`
+	Ruby       *PackageConfig `json:"ruby,omitempty"`
 }
 
-// PackageConfig configures a Node package or a Python distribution. Python's
-// import package can have a different name from its published distribution.
+// PackageConfig describes a published package. The crate and gem keys are
+// language-specific alternatives to package, which is also used by the CLI.
 type PackageConfig struct {
 	Settings
 	StrictValidation bool              `json:"strict_validation,omitempty"`
 	Package          string            `json:"package,omitempty"`
 	Distribution     string            `json:"distribution,omitempty"`
+	Crate            string            `json:"crate,omitempty"`
+	Gem              string            `json:"gem,omitempty"`
+	Module           string            `json:"module,omitempty"`
 	Lock             string            `json:"lock,omitempty"`
 	Version          string            `json:"version,omitempty"`
 	Output           string            `json:"output,omitempty"`
@@ -60,40 +65,55 @@ func (l *Languages) Enabled() []string {
 	if l.Go != nil {
 		enabled = append(enabled, "go")
 	}
-	if l.TypeScript != nil {
-		enabled = append(enabled, sdkclient.TypeScript)
-	}
-	if l.Python != nil {
-		enabled = append(enabled, sdkclient.Python)
+	for _, lang := range sdkmodel.Languages {
+		if l.PackageConfig(lang) != nil {
+			enabled = append(enabled, lang)
+		}
 	}
 	return enabled
 }
 
 // Only selects one target for an ad-hoc invocation of sdk generate.
 func (c *Config) Only(language string) error {
-	if c.Languages == nil {
-		c.Languages = &Languages{}
+	all := cmp.Or(c.Languages, &Languages{})
+	selected := &Languages{}
+	if language == "go" {
+		selected.Go = cmp.Or(all.Go, &GoConfig{})
+	} else if !selected.setPackage(language, cmp.Or(all.PackageConfig(language), &PackageConfig{})) {
+		return fmt.Errorf("unknown language %q (%s)", language, strings.Join(sdkmodel.Languages, ", "))
 	}
-	l := c.Languages
-	switch language {
-	case "go":
-		c.Languages = &Languages{Go: cmp.Or(l.Go, &GoConfig{})}
-	case sdkclient.TypeScript:
-		c.Languages = &Languages{TypeScript: cmp.Or(l.TypeScript, &PackageConfig{})}
-	case sdkclient.Python:
-		c.Languages = &Languages{Python: cmp.Or(l.Python, &PackageConfig{})}
-	default:
-		return fmt.Errorf("unknown language %q (go, typescript, python)", language)
-	}
+	c.Languages = selected
 	return nil
 }
 
-func (l *Languages) PackageConfig(lang string) *PackageConfig {
-	if lang == sdkclient.TypeScript {
-		return l.TypeScript
+// packageSlot maps each renderer to the corresponding JSON field.
+func (l *Languages) packageSlot(lang string) **PackageConfig {
+	switch lang {
+	case sdkclient.TypeScript:
+		return &l.TypeScript
+	case sdkclient.Python:
+		return &l.Python
+	case sdkclient.Rust:
+		return &l.Rust
+	case sdkclient.Ruby:
+		return &l.Ruby
+	default:
+		return nil
 	}
-	if lang == sdkclient.Python {
-		return l.Python
+}
+
+func (l *Languages) setPackage(lang string, cfg *PackageConfig) bool {
+	slot := l.packageSlot(lang)
+	if slot == nil {
+		return false
+	}
+	*slot = cfg
+	return true
+}
+
+func (l *Languages) PackageConfig(lang string) *PackageConfig {
+	if slot := l.packageSlot(lang); slot != nil {
+		return *slot
 	}
 	return nil
 }
@@ -122,16 +142,12 @@ func InitConfig(name string, languages []string) (*Config, error) {
 	}
 	g := cfg.Languages.Go
 	cfg.Languages = &Languages{}
-	for _, lang := range languages {
-		switch strings.TrimSpace(lang) {
-		case "go":
+	for _, raw := range languages {
+		lang := strings.TrimSpace(raw)
+		if lang == "go" {
 			cfg.Languages.Go = g
-		case sdkclient.TypeScript:
-			cfg.Languages.TypeScript = &PackageConfig{}
-		case sdkclient.Python:
-			cfg.Languages.Python = &PackageConfig{}
-		default:
-			return nil, fmt.Errorf("unknown SDK language %q (go, typescript, python)", lang)
+		} else if !cfg.Languages.setPackage(lang, &PackageConfig{}) {
+			return nil, fmt.Errorf("unknown SDK language %q (%s)", lang, strings.Join(sdkmodel.Languages, ", "))
 		}
 	}
 	return cfg, cfg.Check()
@@ -178,7 +194,7 @@ func (c *Config) Check() error {
 		c.Languages = &Languages{Go: &GoConfig{}}
 	}
 	if len(c.Languages.Enabled()) == 0 {
-		return fmt.Errorf("sdk.languages must enable at least one language (go, typescript, python)")
+		return fmt.Errorf("sdk.languages must enable at least one language (%s)", strings.Join(sdkmodel.Languages, ", "))
 	}
 	for _, lang := range c.Languages.Enabled() {
 		if lang == "go" {
@@ -188,7 +204,7 @@ func (c *Config) Check() error {
 			continue
 		}
 		p := c.Languages.PackageConfig(lang)
-		if err := p.check(); err != nil {
+		if err := p.checkPackage(lang); err != nil {
 			return fmt.Errorf("sdk.languages.%s: %w", lang, err)
 		}
 		if p.Lock != "" && (len(p.TypeNames) > 0 || c.Operations != nil) {
@@ -202,6 +218,28 @@ func (c *Config) Check() error {
 		}
 	}
 	return c.checkOperations()
+}
+
+func (p PackageConfig) checkPackage(lang string) error {
+	if err := p.check(); err != nil {
+		return err
+	}
+	if lang != sdkclient.Rust && p.Crate != "" {
+		return fmt.Errorf("crate is only supported for Rust")
+	}
+	if lang != sdkclient.Ruby && (p.Gem != "" || p.Module != "") {
+		return fmt.Errorf("gem and module are only supported for Ruby")
+	}
+	if lang != sdkclient.Rust && lang != sdkclient.Ruby {
+		return nil
+	}
+	if p.Lock != "" || p.StrictValidation {
+		return fmt.Errorf("lock and strict_validation apply only to TypeScript or Python migrations")
+	}
+	if alias := cmp.Or(p.Crate, p.Gem); alias != "" && p.Package != "" && p.Package != alias {
+		return fmt.Errorf("conflicting package names %q and %q", p.Package, alias)
+	}
+	return nil
 }
 
 func (c *Config) checkGo() error {
@@ -247,7 +285,12 @@ func (c *Config) packageOptions(lang, app string, model *sdkmodel.Model) sdkclie
 	if len(words) == 0 {
 		words = []string{"sdk"}
 	}
-	pkg := cmp.Or(p.Package, strings.Join(words, "-")+"-sdk")
+	pkg := cmp.Or(p.Package, p.Crate, p.Gem, strings.Join(words, "-")+"-sdk")
+	if (lang == sdkclient.Rust || lang == sdkclient.Ruby) && cmp.Or(p.Package, p.Crate, p.Gem) == "" {
+		if pkg[0] >= '0' && pkg[0] <= '9' {
+			pkg = "sdk-" + pkg
+		}
+	}
 	if lang == sdkclient.Python {
 		pkg = cmp.Or(p.Package, strings.Join(words, "_")+"_sdk")
 		if p.Package == "" && pkg[0] >= '0' && pkg[0] <= '9' {
@@ -260,6 +303,9 @@ func (c *Config) packageOptions(lang, app string, model *sdkmodel.Model) sdkclie
 		UserAgent:  cmp.Or(p.UserAgent, c.UserAgent, pkg+"-"+lang),
 		TimeoutMS:  cmp.Or(model.Timeout, 30*time.Second).Milliseconds(),
 		Retries:    2, TypeNames: p.TypeNames,
+	}
+	if lang == sdkclient.Ruby {
+		opts.ModuleName = cmp.Or(p.Module, sdkclient.RubyModule(pkg))
 	}
 	if lang == sdkclient.Python {
 		opts.Distribution = cmp.Or(p.Distribution, strings.ReplaceAll(pkg, "_", "-"))

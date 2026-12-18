@@ -48,13 +48,15 @@ The hint can add a warning. A value of `false` cannot remove one. Use the actual
 
 ## SDK names
 
-Set SDK names independently of the CLI. This example keeps `books.list` for TypeScript, creates `Books.ListAll` for Go, and uses `books.list_all` for Python.
+Set SDK names independently of the CLI. This example keeps `books.list` for TypeScript, creates `Books.ListAll` for Go, and uses `books.list_all` for Python, Rust, and Ruby.
 
 ```yaml
 x-sdk-group: books
 x-sdk-name: list
 x-sdk-go: { name: ListAll }
 x-sdk-python: { name: list_all }
+x-sdk-rust: { name: list_all }
+x-sdk-ruby: { name: list_all }
 ```
 
 `x-sdk-group` accepts a dotted path or a list. Language overrides accept `group`, `name`, and `ignore`. Use `x-sdk-name` on a field or parameter to adjust the SDK name without changing the wire key. Existing Speakeasy annotations are fallbacks when a matching `x-sdk-` annotation is absent.

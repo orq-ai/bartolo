@@ -4,7 +4,7 @@ SHELL := /bin/sh
 TEST_ARGS ?=
 GENERATOR_BIN := $(CURDIR)/.bartolo-test-bin
 
-.PHONY: test test-sdk test-sdk-packages test-sdk-compatibility test-sdk-preview smoke verify conformance
+.PHONY: test test-sdk test-sdk-packages test-sdk-rust-ruby test-sdk-compatibility test-sdk-preview smoke verify conformance
 
 test:
 	@echo "==> go test $(TEST_ARGS) ./..."
@@ -101,6 +101,9 @@ test-sdk:
 
 test-sdk-packages:
 	@sdk-tests/native.sh
+
+test-sdk-rust-ruby:
+	@go test -tags=integration -count=1 -timeout=15m -run '^TestRustRubyConsumers$$' ./internal/sdkgen
 
 test-sdk-compatibility:
 	@sdk-tests/compatibility.sh

@@ -28,6 +28,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	bartolocli "github.com/orq-ai/bartolo/cli"
 	"github.com/orq-ai/bartolo/internal/sdkgen"
+	"github.com/orq-ai/bartolo/internal/sdkmodel"
 	"github.com/orq-ai/bartolo/internal/spec"
 	"github.com/orq-ai/bartolo/shorthand"
 	"github.com/spf13/cobra"
@@ -4630,7 +4631,7 @@ func main() {
 	initCommand.Flags().String("api-key-env-var", "", "Custom API key environment variable for generated CLIs")
 	initCommand.Flags().String("serialization-format", "json", fmt.Sprintf("What generated CLIs serialize to when not rendering a table [%s]", strings.Join(serializationFormats, ", ")))
 	initCommand.Flags().String("targets", "", "Comma-separated generation targets [cli, mcp, sdk] (default cli,mcp)")
-	initCommand.Flags().StringSlice("sdk-languages", nil, "SDK languages [go, typescript, python] (implies --targets sdk unless targets are specified)")
+	initCommand.Flags().StringSlice("sdk-languages", nil, "SDK languages ["+strings.Join(sdkmodel.Languages, ", ")+"] (implies --targets sdk unless targets are specified)")
 	root.AddCommand(initCommand)
 
 	root.AddCommand(&cobra.Command{

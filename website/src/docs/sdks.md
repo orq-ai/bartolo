@@ -1,10 +1,14 @@
 ---
 title: "Generate SDKs"
-description: "Create a standalone Go module, a TypeScript package, a Python distribution, or all three alongside the CLI and MCP server."
+description: "Generate Go, TypeScript, Python, Rust, and Ruby clients on their own or alongside your CLI and MCP server."
 group: "Generators"
 order: 12
 label: "Client SDKs"
 ---
+
+## Check your version
+
+Run `bartolo sdk generate --help` to see which languages your binary supports. Rust and Ruby were added after v0.29.0. If your release lacks them, run `go install .` from a [Bartolo checkout](https://github.com/orq-ai/bartolo) containing the new generators, then return to your API project.
 
 ## Generate one package
 
@@ -19,6 +23,12 @@ bartolo sdk generate openapi.yaml --language typescript \
 
 bartolo sdk generate openapi.yaml --language python \
   --package shelf_sdk
+
+bartolo sdk generate openapi.yaml --language rust \
+  --package shelf-sdk
+
+bartolo sdk generate openapi.yaml --language ruby \
+  --package shelf-sdk
 ```
 
 | Guide | Output | Client |
@@ -26,6 +36,8 @@ bartolo sdk generate openapi.yaml --language python \
 | [Go](/docs/go/) | `sdk/go` | Typed parameters, contexts, and a standard HTTP transport |
 | [TypeScript](/docs/typescript/) | `sdk/typescript` | Fetch, typed models, runtime validation, and declarations |
 | [Python](/docs/python/) | `sdk/python` | Pydantic models and HTTPX clients for sync and async calls |
+| [Rust](/docs/rust/) | `sdk/rust` | Async reqwest client, Serde types, and fallible streams |
+| [Ruby](/docs/ruby/) | `sdk/ruby` | Net::HTTP client, keyword arguments, models, and RBS signatures |
 
 Pass `--output` to select another directory. Use one directory per language. With no `--language`, Bartolo uses the project’s configured SDK languages, or Go by default.
 
@@ -34,7 +46,7 @@ Pass `--output` to select another directory. Use one directory per language. Wit
 For a repeatable SDK-only project, run this once in a new directory containing your schema.
 
 ```sh
-bartolo init shelf --sdk-languages go,typescript,python
+bartolo init shelf --sdk-languages go,typescript,python,rust,ruby
 bartolo generate openapi.yaml
 ```
 
@@ -54,4 +66,4 @@ Look for operation IDs and type origins before overriding a generated name. For 
 bartolo sdk diff release.yaml next.yaml --fail-on-breaking
 ```
 
-The flag makes a breaking change return a nonzero exit code for CI. Inspect the reported changes and compile a consumer against the new package. When replacing an existing generator, [capture the published naming contract](/docs/migration/) before regenerating.
+The flag makes a breaking change return a nonzero exit code for CI. Inspect the reported changes and compile a consumer against the new package. When replacing a supported TypeScript or Python generator, [capture the published naming contract](/docs/migration/) before regenerating.

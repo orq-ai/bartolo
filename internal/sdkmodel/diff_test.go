@@ -105,6 +105,15 @@ func TestDiff(t *testing.T) {
 			bump: "none",
 		},
 		{
+			name: "Rust and Ruby overrides change only their own public methods",
+			edit: []string{"x-sdk-name: list", "x-sdk-name: list\n      x-sdk-rust: {name: fetch}\n      x-sdk-ruby: {ignore: true}"},
+			want: []string{
+				"breaking: operation things.list: ruby method things.list removed",
+				"breaking: operation things.list: rust method is things.fetch, was things.list",
+			},
+			bump: "major",
+		},
+		{
 			name: "operation removed",
 			edit: []string{"x-sdk-name: create", "x-sdk-name: add"},
 			want: []string{

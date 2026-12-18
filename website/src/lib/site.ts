@@ -7,6 +7,16 @@ export const generators = [
   { title: "MCP servers", icon: "simple-icons:modelcontextprotocol", href: "/docs/mcp/" },
   { title: "Client SDKs", icon: "ph:package", href: "/docs/sdks/" },
 ];
+export const outputs = [
+  { label: "CLI", icon: "ph:terminal-window", lang: "sh", path: "cli", category: "Commands", code: "./shelf books get 42" },
+  { label: "MCP", icon: "simple-icons:modelcontextprotocol", lang: "json", path: "mcp", category: "Tools", code: '{ "name": "books_get", "arguments": { "id": "42" } }' },
+  { label: "Go", icon: "simple-icons:go", lang: "go", path: "go", category: "Module", code: 'book, err := client.Books.Get(ctx, shelf.BooksGetParams{ID: "42"})' },
+  { label: "TypeScript", icon: "simple-icons:typescript", lang: "ts", path: "typescript", category: "npm", code: 'const book = await client.books.get({ id: "42" });' },
+  { label: "Python", icon: "simple-icons:python", lang: "python", path: "python", category: "Wheel", code: 'book = client.books.get(id="42")' },
+  { label: "Rust", icon: "simple-icons:rust", lang: "rust", path: "rust", category: "Crate", code: 'let book = client.books().get(BooksGetParams::new("42")).send().await?;' },
+  { label: "Ruby", icon: "simple-icons:ruby", lang: "ruby", path: "ruby", category: "Gem", code: 'book = client.books.get(id: "42")' },
+] as const;
+export const sdkLanguages = outputs.filter(({ path }) => path !== "cli" && path !== "mcp");
 export const releases = [
   { version: "v0.29.0", title: "Generate Go, TypeScript, and Python SDKs" },
   { version: "v0.28.0", title: "Stream server-sent events in the CLI" },

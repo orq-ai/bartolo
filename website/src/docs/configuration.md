@@ -26,7 +26,7 @@ Try the [target picker](/#configuration) to see the equivalent init command.
 
 ## Complete example
 
-Start with `bartolo init shelf` and the [Shelf schema](/openapi.yaml). Replace `.bartolo.json` in this new project with the example below. It keeps read operations in the CLI and MCP server while generating all three SDKs with every eligible operation.
+Start with `bartolo init shelf` and the [Shelf schema](/openapi.yaml). Replace `.bartolo.json` in this new project with the example below. It keeps read operations in the CLI and MCP server while generating all five SDKs with every eligible operation.
 
 ```json
 {
@@ -67,13 +67,20 @@ Start with `bartolo init shelf` and the [Shelf schema](/openapi.yaml). Replace `
         "package": "shelf_sdk",
         "distribution": "shelf-sdk",
         "retries": 0
+      },
+      "rust": {
+        "crate": "shelf-sdk"
+      },
+      "ruby": {
+        "gem": "shelf-sdk",
+        "module": "ShelfSDK"
       }
     }
   }
 }
 ```
 
-Run `bartolo sync`, rebuild with `go build -o shelf ./cmd/shelf`, then inspect `./shelf books --help` and `./shelf mcp list`. The Python SDK disables retries. The other two SDKs inherit one retry.
+Run `bartolo sync`, rebuild with `go build -o shelf ./cmd/shelf`, then inspect `./shelf books --help` and `./shelf mcp list`. The Python SDK disables retries. The other SDKs inherit one retry.
 
 ## Project fields
 
@@ -106,7 +113,7 @@ Configure these inside `mcp`. Transport and authentication are selected at [runt
 
 ## SDK options
 
-Use `sdk.languages` to enable one or more of `go`, `typescript`, and `python`. An empty language map is invalid. If you omit the entire map, Bartolo generates Go.
+Use `sdk.languages` to enable one or more of `go`, `typescript`, `python`, `rust`, and `ruby`. An empty language map is invalid. If you omit the entire map, Bartolo generates Go.
 
 | Key | Meaning |
 | --- | --- |
@@ -121,7 +128,9 @@ The first five settings can be overridden inside a language block. Each language
 
 - **Go** accepts `module` for the Go import path.
 - **TypeScript** uses `package` for the npm name. **Python** uses it for the import name and `distribution` for the package index.
-- Both package targets accept `version` and support `lock` and `strict_validation` for [SDK migrations](/docs/migration/). A lock pins published names. Omit `sdk.operations` and `type_names` when you use one.
+- [Rust](/docs/rust/) accepts `crate` as an alias for `package`. [Ruby](/docs/ruby/) accepts `gem` as an alias and `module` for the top-level Ruby constant. Pick one spelling for the package name.
+- TypeScript, Python, Rust, and Ruby use `version` when creating package manifests. Later version changes are yours to manage.
+- Only TypeScript and Python support `lock` and `strict_validation` for [SDK migrations](/docs/migration/). A lock pins published names. Omit `sdk.operations` and `type_names` when you use one.
 
 ## Upgrade an older file
 

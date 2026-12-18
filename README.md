@@ -1,6 +1,6 @@
 # Bartolo
 
-Bartolo generates a Go CLI, an MCP server and SDKs for [Go](docs/go-sdk.md), [TypeScript and Python](docs/sdk-packages.md) from one OpenAPI schema. You can ship them together or separately.
+Bartolo generates a Go CLI, an MCP server and SDKs for [Go](docs/go-sdk.md), [TypeScript and Python](docs/sdk-packages.md), [Rust](docs/rust-sdk.md) and [Ruby](docs/ruby-sdk.md) from one OpenAPI schema. You can ship them together or separately.
 
 It is designed for teams that want more than a thin REST wrapper. The generated CLIs are readable for humans, stable for agents, and practical to ship inside real product workflows.
 
@@ -242,6 +242,19 @@ python3 -m pip wheel --no-deps --wheel-dir dist ./sdk/python
 
 The [package guide](docs/sdk-packages.md) covers typed clients, sync and async Python methods, streaming, pagination and customization. Bartolo generates models, runtime validators and HTTP transports from OpenAPI. To preserve published Orq SDK names and call signatures, [import a naming profile](docs/sdk-packages.md#migrate-a-published-sdk) once with `bartolo sdk lock`.
 
+## Rust and Ruby SDKs
+
+Generate an async Rust crate and a Ruby gem from the same API. These targets were added after v0.29.0. If `bartolo sdk generate --help` omits them, install this checkout with `go install .`.
+
+```sh
+bartolo init acme --sdk-languages rust,ruby
+bartolo generate openapi.yaml
+cargo check --manifest-path sdk/rust/Cargo.toml
+(cd sdk/ruby && gem build acme-sdk.gemspec)
+```
+
+The [Rust guide](docs/rust-sdk.md) covers Serde models, request builders and async streams. The [Ruby guide](docs/ruby-sdk.md) covers keyword arguments, model validation and RBS signatures. Use `--language rust` or `--language ruby` with `bartolo sdk generate` to generate just one. Neither toolchain is required to run the generator.
+
 ## Generation Targets
 
 Choose targets in the interactive wizard or pass a comma-separated list to `init`. The default is CLI and MCP.
@@ -250,7 +263,7 @@ Choose targets in the interactive wizard or pass a comma-separated list to `init
 bartolo init my-cli --targets cli
 bartolo init my-mcp --targets mcp
 bartolo init my-sdk --targets sdk --module-path example.com/my-sdk
-bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python
+bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby
 ```
 
 The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}` or `"sdk": {}` to use the corresponding defaults. Omit a block to disable that target.
@@ -258,7 +271,7 @@ The project records each enabled target as a block in `.bartolo.json`. Set `"cli
 - **cli + mcp** (default) generates CLI commands and an `mcp` subcommand.
 - **cli only** omits `mcp_tools.go` and the `mcp` command. `go mod tidy` prunes the MCP SDK dependency.
 - **mcp only** generates a standalone MCP server. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential setup.
-- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of `go`, `typescript` and `python`. SDK-only projects skip CLI scaffolding.
+- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of `go`, `typescript`, `python`, `rust` and `ruby`. SDK-only projects skip CLI scaffolding.
 
 The next successful `generate` or `sync` migrates a legacy `targets` list to blocks. If a block is present but its target is absent from the list, add the target or remove the block. Projects with neither a list nor any blocks get both CLI and MCP. A project with only an `mcp` block generates only MCP. Add `"cli": {}` to keep both.
 
@@ -531,6 +544,7 @@ make verify
 - `make smoke` builds Bartolo, scaffolds a fresh temporary CLI, generates commands, and confirms the result builds.
 - `make test-sdk` regenerates, tests and vets isolated Go SDK modules, including the checked-in orq.ai schema.
 - `make test-sdk-packages` exercises native TypeScript and Python clients with mock transports.
+- `make test-sdk-rust-ruby` compiles Rust crates, validates RBS, builds Ruby gems and exercises both clients against a local HTTP server. Requires stable Rust with rustfmt and Clippy, Ruby 3.2+ and the `rbs` gem.
 - `make test-sdk-compatibility` compares packed candidates against the pinned npm and PyPI releases using isolated consumers and a local HTTP server.
 - `make verify` runs smoke, the full Go test suite and `make test-sdk`.
 

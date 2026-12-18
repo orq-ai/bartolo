@@ -5,7 +5,7 @@ import Site from "../layouts/Site.astro";
 import ProjectNav from "../components/ProjectNav.astro";
 import Builder from "../components/Builder.astro";
 import Operation from "../components/Operation.astro";
-import { install, repo } from "../lib/site";
+import { install, outputs, repo, sdkLanguages } from "../lib/site";
 import "pattern.css/dist/pattern.min.css";
 import "../styles/home.css";
 
@@ -17,17 +17,10 @@ const headings = [
   { slug: "extensions", text: "Custom code" },
   { slug: "faq", text: "FAQ" },
 ];
-const formats = [
-  ["ph:terminal-window", "CLI", "Commands", "cli"],
-  ["simple-icons:modelcontextprotocol", "MCP", "Tools", "mcp"],
-  ["simple-icons:go", "Go", "Module", "go"],
-  ["simple-icons:typescript", "TypeScript", "npm", "typescript"],
-  ["simple-icons:python", "Python", "Wheel", "python"],
-];
 ---
 <Site
   title="Generate CLIs, MCP servers, and SDKs from OpenAPI"
-  description="Turn one OpenAPI schema into a Go CLI, an MCP server, and typed SDKs for Go, TypeScript, and Python. Customize the output and regenerate as your API changes."
+  description="Turn one OpenAPI schema into a Go CLI, an MCP server, and typed SDKs for Go, TypeScript, Python, Rust, and Ruby. Customize the output and regenerate as your API changes."
   headings={headings}
 >
   <ProjectNav slot="sidebar" />
@@ -36,12 +29,12 @@ const formats = [
     <section class="hero" id="overview">
       <div class="hero-meta crop">
         <a href="/docs/quickstart/">OpenAPI <strong>3.0 &amp; 3.1</strong></a>
-        <a href="/docs/sdks/"><strong>3</strong> SDK languages</a>
+        <a href="/docs/sdks/"><strong>{sdkLanguages.length}</strong> SDK languages</a>
         <a href={repo + "/blob/main/LICENSE"}><strong>MIT</strong> licensed</a>
       </div>
       <div class="hero-core crop">
         <h1><span>Turn OpenAPI</span> <span>into CLIs, SDKs</span> <span>&amp; MCP servers</span></h1>
-        <p>Bartolo turns your API schema into a Go CLI, an MCP server, and typed SDKs for Go, TypeScript, and Python. Regenerate when the API changes and keep your custom code.</p>
+        <p>Bartolo turns your API schema into a Go CLI, an MCP server, and typed SDKs for Go, TypeScript, Python, Rust, and Ruby. Regenerate when the API changes and keep your custom code.</p>
         <div class="hero-actions">
           <a class="button dark" href="/docs/quickstart/" aria-keyshortcuts="G">Get started <kbd>G</kbd></a>
           <a class="button" href="/docs/" aria-keyshortcuts="D">Documentation <kbd>D</kbd></a>
@@ -52,10 +45,10 @@ const formats = [
         </div>
       </div>
       <nav class="formats crop" aria-label="Explore generated outputs">
-        {formats.map(([icon, name, category, path]) =>
+        {outputs.map(({icon, label, category, path}) =>
           <a href={"/docs/" + path + "/"}>
             <span class:list={[{ "go-mark": path === "go" }]}>
-              <Icon name={icon} />{path === "go" ? <b class="sr-only">Go</b> : name}
+              <Icon name={icon} />{path === "go" ? <b class="sr-only">Go</b> : label}
             </span>
             <small>{category}</small>
           </a>
@@ -64,7 +57,7 @@ const formats = [
     </section>
 
     <section class="landing-section" id="generators">
-      <h2><mark>One API call.</mark> Five ways to make it.</h2>
+      <h2><mark>One API call.</mark> Seven ways to make it.</h2>
       <p>Here’s how to look up book 42 in the Shelf API. Switch between the generated command, MCP tool arguments, and SDK calls for the same request.</p>
       <Operation />
     </section>
@@ -84,7 +77,7 @@ go build -o shelf ./cmd/shelf
 
     <section class="landing-section" id="configuration">
       <h2>Choose <mark>what to generate.</mark></h2>
-      <p>Pick the outputs for a new Shelf project. Copy the terminal commands to get started, or review the target settings for <a href="/docs/configuration/"><code>.bartolo.json</code></a>.</p>
+      <p>Pick the outputs for a new Shelf project. Copy the terminal commands to get started, or review the target settings for <a href="/docs/configuration/"><code>.bartolo.json</code></a>. For Rust and Ruby, <a href="/docs/sdks/#check-your-version">check your Bartolo version</a> first.</p>
       <Builder />
       <a class="text-link" href="/docs/configuration/">Explore the configuration file <Icon name="ph:arrow-right" /></a>
     </section>
@@ -103,7 +96,7 @@ go build -o shelf ./cmd/shelf
       <h2>Frequently asked questions</h2>
       <details>
         <summary>Can I generate just one SDK?<Icon name="ph:plus" /></summary>
-        <p>Yes. Run <code>bartolo sdk generate openapi.yaml --language python</code> for a Python package. Substitute <code>go</code> or <code>typescript</code> for the other languages. See <a href="/docs/sdks/">SDK generation</a>.</p>
+        <p>Yes. Run <code>bartolo sdk generate openapi.yaml --language python</code> for a Python package. You can also select <code>go</code>, <code>typescript</code>, <code>rust</code>, or <code>ruby</code>. See <a href="/docs/sdks/">SDK generation</a>.</p>
       </details>
       <details>
         <summary>Does the MCP server need a separate binary?<Icon name="ph:plus" /></summary>
