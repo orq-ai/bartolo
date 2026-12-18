@@ -72,23 +72,22 @@ func UnmarshalEventResponse(resp *gentleman.Response, params *viper.Viper, decod
 }
 
 // Each calls fn for every event until the stream ends or sends the data
-// "[DONE]", then closes the body. Comments, ids and retry fields are skipped.
-// A stream may end without "[DONE]": the Responses API leaves it out on native
-// OpenAI streams, as OpenAI does.
+// "[DONE]", then closes the body. Comments, ids and retry fields are skipped,
+// and so is an event with empty data, as the SSE spec says. A stream may end
+// without "[DONE]": orq's router leaves it out on the Responses streams it
+// passes through from OpenAI.
 func (s *EventStream) Each(fn func(Event) error) error {
 	defer s.Body.Close()
 	r := bufio.NewReader(s.Body)
 	var event Event
 	var data [][]byte
 	dispatch := func() (bool, error) {
-		if data == nil {
-			event = Event{}
-			return false, nil
-		}
-		event.Data = bytes.Join(data, []byte("\n"))
-		ev := event
+		ev := Event{Name: event.Name, Data: bytes.Join(data, []byte("\n"))}
 		event, data = Event{}, nil
-		if string(ev.Data) == "[DONE]" {
+		switch {
+		case len(ev.Data) == 0:
+			return false, nil
+		case string(ev.Data) == "[DONE]":
 			return true, nil
 		}
 		return false, fn(ev)
@@ -152,10 +151,10 @@ func (e Event) failed() bool {
 }
 
 // WriteEvents prints the result of a command that can answer with an event
-// stream: the data of each event as one line of JSON as it arrives, compacted,
-// or as a JSON string when it is not JSON.
-// format prints a result that is not a stream. An event that carries an error
-// is printed too, and then fails the command once the stream ends.
+// stream. When decoded is an *EventStream, it prints the data of each event as
+// one line of JSON as it arrives, compacted, or as a JSON string when it is not
+// JSON; an event that carries an error is printed too, and then fails the
+// command once the stream ends. Any other result goes to format.
 func WriteEvents(cmd *cobra.Command, decoded interface{}, format func() error) error {
 	stream, ok := decoded.(*EventStream)
 	if !ok {

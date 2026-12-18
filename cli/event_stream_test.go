@@ -69,6 +69,7 @@ func TestEventStreamEach(t *testing.T) {
 		{"crlf and no space after the colon", "event:a\r\ndata:1\r\n\r\n", []Event{{"a", []byte("1")}}},
 		{"comments, ids and retry are skipped", ": ping\nid: 7\nretry: 10\ndata: 1\n\n", []Event{{"", []byte("1")}}},
 		{"an event without data is dropped", "event: a\n\ndata: 1\n\n", []Event{{"", []byte("1")}}},
+		{"an event with empty data is dropped", "data:\n\ndata: 1\n\n", []Event{{"", []byte("1")}}},
 		{"done ends the stream", "data: 1\n\ndata: [DONE]\n\ndata: 2\n\n", []Event{{"", []byte("1")}}},
 		{"the last event needs no blank line", "data: 1\n\ndata: 2", []Event{{"", []byte("1")}, {"", []byte("2")}}},
 	}
@@ -213,9 +214,13 @@ func TestWriteEventsInterrupted(t *testing.T) {
 		_, _ = w.Write([]byte("data: 1\n\n"))
 		cancel()
 	}()
+	start := time.Now()
 	err := WriteEvents(cmd, &EventStream{Body: body}, nil)
 	if err == nil || err.Error() != "interrupted" || stdout.String() != "1\n" {
 		t.Errorf("err = %v, stdout = %q", err, stdout)
+	}
+	if time.Since(start) > time.Second {
+		t.Error("the interrupt waited for the stream to end")
 	}
 }
 
