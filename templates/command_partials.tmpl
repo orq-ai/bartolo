@@ -155,7 +155,7 @@ blocks need is a field on the operation itself (see Operation.PublicPrefix).
 		var decoded {{ .ReturnType }}
 
 		if resp.StatusCode < 400 {
-			if err := {{ if .FileResponse }}bartolocli.UnmarshalFileResponse(resp, params, &decoded){{ else }}bartolocli.UnmarshalResponse(resp, &decoded){{ end }}; err != nil {
+			if err := {{ if .FileResponse }}bartolocli.UnmarshalFileResponse(resp, params, &decoded){{ else if .EventStream }}bartolocli.UnmarshalEventResponse(resp, params, &decoded){{ else }}bartolocli.UnmarshalResponse(resp, &decoded){{ end }}; err != nil {
 				return nil, nil, errors.Wrap(err, "unmarshalling response failed")
 			}
 		} else {
@@ -210,13 +210,14 @@ rather than calling log.Fatal so cobra can classify them — a usage error exits
 		return err
 	}
 	bartolocli.StreamFiles(params)
+	{{ end }}{{ if .EventStream }}bartolocli.StreamEvents(params)
 	{{ end }}{{ if .NeedsResponse }}resp{{ else }}_{{ end }}, decoded, err := {{ .PublicPrefix }}{{ .GoName }}({{ range $x, $param := .RequiredParams }}args[{{ $x }}], {{ end }}params{{ if .CanHaveBody }}, body{{ end }})
 	if err != nil {
 		return bartolocli.OperationError(err)
 	}
 
-	if err := {{ if .FileResponse }}bartolocli.WriteResult(cmd, decoded, func() error { return {{ end }}bartolocli.{{ if .ListColumns }}FormatListColumns(decoded{{ range .ListColumns }}, bartolocli.ListColumn{Path: "{{ .Path | escapeStr }}", Label: "{{ .Label | escapeStr }}"}{{ end }}){{ else if .IsList }}FormatList(decoded{{ range .ListFields }}, "{{ . | escapeStr }}"{{ end }}){{ else }}Formatter.Format(decoded){{ end }}{{ if .FileResponse }} }){{ end }}; err != nil {
-		return errors.Wrap(err, "{{ if .FileResponse }}writing the result failed{{ else }}formatting failed{{ end }}")
+	if err := {{ if .FileResponse }}bartolocli.WriteResult(cmd, decoded, func() error { return {{ else if .EventStream }}bartolocli.WriteEvents(cmd, decoded, func() error { return {{ end }}bartolocli.{{ if .ListColumns }}FormatListColumns(decoded{{ range .ListColumns }}, bartolocli.ListColumn{Path: "{{ .Path | escapeStr }}", Label: "{{ .Label | escapeStr }}"}{{ end }}){{ else if .IsList }}FormatList(decoded{{ range .ListFields }}, "{{ . | escapeStr }}"{{ end }}){{ else }}Formatter.Format(decoded){{ end }}{{ if or .FileResponse .EventStream }} }){{ end }}; err != nil {
+		return errors.Wrap(err, "{{ if .FileResponse }}writing the result failed{{ else if .EventStream }}reading the stream failed{{ else }}formatting failed{{ end }}")
 	}
 
 	{{ if .Waiters }}

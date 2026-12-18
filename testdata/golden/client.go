@@ -332,3 +332,41 @@ func ExampleSearchWidgets(params *viper.Viper) (*gentleman.Response, map[string]
 
 	return resp, decoded, nil
 }
+
+// ExampleStreamWidgets Stream widgets (beta)
+func ExampleStreamWidgets(params *viper.Viper, body string) (*gentleman.Response, interface{}, error) {
+	handlerPath := "widgets stream"
+	server := bartolocli.ResolveServer()
+
+	url := server + "/widgets/stream"
+
+	req := bartolocli.Client.Post().URL(url)
+
+	if body != "" {
+		req = req.AddHeader("Content-Type", "application/json").BodyString(body)
+	}
+
+	bartolocli.HandleBefore(handlerPath, params, req)
+
+	resp, err := req.Do()
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "request failed")
+	}
+
+	var decoded interface{}
+
+	if resp.StatusCode < 400 {
+		if err := bartolocli.UnmarshalEventResponse(resp, params, &decoded); err != nil {
+			return nil, nil, errors.Wrap(err, "unmarshalling response failed")
+		}
+	} else {
+		return nil, nil, bartolocli.ResponseError(resp)
+	}
+
+	after := bartolocli.HandleAfter(handlerPath, params, resp, decoded)
+	if after != nil {
+		decoded = after
+	}
+
+	return resp, decoded, nil
+}

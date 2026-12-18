@@ -291,7 +291,9 @@ func LogMiddleware(useColor bool) {
 			}
 
 			body := "\n(file body not shown)\n"
-			if !isFileResponse(ctx) {
+			if IsEventStreamMediaType(ctx.Response.Header.Get("Content-Type")) {
+				body = "\n(event stream not shown)\n"
+			} else if !isFileResponse(ctx) {
 				var err error
 				body, ctx.Response.Body, err = getBody(ctx.Response.Body)
 				if err != nil {
