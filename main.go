@@ -27,9 +27,10 @@ import (
 	surveyterminal "github.com/AlecAivazis/survey/v2/terminal"
 	"github.com/getkin/kin-openapi/openapi3"
 	bartolocli "github.com/orq-ai/bartolo/cli"
+	"github.com/orq-ai/bartolo/internal/sdkgen"
+	"github.com/orq-ai/bartolo/internal/spec"
 	"github.com/orq-ai/bartolo/shorthand"
 	"github.com/spf13/cobra"
-	yamlv3 "gopkg.in/yaml.v3"
 )
 
 //go:embed templates/*
@@ -356,10 +357,11 @@ type ProjectConfig struct {
 	LegacyDefaultOutputFormat string `json:"default_output_format,omitempty"`
 	APIKeyEnvVar              string `json:"api_key_env_var,omitempty"`
 	LastSpecPath              string `json:"last_spec_path,omitempty"`
-	// Targets records which surfaces the project generates: "cli" and/or "mcp".
-	// When absent (legacy configs), both surfaces are generated. See
-	// defaultTargets / effectiveTargets.
-	Targets []string `json:"targets,omitempty"`
+	// Targets is read from older projects and --targets. The saved project
+	// uses a block for each enabled surface instead.
+	Targets []string       `json:"targets,omitempty"`
+	CLI     *struct{}      `json:"cli,omitempty"`
+	SDK     *sdkgen.Config `json:"sdk,omitempty"`
 	// MCP holds the generated MCP server's protocol-level options.
 	MCP *MCPConfig `json:"mcp,omitempty"`
 	// Commands selects which operations become commands. See CommandSelection.
@@ -378,11 +380,11 @@ func defaultTargets() []string {
 const (
 	targetCLI = "cli"
 	targetMCP = "mcp"
+	targetSDK = "sdk"
 )
 
 // normalizeTargets validates and de-duplicates a list of generation targets,
-// preserving order. Members must be "cli" or "mcp" and the result must be
-// non-empty.
+// preserving order. At least one target is required.
 func normalizeTargets(parts []string) ([]string, error) {
 	seen := make(map[string]bool, len(parts))
 	out := make([]string, 0, len(parts))
@@ -391,8 +393,8 @@ func normalizeTargets(parts []string) ([]string, error) {
 		if p == "" {
 			continue
 		}
-		if p != targetCLI && p != targetMCP {
-			return nil, fmt.Errorf("invalid target %q (valid targets: %s, %s)", p, targetCLI, targetMCP)
+		if p != targetCLI && p != targetMCP && p != targetSDK {
+			return nil, fmt.Errorf("invalid target %q (valid targets: %s, %s, %s)", p, targetCLI, targetMCP, targetSDK)
 		}
 		if !seen[p] {
 			seen[p] = true
@@ -400,7 +402,7 @@ func normalizeTargets(parts []string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("targets cannot be empty (valid targets: %s, %s)", targetCLI, targetMCP)
+		return nil, fmt.Errorf("targets cannot be empty (valid targets: %s, %s, %s)", targetCLI, targetMCP, targetSDK)
 	}
 	return out, nil
 }
@@ -415,13 +417,28 @@ func parseTargetsFlag(raw string) ([]string, error) {
 	return normalizeTargets(strings.Split(raw, ","))
 }
 
-// effectiveTargets returns the recorded targets, defaulting to both surfaces
-// for a nil config or a config without an explicit targets list.
+// effectiveTargets accepts the old list until the next successful write.
 func (c *ProjectConfig) effectiveTargets() []string {
-	if c == nil || len(c.Targets) == 0 {
+	if c == nil {
 		return defaultTargets()
 	}
-	return c.Targets
+	if c.Targets != nil {
+		return c.Targets
+	}
+	var targets []string
+	if c.CLI != nil {
+		targets = append(targets, targetCLI)
+	}
+	if c.MCP != nil {
+		targets = append(targets, targetMCP)
+	}
+	if c.SDK != nil {
+		targets = append(targets, targetSDK)
+	}
+	if len(targets) == 0 {
+		return defaultTargets()
+	}
+	return targets
 }
 
 // TargetCLI reports whether the CLI command surface should be generated.
@@ -3364,120 +3381,7 @@ func writeProjectConfig(config *ProjectConfig) {
 }
 
 func loadOpenAPIDocument(data []byte) (*openapi3.T, error) {
-	loader := openapi3.NewLoader()
-
-	// kin-openapi keeps OpenAPI 3.1 numeric exclusive bounds out of Schema.Min/Max,
-	// so rewrite them to the 3.0 boolean form before loading.
-	if normalized, changed, err := normalizeOpenAPI31Data(data); err == nil && changed {
-		if swagger, err := loader.LoadFromData(normalized); err == nil {
-			return swagger, nil
-		}
-	}
-
-	return loader.LoadFromData(data)
-}
-
-func normalizeOpenAPI31Data(data []byte) ([]byte, bool, error) {
-	var decoded interface{}
-	if err := yamlv3.Unmarshal(data, &decoded); err != nil {
-		return nil, false, err
-	}
-
-	normalized, changed := normalizeOpenAPI31Value(decoded)
-	if !changed {
-		return data, false, nil
-	}
-
-	encoded, err := json.Marshal(normalized)
-	if err != nil {
-		return nil, false, err
-	}
-
-	return encoded, true, nil
-}
-
-func normalizeOpenAPI31Value(value interface{}) (interface{}, bool) {
-	switch typed := value.(type) {
-	case map[string]interface{}:
-		changed := false
-		normalized := make(map[string]interface{}, len(typed))
-		for key, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[key] = next
-			changed = changed || nextChanged
-		}
-
-		if numeric, ok := numericJSONValue(normalized["exclusiveMinimum"]); ok {
-			if _, exists := normalized["minimum"]; !exists {
-				normalized["minimum"] = numeric
-			}
-			normalized["exclusiveMinimum"] = true
-			changed = true
-		}
-
-		if numeric, ok := numericJSONValue(normalized["exclusiveMaximum"]); ok {
-			if _, exists := normalized["maximum"]; !exists {
-				normalized["maximum"] = numeric
-			}
-			normalized["exclusiveMaximum"] = true
-			changed = true
-		}
-
-		return normalized, changed
-	case map[interface{}]interface{}:
-		normalized := make(map[string]interface{}, len(typed))
-		changed := false
-		for key, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[fmt.Sprint(key)] = next
-			changed = changed || nextChanged
-		}
-
-		next, nextChanged := normalizeOpenAPI31Value(normalized)
-		return next, changed || nextChanged
-	case []interface{}:
-		changed := false
-		normalized := make([]interface{}, len(typed))
-		for i, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[i] = next
-			changed = changed || nextChanged
-		}
-		return normalized, changed
-	default:
-		return value, false
-	}
-}
-
-func numericJSONValue(value interface{}) (interface{}, bool) {
-	switch typed := value.(type) {
-	case int:
-		return typed, true
-	case int8:
-		return typed, true
-	case int16:
-		return typed, true
-	case int32:
-		return typed, true
-	case int64:
-		return typed, true
-	case uint:
-		return typed, true
-	case uint8:
-		return typed, true
-	case uint16:
-		return typed, true
-	case uint32:
-		return typed, true
-	case uint64:
-		return typed, true
-	case float32:
-		return typed, true
-	case float64:
-		return typed, true
-	default:
-		return nil, false
-	}
+	return spec.Load(data, false)
 }
 
 // loadProjectConfig reads .bartolo.json, or returns nil when there is none. A
@@ -3504,6 +3408,16 @@ func loadProjectConfig() (*ProjectConfig, error) {
 		return nil, fmt.Errorf("%s: unexpected data after the JSON object", projectConfigFilename)
 	}
 
+	// A null surface must not silently activate the legacy CLI + MCP default.
+	var blocks map[string]json.RawMessage
+	if err := json.Unmarshal(data, &blocks); err != nil || blocks == nil {
+		return nil, fmt.Errorf("%s: expected a JSON object", projectConfigFilename)
+	}
+	for _, key := range []string{"cli", "mcp", "sdk", "targets"} {
+		if string(blocks[key]) == "null" {
+			return nil, fmt.Errorf("%s: %s cannot be null", projectConfigFilename, key)
+		}
+	}
 	if config.SerializationFormat == "" {
 		config.SerializationFormat = config.LegacyDefaultOutputFormat
 	}
@@ -3699,13 +3613,14 @@ func promptSelect(question string, options []selectOption, defaultValue string, 
 	return value, nil
 }
 
-// targetSelectOptions are the surface choices offered by the wizard and the
-// legacy-config migration prompt. Values map to normalized target lists.
+// targetSelectOptions are the surface choices offered by the init wizard.
 func targetSelectOptions() []selectOption {
 	return []selectOption{
 		{Value: "cli+mcp", Label: "CLI + MCP server (recommended)", Description: "Generate both the command-line surface and the MCP server."},
 		{Value: "cli", Label: "CLI only", Description: "Generate only the command-line surface."},
 		{Value: "mcp", Label: "MCP server only", Description: "Generate an MCP-first binary (bare invocation serves stdio)."},
+		{Value: "sdk", Label: "SDK only", Description: "Generate client libraries. Go is the default language."},
+		{Value: "all", Label: "CLI, MCP and SDK", Description: "Generate all three from the same API."},
 	}
 }
 
@@ -3716,6 +3631,10 @@ func targetsFromSelection(value string) []string {
 		return []string{targetCLI}
 	case targetMCP:
 		return []string{targetMCP}
+	case targetSDK:
+		return []string{targetSDK}
+	case "all":
+		return []string{targetCLI, targetMCP, targetSDK}
 	default:
 		return []string{targetCLI, targetMCP}
 	}
@@ -3731,33 +3650,51 @@ func promptTargets(color bool) ([]string, error) {
 	return targetsFromSelection(value), nil
 }
 
-// ensureConfigTargets resolves the generation targets for an existing project
-// config that predates the targets field. It NEVER prompts during generate/sync
-// when the config already records targets. For a legacy config (no targets):
-// interactive stdin asks the surface question once and persists it; otherwise it
-// defaults to both surfaces and emits a single stderr warning.
+// ensureConfigTargets migrates only in memory. Persist the blocks once
+// validation and generation succeed. Never guess which of two conflicting
+// declarations should win.
 func ensureConfigTargets(config *ProjectConfig) error {
-	if config == nil || len(config.Targets) > 0 {
+	if config == nil {
 		return nil
 	}
-
-	if isInteractiveInput() {
-		color := shouldColorizeWizard()
-		previousDisableColor := surveycore.DisableColor
-		surveycore.DisableColor = !color
-		defer func() { surveycore.DisableColor = previousDisableColor }()
-
-		targets, err := promptTargets(color)
-		if err != nil {
-			return err
+	targets, err := normalizeTargets(config.effectiveTargets())
+	if err != nil {
+		return err
+	}
+	for _, block := range []struct {
+		name    string
+		present bool
+	}{
+		{name: targetCLI, present: config.CLI != nil},
+		{name: targetMCP, present: config.MCP != nil},
+		{name: targetSDK, present: config.SDK != nil},
+	} {
+		if block.present && !slices.Contains(targets, block.name) {
+			return fmt.Errorf(".bartolo.json: add %q to targets or remove the %s block", block.name, block.name)
 		}
-		config.Targets = targets
-		return nil
 	}
-
-	config.Targets = defaultTargets()
-	fmt.Fprintln(os.Stderr, "warning: .bartolo.json has no \"targets\"; defaulting to CLI + MCP. Set \"targets\" (or run `bartolo init --targets ...`) to choose surfaces.")
-	return nil
+	for _, target := range targets {
+		switch target {
+		case targetCLI:
+			config.CLI = &struct{}{}
+		case targetMCP:
+			if config.MCP == nil {
+				config.MCP = &MCPConfig{}
+			}
+		case targetSDK:
+			if config.SDK == nil {
+				config.SDK = sdkgen.DefaultConfig(config.AppName)
+			}
+		}
+	}
+	config.Targets = nil
+	if err := config.MCP.check(); err != nil {
+		return err
+	}
+	if err := config.Commands.check(); err != nil {
+		return err
+	}
+	return config.SDK.Check()
 }
 
 func printWizardHeader(color bool) {
@@ -3863,6 +3800,7 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 	}
 
 	targetsFlag, _ := cmd.Flags().GetString("targets")
+	languages, _ := cmd.Flags().GetStringSlice("sdk-languages")
 	var targets []string
 
 	interactive, _ := cmd.Flags().GetBool("interactive")
@@ -3963,6 +3901,9 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 	}
 
 	if targets == nil {
+		if len(languages) > 0 && targetsFlag == "" {
+			targetsFlag = targetSDK
+		}
 		var err error
 		targets, err = parseTargetsFlag(targetsFlag)
 		if err != nil {
@@ -3985,7 +3926,7 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 		return nil, fmt.Errorf("invalid api key env var %q", apiKeyEnvVar)
 	}
 
-	return &ProjectConfig{
+	config := &ProjectConfig{
 		AppName:             name,
 		AppVersion:          "0.1.0",
 		ModulePath:          modulePath,
@@ -3995,7 +3936,24 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 		SerializationFormat: serializationFormat,
 		APIKeyEnvVar:        apiKeyEnvVar,
 		Targets:             targets,
-	}, nil
+	}
+	if len(languages) > 0 && !slices.Contains(targets, targetSDK) {
+		return nil, fmt.Errorf("--sdk-languages requires sdk in --targets")
+	}
+	if slices.Contains(targets, targetSDK) {
+		sdk, err := sdkgen.InitConfig(name, languages)
+		if err != nil {
+			return nil, err
+		}
+		if len(targets) == 1 && cmd.Flags().Changed("module-path") {
+			if sdk.Languages.Go == nil {
+				return nil, fmt.Errorf("--module-path requires a Go SDK, CLI or MCP target")
+			}
+			sdk.Languages.Go.Module = modulePath
+		}
+		config.SDK = sdk
+	}
+	return config, nil
 }
 
 func enrichOpenAPIForREADME(api *OpenAPI, project *ProjectConfig) {
@@ -4481,17 +4439,39 @@ func initCmd(cmd *cobra.Command, args []string) {
 	if err := writeProjectScaffold(config, false); err != nil {
 		log.Fatal(err)
 	}
-	runGoModTidy()
+	if config.TargetCLI() || config.TargetMCP() {
+		runGoModTidy()
+	}
 }
 
 func generate(cmd *cobra.Command, args []string) {
-	if err := generateFromSpec(args[0]); err != nil {
+	config, err := loadProjectConfig()
+	if err != nil {
 		log.Fatal(err)
 	}
-	runGoModTidy()
+	if err := generateProject(args[0], config, false); err != nil {
+		log.Fatal(err)
+	}
+	if config.TargetCLI() || config.TargetMCP() {
+		runGoModTidy()
+	}
 }
 
 func writeProjectScaffold(config *ProjectConfig, overwrite bool) error {
+	if err := ensureConfigTargets(config); err != nil {
+		return err
+	}
+	if !overwrite {
+		if _, err := os.Lstat(projectConfigFilename); err == nil {
+			return fmt.Errorf("refusing to overwrite existing %s", projectConfigFilename)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if !config.TargetCLI() && !config.TargetMCP() {
+		writeProjectConfig(config)
+		return nil
+	}
 	mainPath := filepath.Join("cmd", config.AppName, "main.go")
 	if !overwrite {
 		if _, err := os.Stat(mainPath); err == nil {
@@ -4520,42 +4500,70 @@ func writeProjectScaffold(config *ProjectConfig, overwrite bool) error {
 }
 
 func generateFromSpec(specPath string) error {
-	data, err := ioutil.ReadFile(specPath)
-	if err != nil {
-		return err
-	}
-
-	// Load the OpenAPI document.
-	swagger, err := loadOpenAPIDocument(data)
-	if err != nil {
-		return err
-	}
-
-	shortName := normalizeSpecName(specPath)
-
 	config, err := loadProjectConfig()
 	if err != nil {
 		return err
 	}
-	templateData, err := ProcessAPI(shortName, swagger, config)
+	return generateProject(specPath, config, false)
+}
+
+// generateProject prepares all enabled targets before writing any of them.
+// SDK-only projects never enter the CLI parser, scaffolding or go mod tidy.
+func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) error {
+	// A lone mcp block previously configured server metadata while keeping
+	// the CLI enabled. Remember this before normalizing the legacy targets.
+	implicitMCP := config != nil && config.Targets == nil && config.CLI == nil && config.SDK == nil && config.MCP != nil
+	if err := ensureConfigTargets(config); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return err
 	}
-	if config != nil {
-		if err := ensureConfigTargets(config); err != nil {
+	withSDK := config != nil && config.SDK != nil
+	doc, err := spec.Load(data, withSDK)
+	if err != nil {
+		return err
+	}
+	shortName := normalizeSpecName(specPath)
+	var templateData *OpenAPI
+	if config.TargetCLI() || config.TargetMCP() {
+		templateData, err = ProcessAPI(shortName, doc, config)
+		if err != nil {
 			return err
 		}
 		templateData.TargetCLI = config.TargetCLI()
 		templateData.TargetMCP = config.TargetMCP()
-		if err := config.MCP.check(); err != nil {
+		if config != nil {
+			templateData.MCPConfig = config.MCP
+		}
+		enrichOpenAPIForREADME(templateData, config)
+	}
+	if withSDK {
+		plans, err := config.SDK.Prepare(config.AppName, doc)
+		if err != nil {
 			return err
 		}
-		templateData.MCPConfig = config.MCP
+		if err := writeSDKs(plans, templateData != nil); err != nil {
+			return err
+		}
 	}
-	enrichOpenAPIForREADME(templateData, config)
-	writeGeneratedCommandFiles(templateData, shortName)
-	writeGeneratedREADME(templateData)
-	writeGeneratedExamples(templateData)
+	if implicitMCP {
+		// Avoid repeating the warning on every generation of an MCP-only project.
+		if _, err := os.Stat(filepath.Join("cli", "generated", "root_commands.go")); err == nil {
+			fmt.Fprintln(os.Stderr, `warning: .bartolo.json has an "mcp" block without "targets" or "cli". Generating MCP only removes the previous CLI commands. Add "cli": {} and regenerate to keep both.`)
+		}
+	}
+	if syncScaffold {
+		if err := writeProjectScaffold(config, true); err != nil {
+			return err
+		}
+	}
+	if templateData != nil {
+		writeGeneratedCommandFiles(templateData, shortName)
+		writeGeneratedREADME(templateData)
+		writeGeneratedExamples(templateData)
+	}
 	if config != nil {
 		config.LastSpecPath = specPath
 		config.BartoloVersion = bartoloVersion
@@ -4576,32 +4584,27 @@ func syncCmd(cmd *cobra.Command, args []string) {
 	if config.AppVersion == "" {
 		config.AppVersion = "0.1.0"
 	}
-	// Resolve targets once here (prompting/warning for legacy configs) and
-	// persist them via writeProjectScaffold, so the generateFromSpec call below
-	// reloads a config that already records targets and never re-prompts.
-	if err := ensureConfigTargets(config); err != nil {
-		log.Fatal(err)
-	}
-	if err := writeProjectScaffold(config, true); err != nil {
-		log.Fatal(err)
-	}
-
 	specPath := config.LastSpecPath
 	if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
 		specPath = args[0]
 	}
-	if specPath != "" {
-		if err := generateFromSpec(specPath); err != nil {
-			log.Fatal(err)
-		}
+	if specPath == "" {
+		err = writeProjectScaffold(config, true)
+	} else {
+		err = generateProject(specPath, config, true)
 	}
-	runGoModTidy()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if config.TargetCLI() || config.TargetMCP() {
+		runGoModTidy()
+	}
 }
 
 func main() {
 	root := &cobra.Command{
 		Use:     "bartolo",
-		Short:   "Generate publishable CLIs from OpenAPI specs",
+		Short:   "Generate CLIs, MCP servers and SDKs from OpenAPI specs",
 		Version: bartoloVersion,
 	}
 	root.SetVersionTemplate("bartolo {{.Version}}\n")
@@ -4617,7 +4620,7 @@ func main() {
 
 	initCommand := &cobra.Command{
 		Use:   "init [app-name]",
-		Short: "Initialize a new CLI entrypoint for your project",
+		Short: "Initialize a Bartolo project",
 		Args:  cobra.MaximumNArgs(1),
 		Run:   initCmd,
 	}
@@ -4626,12 +4629,13 @@ func main() {
 	initCommand.Flags().String("bartolo-path", "", "Local path to the bartolo repo to use via go.mod replace during development")
 	initCommand.Flags().String("api-key-env-var", "", "Custom API key environment variable for generated CLIs")
 	initCommand.Flags().String("serialization-format", "json", fmt.Sprintf("What generated CLIs serialize to when not rendering a table [%s]", strings.Join(serializationFormats, ", ")))
-	initCommand.Flags().String("targets", "", "Comma-separated generation targets [cli, mcp] (default: both)")
+	initCommand.Flags().String("targets", "", "Comma-separated generation targets [cli, mcp, sdk] (default cli,mcp)")
+	initCommand.Flags().StringSlice("sdk-languages", nil, "SDK languages [go, typescript, python] (implies --targets sdk unless targets are specified)")
 	root.AddCommand(initCommand)
 
 	root.AddCommand(&cobra.Command{
 		Use:   "generate <api-spec>",
-		Short: "Generate API commands from an OpenAPI spec",
+		Short: "Generate the configured targets from an OpenAPI spec",
 		Args:  cobra.ExactArgs(1),
 		Run:   generate,
 	})
@@ -4642,6 +4646,9 @@ func main() {
 		Args:    cobra.MaximumNArgs(1),
 		Run:     syncCmd,
 	})
+	root.AddCommand(sdkCommand())
 
-	root.Execute()
+	if err := root.Execute(); err != nil {
+		os.Exit(1)
+	}
 }

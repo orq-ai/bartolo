@@ -1,0 +1,42 @@
+{
+  "stable": {
+    "node": "4.19.18",
+    "python": "4.19.18",
+    "node_commit": "c24adb75e7cb002fe9b266ccc567871b7d9e4c5a",
+    "python_commit": "49e435e7b35561d5a182942ffdbd0daefad1a62a",
+    "openapi_sha256": "e4b92f12f34040022ec97f585398b0b945e5b81f2fafe6cf43a4ec062c30daed",
+    "npm_sha256": "9bc034c36873bcef738ad0848496d281bb912dc14f83f4cf046c64591781b160",
+    "wheel_sha256": "19a67b0931d5a36eca7f14f5dc8fb2b6942c173aed50f90495ae9b952f075850",
+    "methods": 398,
+    "ts_types": 5008,
+    "ts_outbound": 1920,
+    "model_exports": 10099,
+    "validators": 5075,
+    "validator_checks": 164161,
+    "python_exports": 9140,
+    "python_models": 3211,
+    "python_checks": 85211,
+    "typed_errors": 472,
+    "wire": 1278
+  },
+  "preview": {
+    "node": "4.20.0-rc.68",
+    "python": "4.20.0rc68",
+    "node_commit": "3dd1c408e954ba45c2c8270753f0714163d60a36",
+    "python_commit": "ea8deceac19820db51c8b43c1ef707e48f839676",
+    "openapi_sha256": "d1fd7ab5228460cf2a1c626480ad0d800b55fc8d0654d779f8d67bf431e2fabb",
+    "npm_sha256": "5ac01a0181dc12aeb642171c2fe563225619803765d63aa07425ce18bf059322",
+    "wheel_sha256": "13ba7020615aa69b19ecae9d678d237b7964150b9b63819b509f76f383513f29",
+    "methods": 430,
+    "ts_types": 5437,
+    "ts_outbound": 2066,
+    "model_exports": 10953,
+    "validators": 5509,
+    "validator_checks": 178506,
+    "python_exports": 9837,
+    "python_models": 3471,
+    "python_checks": 92022,
+    "typed_errors": 563,
+    "wire": 1433
+  }
+}

@@ -4,7 +4,7 @@ SHELL := /bin/sh
 TEST_ARGS ?=
 GENERATOR_BIN := $(CURDIR)/.bartolo-test-bin
 
-.PHONY: test smoke verify conformance
+.PHONY: test test-sdk test-sdk-packages test-sdk-compatibility test-sdk-preview smoke verify conformance
 
 test:
 	@echo "==> go test $(TEST_ARGS) ./..."
@@ -94,4 +94,18 @@ smoke:
 			'{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"smoke","version":"0"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}' ; sleep 2; } \
 			| "$$MCP_DIR/bin/mcponly" 2>/dev/null | grep -q '"tools"'
 
-verify: smoke test
+# Compile self-contained generated clients and run the SDK consumer tests.
+test-sdk:
+	@echo "==> SDK: generate, compile, vet and exercise clients"
+	@go test -tags=integration -count=1 -run '^TestGeneratedModules$$' ./internal/sdkgen
+
+test-sdk-packages:
+	@sdk-tests/native.sh
+
+test-sdk-compatibility:
+	@sdk-tests/compatibility.sh
+
+test-sdk-preview:
+	@sdk-tests/compatibility.sh preview
+
+verify: smoke test test-sdk

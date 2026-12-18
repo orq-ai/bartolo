@@ -1,0 +1,235 @@
+# SDK generation plan
+
+Bartolo generates [Go](go-sdk.md), [TypeScript and Python](sdk-packages.md)
+clients. For the Orq replacement workflow, start with
+[migrating a published SDK](sdk-packages.md#migrate-a-published-sdk).
+The [Rust SDK design](rust-sdk.md) is a proposal.
+
+```sh
+bartolo sdk model openapi.yaml
+bartolo sdk diff old.yaml new.yaml --fail-on-breaking
+bartolo sdk generate openapi.yaml --language go --module example.com/acme-go --package acme
+bartolo sdk generate openapi.yaml --language typescript
+bartolo sdk generate openapi.yaml --language python
+```
+
+The same OpenAPI schema drives the CLI, MCP server and SDK. The first SDK
+consumer is the orq.ai API. CI compares newly packed TypeScript and Python
+clients with `@orq-ai/node` and `orq-ai-sdk` version `4.19.18`.
+
+## Goals
+
+- Replace Speakeasy for the orq.ai SDKs without breaking their users.
+- Keep the schema portable with canonical `x-sdk-*` annotations and support
+  existing Speakeasy extensions.
+- One generator for the CLI, the MCP server, and the SDKs.
+
+## Decisions
+
+| Decision | Choice |
+| --- | --- |
+| Languages | Go, TypeScript and Python use the shared model. Rust remains a proposal. |
+| Speakeasy compatibility | An optional naming profile preserves imports, public names and argument layouts. |
+| Response validation | Bartolo generates runtime validators. TypeScript uses built-in checks or Zod for migrated clients. Python uses Pydantic. |
+| Annotations | `x-sdk-*` first, `x-speakeasy-*` as fallback. |
+| Hand-written code | Keep custom methods and libraries inside the SDK, in user-owned files. |
+| Prerelease SDKs | Same flow as the MCP repository's `staging` branch. |
+| Config | Enable each target with a block in `.bartolo.json`. Language settings live under `sdk.languages`. |
+| `sdk-factory` | Superseded prototype. |
+
+## Configuration
+
+Each block enables a target. An empty `sdk` block selects Go. Unknown
+language keys fail validation.
+
+```json
+{
+  "app_name": "orq",
+  "env_prefix": "ORQ",
+  "cli": {},
+  "mcp": { "title": "orq.ai" },
+  "sdk": {
+    "name": "orq",
+    "languages": {
+      "go": { "module": "github.com/orq-ai/orq-go", "output": "../orq-go" },
+      "typescript": { "package": "@orq-ai/node" },
+      "python": { "package": "orq_ai_sdk", "distribution": "orq-ai-sdk" }
+    }
+  }
+}
+```
+
+This example generates new clients with native signatures. Use
+`bartolo init orq --targets cli,mcp,sdk --sdk-languages go,typescript,python`
+to enable all targets. Each successful
+`generate` or `sync` migrates a legacy `targets` list to blocks and preserves
+the settings of enabled targets. If the list omits a configured block,
+Bartolo stops before writing. Add the target to the list or remove the block.
+Without a list or any blocks, the default is CLI and MCP. An `mcp` block by
+itself now means MCP only. Bartolo warns before removing previously generated
+CLI commands in that migration. Add `"cli": {}` to generate both.
+
+The `commands` filter, `x-bartolo-group` nesting and `x-bartolo-beta` markers
+remain specific to command generation and help. For SDKs, use `sdk.operations`
+to select operation IDs and `x-sdk-group` to define a nested service path.
+Changing CLI help or command organization then leaves client code intact.
+
+## Annotations
+
+The generator resolves each setting from `x-sdk-*` first, then from its
+Speakeasy equivalent.
+
+| Annotation | Falls back to | Purpose |
+| --- | --- | --- |
+| `x-sdk-group` | `x-speakeasy-group` | Service path as a dotted string or list |
+| `x-sdk-name` | `x-speakeasy-name-override` | SDK name for a method, parameter or field |
+| `x-sdk-type` | `x-speakeasy-type-override` | Use `any` for an untyped schema. Other overrides produce a warning and fall back to `any`. |
+| `x-sdk-ignore` | `x-speakeasy-ignore` | Omit from the SDK |
+| `x-sdk-sse-sentinel` | `x-speakeasy-sse-sentinel` | Payload that ends an event stream |
+| `x-sdk-sse-envelope` | — | Decode the SSE frame (`true`) or its payload (`false`) |
+| `x-sdk-timeout` | `x-speakeasy-timeout` | Default or operation timeout |
+
+`x-sdk-timeout` is in milliseconds. `x-sdk-ignore` is read by value, because
+Speakeasy documents can set `x-speakeasy-ignore: false`. Bartolo's shared
+ignore flags count as set when present.
+
+Operations can override `group`, `name` and `ignore` under `x-sdk-<language>`.
+
+```yaml
+x-sdk-go: { name: ListAll }
+```
+
+Two schema conversion commands are proposed for a later phase.
+
+- `bartolo spec migrate` rewrites vendor annotations to `x-sdk-*`.
+- `bartolo spec export --for speakeasy|stainless` writes the vendor form back
+  out as annotations for Speakeasy or a `stainless.yml` for Stainless.
+
+The SDK keys are separate from the ones the CLI and the MCP server share
+(`x-bartolo-name` and `x-bartolo-group`, with their `x-cli-*` aliases). A
+command (`agents list`) and a method (`agents.list`) are named independently.
+The shared key `x-bartolo-ignore` (or `x-cli-ignore`) removes an element
+from every surface, the SDK included.
+
+## Type-name compatibility
+
+For new clients, pin individual type names with `type_names` keyed by the
+origins printed by `bartolo sdk model`. To preserve an existing Orq SDK,
+`bartolo sdk lock` matches the published names and call layouts to
+OpenAPI once. Store the resulting `contract.json` with the SDK. It
+contains no source files, model definitions or executable fragments.
+
+`internal/sdkcompat` renders services, models, validators, serializers
+and HTTP calls from the current schema. It embeds Bartolo's Fetch and
+HTTPX runtimes. The naming profile lets the renderer preserve the
+historical public surface while deriving new fields and constraints from
+OpenAPI. Route fingerprints protect the layout of published calls. New
+operations use the native renderer. `bartolo sdk update-lock` reads the
+old and new specifications to adapt existing method bindings without
+access to a previous SDK or generator.
+The [migration guide](sdk-packages.md#migrate-a-published-sdk) describes
+the supported profile and the release comparison.
+
+## Hand-written code
+
+For Go, Bartolo owns a fixed set of `*.gen.go` files, each marked with a
+header. It creates a module when necessary and preserves a matching `go.mod`.
+Keep methods on the generated client or service types in ordinary Go files.
+Subpackages and dependencies remain under the user's control. The
+[example custom method](../internal/sdkgen/testdata/custom.go) is compiled
+and tested again after regeneration.
+
+For TypeScript and Python, keep custom modules beside generated sources.
+The compatibility check compares Node's LangChain exports and verifies
+that Python integration modules are preserved in the candidate wheel.
+
+## Phases
+
+1. **Typed model layer** (implemented). `internal/sdkmodel` builds named
+   types, operations and authentication requirements, and compares schemas.
+2. **Go SDK** (implemented). `internal/sdkgen` resolves settings and writes
+   output. `internal/gosdk` renders a standalone module from the model and
+   includes the tested HTTP runtime from `internal/gosdk/runtime`.
+3. **TypeScript SDK** (implemented). `internal/sdkclient` renders models,
+   nested services, a Fetch runtime and an npm package.
+4. **Python SDK** (implemented). The same package renders a Python distribution
+   with Pydantic models, `TypedDict` inputs and sync and async HTTPX clients.
+5. **Compatibility gate** (implemented for Orq 4.19.18). CI builds isolated
+   packages and checks declarations, requests, errors and unchanged consumers.
+6. **Release** (planned). Each SDK repository gets the schema-sync workflow the MCP
+   repository uses, plus the breaking-change diff as a version guard.
+   Prereleases use a `staging` branch regenerated from the prerelease schema.
+
+## The model
+
+`internal/sdkmodel` defines the following rules for every renderer.
+
+- **Declared and structural types.** Objects, enums, and unions get a name and
+  a definition. Primitives, arrays, and maps are written inline, except for
+  recursive arrays and maps, which need a name to refer to themselves. A component
+  that is only a primitive, or only wraps another schema, is used as what it
+  is.
+- **Names.** A component keeps its key. An inline type is named after where
+  it sits. Typical names include `<Operation>Request`, `<Operation>Response`, `<Parent><Property>`,
+  `<Union><value that selects the variant>`. Each name is recorded under the
+  schema's location, which is the key used in `type_names`.
+- **Nullability and presence.** Each use of a type records its nullability.
+  Each field also records whether it is required. `type: [X, "null"]`, `nullable: true`,
+  a null enum member, and `anyOf: [X, null]` all mean a nullable `X`.
+- **Unions.** `oneOf` and `anyOf` are the same to an SDK. A declared
+  discriminator takes priority. Bartolo infers one when every variant requires
+  the same property with a different constant.
+- **`allOf`** flattens into one object. An object whose `oneOf` branches only
+  constrain it ("`emails` is required when `type` is email") stays one object
+  with every property.
+- **Usage.** Each type records whether requests, responses, or both use it,
+  which strict mode and the breaking-change rules need.
+
+The checked-in `testdata/orq/openapi.json` produces 142 operations and 4,620
+declarations (2,359 objects, 1,661 enums and 600 unions, including 223 with
+discriminators). `TestOrqSchema` checks this snapshot. To inspect another
+revision, run `bartolo sdk model path/to/openapi.json`. The 379-operation
+snapshot used in planning produced 4,838 declarations (2,705 objects, 1,599
+enums and 534 unions, including 180 with discriminators). Counts depend on
+the input schema. CI checks the stable release with 398 operations and
+the preview with 430. Each job verifies the checksum of its schema.
+
+`bartolo sdk diff old.yaml new.yaml --fail-on-breaking` exits nonzero for
+breaking changes and invalid input. It checks all response statuses, parameter
+locations, authentication alternatives and scopes, and language-specific
+method names. Changed field and parameter defaults require review because
+they can change the behavior of an unchanged call. The report lists the
+affected fields without printing their values. Adding an enum value is compatible in the default tolerant
+mode, including on responses. Removing a named value breaks callers that use
+the exported constant.
+
+## Runtime features
+
+Native clients support authentication, retries with backoff, timeouts, cursor
+pagination, SSE, JSON Lines, multipart upload, API errors, per-request
+options and a base URL override. Go exposes hooks. TypeScript and Python
+accept injected transports. Migrated operations retain their published APIs.
+
+The checked-in orq.ai example includes seven SSE endpoints and five multipart
+uploads.
+
+## Verification
+
+- `make verify` runs the CLI and MCP smoke tests, Go unit tests and `make test-sdk`.
+- `make test-sdk` generates each test module twice and checks byte stability,
+  compiles and vets it outside the Bartolo module, and runs fixture consumers
+  against local HTTP servers. The [orq.ai consumer](../internal/sdkgen/testdata/orq_test.go)
+  exercises bearer authentication, cursor pagination, JSON and SSE with the
+  checked-in schema.
+- `BARTOLO_SDK_SPEC=/absolute/path/to/openapi.yaml make test-sdk` adds a
+  local schema without copying it into the repository. Set `BARTOLO_SDK_RACE=1`
+  to enable the race detector in the fixture consumers.
+- `make test-sdk-packages` exercises native TypeScript and Python clients.
+- `make test-sdk-compatibility` builds the full release schema with and
+  without locks. It compares 398 Node methods and standalone functions,
+  5,008 exported TypeScript declarations, 1,920 outbound wire types,
+  796 Python methods and 9,140 Python model exports.
+- `make test-sdk-preview` repeats the checks with the 430-operation
+  release candidate. Both jobs check validation, HTTP behavior and schema
+  changes as described in the [package guide](sdk-packages.md#verify-replacement-candidates).
+- Review golden changes with `go test ./internal/sdkgen -update` and `git diff`.

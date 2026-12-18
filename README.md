@@ -1,6 +1,6 @@
 # Bartolo
 
-Bartolo turns an OpenAPI schema into a production-ready Go CLI.
+Bartolo generates a Go CLI, an MCP server and SDKs for [Go](docs/go-sdk.md), [TypeScript and Python](docs/sdk-packages.md) from one OpenAPI schema. You can ship them together or separately.
 
 It is designed for teams that want more than a thin REST wrapper. The generated CLIs are readable for humans, stable for agents, and practical to ship inside real product workflows.
 
@@ -94,7 +94,7 @@ Every generated CLI starts with a useful operator surface:
 
 ## MCP
 
-Every generated CLI is also a [Model Context Protocol](https://modelcontextprotocol.io) server. Running `generate` emits an `mcp` subcommand that exposes the API's operations as MCP tools for clients such as Claude Code, Claude Desktop, and Cursor. Generated servers speak MCP **2026-07-28** (stdio and stateless Streamable HTTP) through the official Go SDK. Older clients still connect via SDK protocol negotiation.
+By default, the generated CLI is also a [Model Context Protocol](https://modelcontextprotocol.io) server. Running `generate` emits an `mcp` subcommand that exposes the API's operations as MCP tools for clients such as Claude Code, Claude Desktop, and Cursor. Generated servers speak MCP **2026-07-28** (stdio and stateless Streamable HTTP) through the official Go SDK. Older clients still connect via SDK protocol negotiation.
 
 What gets generated:
 
@@ -214,36 +214,51 @@ Some operations are not bridged as tools and are reported (with reasons) in the 
 - `deprecated: true` operations.
 - Operations marked `x-bartolo-mcp-ignore` (or the legacy `x-mcp-ignore`).
 
-Cookie parameters are not exposed as tool arguments, since generated clients cannot send them.
+Cookie parameters are not exposed as MCP tool arguments. Native SDKs support cookie parameters.
+
+## Go SDK
+
+Generate a standalone Go module in one command. The generated library uses only the Go standard library and requires Go 1.24 or newer.
+
+```sh
+bartolo sdk generate openapi.yaml --language go --module example.com/acme-go --package acme --output sdk/go
+(cd sdk/go && go test ./...)
+```
+
+The client includes typed requests and responses, nested services, authentication, retries, pagination, streaming, multipart uploads and typed API errors. Add your own methods alongside generated files. See the [Go SDK guide](docs/go-sdk.md) for a working example and [the SDK plan](docs/sdk-generation.md) for model inspection and compatibility checks.
+
+## TypeScript and Python SDKs
+
+Generate both packages together or use `bartolo sdk generate openapi.yaml --language typescript` or `--language python` for a single target.
+
+```sh
+bartolo init acme --sdk-languages typescript,python
+bartolo generate openapi.yaml
+(cd sdk/typescript && npm install && npm run build)
+python3 -m pip wheel --no-deps --wheel-dir dist ./sdk/python
+```
+
+The [package guide](docs/sdk-packages.md) covers typed clients, sync and async Python methods, streaming, pagination and customization. Bartolo generates models, runtime validators and HTTP transports from OpenAPI. To preserve published Orq SDK names and call signatures, [import a naming profile](docs/sdk-packages.md#migrate-a-published-sdk) once with `bartolo sdk lock`.
 
 ## Generation Targets
 
-A Bartolo project generates two surfaces from one schema: the **CLI** command tree and the **MCP** server. You choose which surfaces to generate at `init`, and the choice is recorded in `.bartolo.json` under `targets`. Later `generate` / `sync` runs honor that choice and never re-prompt.
-
-The interactive wizard asks:
-
-```
-What should this project generate?
-> CLI + MCP server (recommended)
-  CLI only
-  MCP server only
-```
-
-Or select targets non-interactively with `--targets` (comma-separated `cli` and/or `mcp`):
+Choose targets in the interactive wizard or pass a comma-separated list to `init`. The default is CLI and MCP.
 
 ```sh
-bartolo init my-cli --targets cli        # CLI only
-bartolo init my-mcp --targets mcp        # MCP server only
-bartolo init my-app --targets cli,mcp    # both (the default when --targets is omitted)
+bartolo init my-cli --targets cli
+bartolo init my-mcp --targets mcp
+bartolo init my-sdk --targets sdk --module-path example.com/my-sdk
+bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python
 ```
 
-Behavior per target set:
+The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}` or `"sdk": {}` to use the corresponding defaults. Omit a block to disable that target.
 
-- **cli + mcp** (default) — the full surface: CLI commands plus an `mcp` subcommand.
-- **cli only** — no MCP server. `mcp_tools.go` is not emitted, the register wiring drops the `mcp` command, and `go mod tidy` prunes the MCP SDK dependency.
-- **mcp only** — an MCP-first binary. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential bootstrap; no per-operation CLI commands are generated.
+- **cli + mcp** (default) generates CLI commands and an `mcp` subcommand.
+- **cli only** omits `mcp_tools.go` and the `mcp` command. `go mod tidy` prunes the MCP SDK dependency.
+- **mcp only** generates a standalone MCP server. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential setup.
+- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of `go`, `typescript` and `python`. SDK-only projects skip CLI scaffolding.
 
-Legacy projects created before this feature have no `targets` in `.bartolo.json`. The next interactive `generate` / `sync` asks the question once and persists the answer; a non-interactive run defaults to both surfaces and prints a one-line warning.
+The next successful `generate` or `sync` migrates a legacy `targets` list to blocks. If a block is present but its target is absent from the list, add the target or remove the block. Projects with neither a list nor any blocks get both CLI and MCP. A project with only an `mcp` block generates only MCP. Add `"cli": {}` to keep both.
 
 ### Separate CLI and MCP repos from one schema
 
@@ -284,6 +299,8 @@ Each repo owns its own `.bartolo.json`, so re-running `bartolo sync` in either k
 - A dropped operation keeps its client function, like `x-bartolo-cli-ignore`, so hand-written code that calls it still compiles. Its waiters keep their client function and `--wait-*` flags too, but lose their `wait` command, and README examples no longer point at it. The same holds for `x-bartolo-cli-ignore`.
 - `mcp` is `selected` (the default) to give the MCP server the same operations as the CLI, or `all` to keep it on the full spec.
 
+The SDK has its own optional `sdk.operations` list of operation IDs. Changes to `commands` leave SDK methods intact.
+
 ## Schema Shaping
 
 Bartolo will synthesize a decent CLI from a plain schema, but it gets significantly better when the schema carries product intent.
@@ -300,7 +317,7 @@ Bartolo's canonical extension namespace is `x-bartolo-*`. Shared extensions affe
 | `x-bartolo-group` | Force an operation into a higher-level noun. A string names one top-level group, however many words it has: `Human Evals` is `human-evals`. A list nests: `[insights, runs]` puts the operation under `runs`, itself under `insights`, as in `orq insights runs list`. The parent can also hold operations of its own (`x-bartolo-group: insights` gives `orq insights list`) and is created when nothing else defines it. A tag named like the parent or the child (compared by slug) supplies its description and help section. Generation fails when two groups would generate the same code (`[insights, runs]` and `insights-runs`) or when a nested group has the name of one of its parent's commands. |
 | `x-bartolo-help-section` | Put a top-level command, or an operation's whole group, under a titled section in `--help` (CLI only). |
 | `x-bartolo-hidden` | Hide a path or operation from normal CLI help. |
-| `x-bartolo-ignore` | Exclude a path, operation, or parameter entirely (from CLI **and** MCP). |
+| `x-bartolo-ignore` | Exclude a path, operation, or parameter from the CLI, MCP server and SDK. |
 | `x-bartolo-list` | Set to `true` to mark an operation as a collection, or `false` to suppress automatic collection detection (CLI only). |
 | `x-bartolo-list-fields` | Set and order the default columns for an interactive collection response; an entry can be `{path, label}` to name its header. A non-empty list also marks the operation as a collection (CLI only). |
 | `x-bartolo-name` | Override a generated name for an API, operation, or parameter. |
@@ -510,7 +527,10 @@ make verify
 ```
 
 - `make smoke` builds Bartolo, scaffolds a fresh temporary CLI, generates commands, and confirms the result builds.
-- `make verify` runs smoke plus the full Go test suite.
+- `make test-sdk` regenerates, tests and vets isolated Go SDK modules, including the checked-in orq.ai schema.
+- `make test-sdk-packages` exercises native TypeScript and Python clients with mock transports.
+- `make test-sdk-compatibility` compares packed candidates against the pinned npm and PyPI releases using isolated consumers and a local HTTP server.
+- `make verify` runs smoke, the full Go test suite and `make test-sdk`.
 
 ## Releasing
 
@@ -587,4 +607,4 @@ decision come from one binary.
 
 ## Positioning
 
-Bartolo is not trying to be a generic SDK generator. It is focused on one thing: turning an OpenAPI document into a CLI that feels intentional enough to publish for real users and structured enough to be driven by tools like Codex and Claude.
+Use the CLI for interactive work and scripts, the MCP server for tools, and SDKs for typed application code. Each target has its own naming and selection rules so they can evolve independently against the same API.

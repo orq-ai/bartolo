@@ -1,0 +1,163 @@
+openapi: 3.1.0
+info: {title: Wire formats, version: "1"}
+servers:
+  - url: https://{region}.example.com/v1
+    variables:
+      region: {default: eu}
+  - url: https://second.example.com
+security:
+  - project: []
+    token: []
+  - basic: []
+paths:
+  /jobs/{id}:
+    post:
+      operationId: Submit
+      x-sdk-group: legacy
+      x-sdk-go: {group: [jobs, queue], name: start}
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: query, schema: {type: integer, format: int64}}
+        - {name: id, in: header, schema: {type: string}}
+        - {name: stage, in: cookie, schema: {type: string}}
+        - {name: parts, in: query, schema: {type: array, items: {type: string}}}
+        - name: filter
+          in: query
+          style: deepObject
+          explode: true
+          schema: {type: object, additionalProperties: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/Input"
+      responses:
+        "201":
+          description: Completed
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Job"}
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema: {type: string}
+        "4XX":
+          description: Invalid
+          content:
+            application/json:
+              schema: {type: object, properties: {message: {type: string}}}
+  /jobs:
+    get:
+      operationId: Search
+      security: [{}, {session: []}]
+      parameters:
+        - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        "200":
+          description: A page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  next_cursor: {type: [string, "null"]}
+                  data: {type: array, items: {$ref: "#/components/schemas/Job"}}
+  /file:
+    put:
+      operationId: Save
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+          text/plain:
+            schema: {type: string}
+      responses:
+        "200":
+          description: OK
+          content:
+            text/plain:
+              schema: {type: string}
+  /events:
+    post:
+      operationId: Watch
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stream: {type: boolean}
+                channel: {type: string}
+      responses:
+        "200":
+          description: Snapshot or stream
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Job"}
+            text/event-stream:
+              schema: {$ref: "#/components/schemas/Job"}
+  /frames:
+    get:
+      operationId: Frames
+      security: []
+      responses:
+        "200":
+          description: The schema describes the SSE frame
+          content:
+            text/event-stream:
+              schema: {$ref: "#/components/schemas/Frame"}
+  /payloads:
+    get:
+      operationId: Payloads
+      security: []
+      responses:
+        "200":
+          description: The data field is part of the JSON itself
+          content:
+            text/event-stream:
+              x-sdk-sse-envelope: false
+              schema: {$ref: "#/components/schemas/Frame"}
+  /admin:
+    get:
+      operationId: Private
+      x-sdk-go: {ignore: true}
+      responses: {"204": {description: hidden}}
+components:
+  securitySchemes:
+    basic: {type: http, scheme: basic}
+    project: {type: apiKey, in: header, name: X-Project}
+    token: {type: apiKey, in: query, name: token}
+    session: {type: apiKey, in: cookie, name: sid}
+  schemas:
+    Frame:
+      type: object
+      required: [data]
+      properties:
+        data: {$ref: "#/components/schemas/Job"}
+        id: {type: string}
+        event: {type: string}
+    Input:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        silent: {type: boolean}
+        tags: {type: array, items: {type: string}}
+    Job:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        next: {$ref: "#/components/schemas/Job"}
+        type: {type: string, x-sdk-name: job_kind}
+        api-key: {type: string}
+        api_key: {type: string}
+    Client: {type: string, enum: [on, off]}
+    File: {type: object, properties: {name: {type: string}}}
+    Option: {type: object, properties: {type: {type: string}}}
+    Type: {type: object, properties: {"123": {type: string}}}
