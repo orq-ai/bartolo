@@ -1,0 +1,228 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"time"
+
+	"MODULE/internal/remote"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+)
+
+const finalizer = group + "/external-resource"
+
+type controller struct {
+	client.Client
+	api      *remote.Client
+	def      remote.Resource
+	interval time.Duration
+}
+
+func (c *controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	obj := resourceObject(c.def.Kind)
+	if err := c.Get(ctx, req.NamespacedName, obj); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	params, _, err := unstructured.NestedMap(obj.Object, "spec", "parameters")
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
+	token, _, _ := unstructured.NestedString(obj.Object, "status", "requestId")
+	if !obj.GetDeletionTimestamp().IsZero() {
+		return c.remove(ctx, obj, id, token, params)
+	}
+	if previous, _, _ := unstructured.NestedString(obj.Object, "status", "immutableHash"); previous != "" && previous != c.immutableHash(obj) {
+		return ctrl.Result{}, c.report(ctx, obj, id, token, "False", "ReplacementRequired", "Restore the original immutable properties or create a new resource.")
+	}
+	if err := c.def.Validate(params); err != nil {
+		return ctrl.Result{}, c.report(ctx, obj, id, token, "False", "InvalidSpec", err.Error())
+	}
+	if !controllerutil.ContainsFinalizer(obj, finalizer) {
+		before := obj.DeepCopy()
+		controllerutil.AddFinalizer(obj, finalizer)
+		return ctrl.Result{}, c.Patch(ctx, obj, optimistic(before))
+	}
+	if id == "" {
+		// Persist the key before POST. A lost response or a failed status write
+		// replays the same key. APIs must implement idempotency for this guarantee.
+		if token == "" {
+			return ctrl.Result{}, c.report(ctx, obj, "", rand.Text(), "False", "Creating", "Waiting for external ID")
+		}
+		id, err = c.api.Create(ctx, c.def, params, token)
+		if err != nil {
+			return c.failure(ctx, obj, "", token, "CreateFailed", err)
+		}
+		return ctrl.Result{}, c.report(ctx, obj, id, "", "False", "Created", "Confirming the external resource")
+	}
+	actual, err := c.api.Read(ctx, c.def, id, params)
+	if remote.Missing(err) {
+		// Do not mistake a slow create or a transient 404 for external deletion.
+		switch priorReason(obj) {
+		case "Created":
+			return ctrl.Result{RequeueAfter: 3 * time.Second}, c.report(ctx, obj, id, "", "False", "Created", "Waiting for the resource to be readable")
+		case "NotFound":
+			// A status patch itself enqueues a reconcile. Wait for a second,
+			// independent observation before requesting a fresh external object.
+			since, _, _ := unstructured.NestedString(obj.Object, "status", "missingSince")
+			started, parseErr := time.Parse(time.RFC3339Nano, since)
+			if parseErr != nil {
+				return ctrl.Result{}, c.report(ctx, obj, id, "", "False", "NotFound", "Confirming external deletion")
+			}
+			if remaining := time.Until(started.Add(3 * time.Second)); remaining > 0 {
+				return ctrl.Result{RequeueAfter: remaining}, nil
+			}
+			return ctrl.Result{}, c.report(ctx, obj, "", rand.Text(), "False", "Creating", "Recreating a missing resource")
+		default:
+			return ctrl.Result{RequeueAfter: 3 * time.Second}, c.report(ctx, obj, id, "", "False", "NotFound", "Confirming external deletion")
+		}
+	}
+	if err != nil {
+		return c.failure(ctx, obj, id, "", "ReadFailed", err)
+	}
+	applied, _, _ := unstructured.NestedInt64(obj.Object, "status", "appliedGeneration")
+	changed := false
+	for _, f := range c.def.Fields {
+		desired, set := params[f.Wire]
+		if !f.Input || f.Parent || !set {
+			continue
+		}
+		if !f.Output {
+			// A write-only setting cannot be compared against the API. Apply it
+			// once per desired generation and keep it out of status.
+			if applied != obj.GetGeneration() && f.Mutable && !f.Replace {
+				changed = true
+			}
+			continue
+		}
+		if f.Shape.Matches(desired, actual[f.Wire]) {
+			continue
+		}
+		if !f.Replace && f.Mutable {
+			changed = true
+			continue
+		}
+		return ctrl.Result{RequeueAfter: c.interval}, c.report(ctx, obj, id, "", "False", "ReplacementRequired", "An immutable property differs. Review the external resource before replacing it.")
+	}
+	if changed {
+		if err := c.api.Update(ctx, c.def, id, params); err != nil {
+			return c.failure(ctx, obj, id, "", "UpdateFailed", err)
+		}
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, c.report(ctx, obj, id, "", "False", "Updated", "Verifying the update")
+	}
+	return ctrl.Result{RequeueAfter: c.interval}, c.report(ctx, obj, id, "", "True", "Synced", "External resource matches the desired state")
+}
+
+func (c *controller) remove(ctx context.Context, obj *unstructured.Unstructured, id, token string, params map[string]any) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(obj, finalizer) {
+		return ctrl.Result{}, nil
+	}
+	policy, _, _ := unstructured.NestedString(obj.Object, "spec", "deletionPolicy")
+	if policy != "Retain" {
+		if id == "" && token != "" {
+			return ctrl.Result{}, c.report(ctx, obj, id, token, "False", "DeletionBlocked", "Create outcome is unknown. Check the API and set deletionPolicy to Retain after manual cleanup.")
+		}
+		if id != "" {
+			if priorReason(obj) != "Deleting" {
+				if err := c.api.Delete(ctx, c.def, id, params); err != nil {
+					return c.failure(ctx, obj, id, "", "DeleteFailed", err)
+				}
+			}
+			_, err := c.api.Read(ctx, c.def, id, params)
+			if err == nil {
+				return ctrl.Result{RequeueAfter: 2 * time.Second}, c.report(ctx, obj, id, "", "False", "Deleting", "Waiting for external deletion")
+			}
+			if !remote.Missing(err) {
+				return c.failure(ctx, obj, id, "", "DeleteFailed", err)
+			}
+		}
+	}
+	before := obj.DeepCopy()
+	controllerutil.RemoveFinalizer(obj, finalizer)
+	return ctrl.Result{}, c.Patch(ctx, obj, optimistic(before))
+}
+
+// Retain a fingerprint, never the spec. This also covers unions and other
+// opaque JSON properties that Kubernetes cannot compare with CEL.
+func (c *controller) immutableHash(obj *unstructured.Unstructured) string {
+	params, _, _ := unstructured.NestedMap(obj.Object, "spec", "parameters")
+	immutable := map[string]any{}
+	for _, f := range c.def.Fields {
+		if v, set := params[f.Wire]; set && f.Replace {
+			immutable[f.Wire] = v
+		}
+	}
+	data, _ := json.Marshal(immutable)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func optimistic(before client.Object) client.Patch {
+	return client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+}
+
+func priorReason(obj *unstructured.Unstructured) string {
+	c := condition(obj)
+	reason, _ := c["reason"].(string)
+	return reason
+}
+
+func condition(obj *unstructured.Unstructured) map[string]any {
+	list, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	if len(list) > 0 {
+		cond, _ := list[0].(map[string]any)
+		return cond
+	}
+	return nil
+}
+
+func (c *controller) failure(ctx context.Context, obj *unstructured.Unstructured, id, token, reason string, err error) (ctrl.Result, error) {
+	return ctrl.Result{}, errors.Join(err, c.report(ctx, obj, id, token, "False", reason, err.Error()))
+}
+
+func (c *controller) report(ctx context.Context, obj *unstructured.Unstructured, id, token, state, reason, message string) error {
+	old := condition(obj)
+	now := time.Now().UTC().Format(time.RFC3339)
+	if old["status"] == state && old["lastTransitionTime"] != nil {
+		now = fmt.Sprint(old["lastTransitionTime"])
+	}
+	gen := obj.GetGeneration()
+	ready := map[string]any{"type": "Ready", "status": state, "reason": reason, "message": message, "observedGeneration": gen, "lastTransitionTime": now}
+	status := map[string]any{"observedGeneration": gen, "conditions": []any{ready}}
+	if previous, _, _ := unstructured.NestedString(obj.Object, "status", "immutableHash"); previous != "" {
+		status["immutableHash"] = previous
+	} else if token != "" || id != "" {
+		status["immutableHash"] = c.immutableHash(obj)
+	}
+	if reason == "NotFound" {
+		since, _, _ := unstructured.NestedString(obj.Object, "status", "missingSince")
+		if _, err := time.Parse(time.RFC3339Nano, since); err != nil {
+			since = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		status["missingSince"] = since
+	}
+	if id != "" {
+		status["id"] = id
+		applied, _, _ := unstructured.NestedInt64(obj.Object, "status", "appliedGeneration")
+		if reason == "Created" || reason == "Updated" || reason == "Synced" {
+			applied = gen
+		}
+		status["appliedGeneration"] = applied
+	}
+	if token != "" {
+		status["requestId"] = token
+	}
+	if reflect.DeepEqual(obj.Object["status"], status) {
+		return nil
+	}
+	before := obj.DeepCopy()
+	obj.Object["status"] = status
+	return c.Status().Patch(ctx, obj, optimistic(before))
+}

@@ -14,12 +14,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestPackageConsumers builds actual standalone distributions and exercises
 // public methods over HTTP. CI selects the language for the installed tools.
 func TestPackageConsumers(t *testing.T) {
 	cases := []struct{ name, spec string }{
+		{"health", "testdata/health.yaml"},
 		{"unions", "testdata/unions.yaml"},
 		{"widgets", fixture},
 		{"formats", "testdata/formats.yaml"},
@@ -28,13 +30,16 @@ func TestPackageConsumers(t *testing.T) {
 		{"orq", "../../testdata/orq/openapi.json"},
 		{"preview", ""},
 	}
-	for _, lang := range []string{"php", "java", "kotlin", "csharp", "unity", "swift"} {
+	for _, lang := range []string{"php", "java", "kotlin", "csharp", "unity", "swift", "dart", "elixir"} {
 		t.Run(lang, func(t *testing.T) {
 			var unityDLL []byte
 			if lang == "unity" {
 				unityDLL = unityNewtonsoft(t)
 			}
 			for _, tc := range cases {
+				if tc.name == "health" && lang != "dart" && lang != "elixir" {
+					continue
+				}
 				t.Run(tc.name, func(t *testing.T) {
 					var data []byte
 					if tc.name == "preview" {
@@ -52,6 +57,9 @@ func TestPackageConsumers(t *testing.T) {
 					}
 					dir := t.TempDir()
 					cfg.Languages.PackageConfig(lang).Output = dir
+					if tc.name == "shelf" {
+						cfg.ExtraSpec = "../../website/public/extra.yaml"
+					}
 					plans := renderTargets(t, cfg, string(data))
 					if err := WriteAll(plans); err != nil {
 						t.Fatal(err)
@@ -64,6 +72,16 @@ func TestPackageConsumers(t *testing.T) {
 					}
 					pkg := consumer{t, dir, tc.name, lang, endpoint}
 					switch lang {
+					case "dart":
+						pkg.copy(".dart", "bin/check.dart")
+						pkg.run("dart", "pub", "get")
+						pkg.run("dart", "analyze", "--fatal-infos")
+						pkg.run("dart", "run", "--enable-asserts", "bin/check.dart")
+					case "elixir":
+						pkg.copy(".exs", "check.exs")
+						pkg.run("mix", "deps.get")
+						pkg.run("mix", "compile", "--warnings-as-errors")
+						pkg.run("mix", "run", "check.exs")
 					case "php":
 						pkg.copy(".php", "consumer.php")
 						pkg.run("composer", "validate", "--no-check-publish", "--no-interaction")
@@ -187,6 +205,13 @@ func packageContract(t *testing.T) http.HandlerFunc {
 			// The response uses an alias, nested known and future tags, and the other string pattern.
 			response := strings.Replace(message, `"dog"`, `"kitten","friends":[{"pet-kind":"dog","name":"Jo"},{"pet-kind":"ferret","name":"New","future":true}]`, 1)
 			fmt.Fprint(w, strings.Replace(response, `"red"`, `"#ff0000"`, 1))
+		case "GET /v1/health":
+			if r.Header.Get("X-Retry") == "yes" {
+				w.Header().Set("Retry-After", time.Now().UTC().Add(time.Minute).Format(http.TimeFormat))
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case "GET /v1/future":
 			fmt.Fprint(w, `{"pet-kind":"ferret","name":"New","future":true}`)
 		case "GET /v1/books":
@@ -201,7 +226,7 @@ func packageContract(t *testing.T) http.HandlerFunc {
 			}
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprint(w, `{"id":"b1","title":"Dune"}`)
-		case "GET /v1/books/b1":
+		case "GET /v1/books/b1", "GET /v1/featured":
 			fmt.Fprint(w, `{"id":"b1","title":"Dune"}`)
 		default:
 			rest.ServeHTTP(w, r)
@@ -225,31 +250,41 @@ let package = Package(
 	c.run("swift", "run", "-j", "2", "--package-path", "consumer", "-Xswiftc", "-warnings-as-errors", "App")
 }
 
-// TestWebSDKUnions runs in sdk-tests/native.sh with the same TypeScript and
+// TestWebSDKConsumers runs in sdk-tests/native.sh with the same TypeScript and
 // Pydantic installations used by the rest of the package tests.
-func TestWebSDKUnions(t *testing.T) {
-	for _, lang := range []string{"typescript", "python"} {
-		t.Run(lang, func(t *testing.T) {
-			cfg, err := InitConfig("unions", []string{lang})
-			if err != nil {
-				t.Fatal(err)
-			}
-			dir := t.TempDir()
-			cfg.Languages.PackageConfig(lang).Output = dir
-			if err := prepare(t, cfg, "testdata/unions.yaml").Write(); err != nil {
-				t.Fatal(err)
-			}
-			server := httptest.NewServer(packageContract(t))
-			defer server.Close()
-			pkg := consumer{t, dir, "unions", lang, server.URL + "/v1"}
-			if lang == "typescript" {
-				pkg.copy(".ts", "consumer.ts")
-				pkg.run("tsc", "--strict", "--target", "ES2022", "--module", "Node16", "--outDir", "build", "consumer.ts")
-				pkg.run("node", "build/consumer.js")
-			} else {
-				pkg.copy(".py", "src/consumer.py")
-				pkg.run("python", "-Werror", "src/consumer.py")
-			}
-		})
+func TestWebSDKConsumers(t *testing.T) {
+	for _, tc := range []struct{ name, path, extra string }{
+		{"unions", "testdata/unions.yaml", ""},
+		{"shelf", "../../website/public/openapi.yaml", "../../website/public/extra.yaml"},
+	} {
+		for _, lang := range []string{"typescript", "python"} {
+			t.Run(tc.name+"/"+lang, func(t *testing.T) {
+				data, err := os.ReadFile(tc.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := InitConfig(tc.name, []string{lang})
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir := t.TempDir()
+				cfg.Languages.PackageConfig(lang).Output = dir
+				cfg.ExtraSpec = tc.extra
+				if err := WriteAll(renderTargets(t, cfg, string(data))); err != nil {
+					t.Fatal(err)
+				}
+				server := httptest.NewServer(packageContract(t))
+				defer server.Close()
+				pkg := consumer{t, dir, tc.name, lang, server.URL + "/v1"}
+				if lang == "typescript" {
+					pkg.copy(".ts", "consumer.ts")
+					pkg.run("tsc", "--strict", "--target", "ES2022", "--module", "Node16", "--outDir", "build", "consumer.ts")
+					pkg.run("node", "build/consumer.js")
+				} else {
+					pkg.copy(".py", "src/consumer.py")
+					pkg.run("python", "-Werror", "src/consumer.py")
+				}
+			})
+		}
 	}
 }

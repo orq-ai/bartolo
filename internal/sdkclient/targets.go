@@ -16,17 +16,22 @@ import (
 // UsesNamespace reports whether distribution and source names are independent.
 func UsesNamespace(lang string) bool {
 	switch lang {
-	case PHP, Java, Kotlin, CSharp, Unity, Swift:
+	case PHP, Java, Kotlin, CSharp, Unity, Swift, Elixir:
 		return true
 	}
 	return false
 }
 
 // UsesSchema selects the clients that ship the resolved wire contract.
-func UsesSchema(lang string) bool { return UsesNamespace(lang) || lang == Rust || lang == Ruby }
-func dotnet(lang string) bool     { return lang == CSharp || lang == Unity }
+func UsesSchema(lang string) bool {
+	return UsesNamespace(lang) || lang == Rust || lang == Ruby || lang == Dart
+}
+func dotnet(lang string) bool { return lang == CSharp || lang == Unity }
 
 var (
+	snakePackage    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	dartKeywords    = reserve(`abstract as assert async await base break case catch class const continue covariant default deferred do dynamic else enum export extends extension external factory false final finally for Function hide if implements import in interface is late library mixin new null of on operator part required rethrow return sealed show static super switch sync this throw true try typedef var void when while with yield int double bool num hashCode runtimeType noSuchMethod toString toJson fromJson additionalProperties`)
+	elixirKeywords  = reserve(`after alias and case catch cond def defmodule do else end false fn for if import in nil not or quote raise receive require rescue super true try unless unquote use when with xor new struct additional_properties`)
 	composerPackage = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*/[a-z0-9]+([._-][a-z0-9]+)*$`)
 	unityPackage    = regexp.MustCompile(`^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*){2,}$`)
 	artifact        = regexp.MustCompile(`^[a-zA-Z0-9]+([._-][a-zA-Z0-9]+)*$`)
@@ -64,6 +69,8 @@ func csMember(v string) string {
 
 func memberReserved(lang, v string) bool {
 	switch lang {
+	case Dart:
+		return dartKeywords[v]
 	case PHP:
 		return v == "this" || v == "GLOBALS" || v == "jsonSerialize" || v == "additionalProperties"
 	case Java, Kotlin:
@@ -80,6 +87,10 @@ func packageReserved(lang string) scope {
         ApiException ValidationException RequestException TransportException ServerEvent HttpTransport Models Model Missing
         Wire Streams WireValue WireConverter Converter AdditionalProperties Presence Operation BartoloSchema Body Request Response Optional Error Schema JSONValue JsonValue SDKRuntime`)
 	switch lang {
+	case Dart:
+		maps.Copy(s, reserve(`Object Map List Iterable Set Future FutureOr Stream StreamIterator Completer Timer StackTrace TimeoutException RegExp DateTime String StringBuffer StringSink Uri Exception ArgumentError StateError FormatException UnsupportedError Encoding LineSplitter Base64Codec Utf8Codec Uint8List Duration Never Null Type BigInt Record Match Pattern Iterator StringConversionSink Comparable MapEntry Credential Function AsyncError Zone`))
+	case Elixir:
+		maps.Copy(s, reserve(`Map List String Exception Kernel Schema Runtime Module Keyword Enum Error ServerEvent UnknownVariant ValidationError Transport TransportError APIError MixProject`))
 	case Java, Kotlin:
 		maps.Copy(s, reserve(`Object String Character Void Long Integer Short Number Int Boolean Double Float Byte ByteArray Unit Any Array
             List Map Set Class System AutoCloseable Predicate IOException Dispatchers JsonNode TypeReference JsonProperty JsonValue JsonCreator JsonInclude
@@ -137,6 +148,8 @@ func (o Options) checkNamespace() error {
 	}
 	pattern, separator := artifact, "."
 	switch o.Language {
+	case Dart, Elixir:
+		pattern = snakePackage
 	case PHP:
 		pattern, separator = composerPackage, `\`
 	case Unity:
@@ -147,13 +160,24 @@ func (o Options) checkNamespace() error {
 	if !pattern.MatchString(o.Package) || len(o.Package) > 128 {
 		return fmt.Errorf("invalid %s package %q", o.Language, o.Package)
 	}
+	if o.Language == Dart && (dartKeywords[o.Package] || o.Package == "http") {
+		return fmt.Errorf("invalid Dart package %q", o.Package)
+	}
+	if o.Language == Elixir && (len(o.Package) > 100 || elixirKeywords[o.Package] || reserve("elixir mix req jason hex logger finch mint")[o.Package]) {
+		return fmt.Errorf("invalid Elixir package %q", o.Package)
+	}
 	parts := []string{o.Namespace}
 	if separator != "" {
 		parts = strings.Split(o.Namespace, separator)
 	}
+	if o.Language == Dart {
+		parts = nil
+	}
 	for i, part := range parts {
 		invalid := !identifier.MatchString(part)
 		switch o.Language {
+		case Elixir:
+			invalid = invalid || !publicName.MatchString(part) || i == 0 && reserve("Elixir Kernel String Map Mix Req Jason Enum System Module")[part]
 		case Java, Kotlin:
 			invalid = invalid || jvmKeywords[part] || i == 0 && (part == "java" || part == "kotlin" && o.Language == Kotlin)
 		case PHP:
@@ -175,7 +199,7 @@ func (o Options) checkNamespace() error {
 		if !publicName.MatchString(name) || reserved[name] || o.Language == PHP && phpKeywords[strings.ToLower(name)] {
 			return false
 		}
-		if o.Language == PHP {
+		if o.Language == PHP || o.Language == Elixir {
 			for other := range reserved {
 				if strings.EqualFold(name, other) {
 					return false

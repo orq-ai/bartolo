@@ -16,7 +16,7 @@ Run without a name to use the wizard or supply a name for scripted generation. `
 
 | Flag | Purpose |
 | --- | --- |
-| `--targets` | Comma-separated `cli`, `mcp`, `sdk`. Defaults to `cli,mcp`. |
+| `--targets` | Comma-separated `cli`, `mcp`, `sdk`, `terraform`, `operator`. Defaults to `cli,mcp`. |
 | `--sdk-languages` | Comma-separated [SDK target IDs](/docs/sdks/#generate-one-package). Implies `--targets sdk` if you omit targets. |
 | `--module-path` | Set the Go module path for the generated application. |
 | `--serialization-format` | Set `json`, `yaml`, or `toon`. |
@@ -46,10 +46,11 @@ bartolo sdk generate openapi.yaml --language go \
 | `--language` | Generate one language. Select it before overriding one target in a multi-language project. |
 | `--module` | Go module path. |
 | `--package` | Package name for the target. PHP uses `vendor/name`, Unity uses a reverse-domain ID, and Python uses the import name. |
-| `--namespace` | PHP or .NET namespace, Java or Kotlin package and Maven group, or Swift module name. |
+| `--namespace` | PHP or .NET namespace, Java or Kotlin package and Maven group, Swift module name or Elixir root module. |
 | `--client-name` | Public client type or class. |
 | `--output` | Output directory for the chosen SDK. |
 | `--lock` | Existing TypeScript or Python naming contract directory. |
+| `--extra-spec` | Local [SDK-only fragment](/docs/custom-code/#extend-sdks) with extra routes and optional components. |
 
 ## SDK inspection
 
@@ -59,6 +60,17 @@ bartolo sdk diff release.yaml next.yaml --fail-on-breaking
 ```
 
 `model` prints types and operations. `diff` reports consumer-facing changes. Add `--fail-on-breaking` to make a breaking change fail a build.
+
+The inspection commands accept `--extra-spec extra.yaml` explicitly. The diff applies the same fragment to both documents. Use `sdk model` on each revision separately to compare changes to the fragment itself.
+
+## Infrastructure generators
+
+```sh
+bartolo terraform generate managed.yaml --name shelf
+bartolo operator generate managed.yaml --name shelf
+```
+
+Both commands require [resource mappings](/docs/configuration/#resource-mappings). `--name` supplies the app name for defaults, `--module` sets the Go module path and `--output` selects a standalone directory. The defaults are `terraform/` and `operator/`. The commands generate source code locally. See [Terraform and OpenTofu](/docs/terraform/) and [Kubernetes](/docs/operator/) for testing and deployment.
 
 ## SDK compatibility
 

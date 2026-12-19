@@ -4,7 +4,7 @@ SHELL := /bin/sh
 TEST_ARGS ?=
 GENERATOR_BIN := $(CURDIR)/.bartolo-test-bin
 
-.PHONY: test test-sdk test-sdk-packages test-sdk-rust-ruby test-sdk-consumers test-sdk-compatibility test-sdk-preview smoke verify conformance
+.PHONY: test test-sdk test-sdk-packages test-sdk-rust-ruby test-sdk-consumers test-sdk-compatibility test-sdk-preview test-terraform test-operator smoke verify conformance
 
 test:
 	@echo "==> go test $(TEST_ARGS) ./..."
@@ -105,7 +105,7 @@ test-sdk-packages:
 test-sdk-rust-ruby:
 	@go test -tags=integration -count=1 -timeout=15m -run '^TestRustRubyConsumers$$' ./internal/sdkgen
 
-SDK_LANGUAGES ?= php|java|kotlin|csharp|unity|swift
+SDK_LANGUAGES ?= php|java|kotlin|csharp|unity|swift|dart|elixir
 test-sdk-consumers:
 	@go test -tags=integration -count=1 -timeout=30m -run '^TestPackageConsumers$$/^($(SDK_LANGUAGES))$$' ./internal/sdkgen
 
@@ -114,5 +114,11 @@ test-sdk-compatibility:
 
 test-sdk-preview:
 	@sdk-tests/compatibility.sh preview
+
+test-terraform:
+	@go test -tags=integration -count=1 -timeout=15m -run '^TestProviderLifecycle$$' .
+
+test-operator:
+	@go test -tags=integration -count=1 -timeout=15m -run '^TestOperatorLifecycle$$' .
 
 verify: smoke test test-sdk

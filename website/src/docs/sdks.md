@@ -8,10 +8,10 @@ label: "Client SDKs"
 
 ## Check your version
 
-Run `bartolo sdk generate --help` to see which targets your binary supports. [Bartolo v0.31.0](https://github.com/orq-ai/bartolo/releases/tag/v0.31.0) includes all eleven targets and the [union handling](/docs/unions/) used in these guides.
+Run `bartolo sdk generate --help` to see which targets your binary supports. [Bartolo v0.32.0](https://github.com/orq-ai/bartolo/releases/tag/v0.32.0) includes all 13 SDK targets and the [union handling](/docs/unions/) used in these guides.
 
 ```sh
-go install github.com/orq-ai/bartolo@v0.31.0
+go install github.com/orq-ai/bartolo@v0.32.0
 bartolo version
 ```
 
@@ -36,6 +36,8 @@ bartolo sdk generate openapi.yaml --language php --package shelf/shelf-sdk
 | [C#](/docs/csharp/) | `csharp` | .NET Standard 2.1 library that builds into a NuGet package |
 | [Unity](/docs/unity/) | `unity` | Unity Package Manager package with a C# runtime assembly |
 | [Swift](/docs/swift/) | `swift` | Swift package with Codable models and async URLSession requests |
+| [Dart](/docs/dart/) | `dart` | Pub package with typed models, Futures and Streams |
+| [Elixir](/docs/elixir/) | `elixir` | Mix library with structs, typespecs, Req and lazy streams |
 
 The default output is `sdk/<target ID>`. Use `--output` to select another directory. Give each package its own directory. With no `--language`, Bartolo uses the project's configured SDKs, or Go by default.
 
@@ -44,13 +46,19 @@ The default output is `sdk/<target ID>`. Use `--output` to select another direct
 Run this once in a new directory containing your schema. Install each target’s toolchain only when you want to build or run that package.
 
 ```sh
-bartolo init shelf --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift
+bartolo init shelf --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift,dart,elixir
 bartolo generate openapi.yaml
 ```
 
 When you omit `--targets`, this creates an SDK-only project. To add the CLI and MCP server, pass `--targets cli,mcp,sdk` during initialization. In an existing project, edit the [SDK settings](/docs/configuration/#sdk-options) and run `bartolo sync`.
 
 Java and Kotlin have separate Maven coordinates by default. Choose `csharp` for a .NET application or `unity` for a Unity project. Both generate C# with the same method names.
+
+## Add your own methods
+
+For a shared API call, supply an [SDK-only fragment](/docs/custom-code/#extend-sdks). Bartolo generates the method, request and response types, validation and transport for each selected language. For application logic that combines several calls, keep the code in a separate method, wrapper or extension in your package.
+
+The [Terraform provider](/docs/terraform/) and [Kubernetes operator](/docs/operator/) use explicit resource mappings. Enable them as top-level targets.
 
 ## Inspect the model
 

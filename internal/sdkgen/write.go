@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/orq-ai/bartolo/internal/gosdk"
+	"github.com/orq-ai/bartolo/internal/infra"
 	"github.com/orq-ai/bartolo/internal/sdkclient"
 	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/mod/modfile"
@@ -31,6 +32,12 @@ type Plan struct {
 	module    string
 	namespace string
 	files     map[string][]byte
+}
+
+// ModulePlan lets standalone Go infrastructure modules use the same
+// preflight, path and ownership checks as SDKs.
+func ModulePlan(m infra.Module) *Plan {
+	return &Plan{Language: m.Target, Output: m.Output, module: m.Path, files: m.Files}
 }
 
 func (p *Plan) Write() error {
@@ -116,7 +123,10 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 		strings.HasSuffix(name, "/_hooks/globalhook.py") || strings.HasSuffix(name, "/_hooks/registration.py") {
 		return false, nil
 	}
-	if sdkclient.UsesNamespace(p.Language) && isManifest(name) {
+	if (p.Language == sdkclient.Dart && name == "lib/"+p.module+".dart") || (p.Language == sdkclient.Elixir && name == "lib/"+p.module+".ex") {
+		return false, nil
+	}
+	if (sdkclient.UsesNamespace(p.Language) || p.Language == sdkclient.Dart) && isManifest(name) {
 		return false, p.checkManifest(name, data)
 	}
 	if p.Language == sdkclient.Unity && strings.HasSuffix(name, ".meta") {
@@ -166,8 +176,16 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 		if mod.Module == nil || mod.Module.Mod.Path != p.module {
 			return false, fmt.Errorf("existing module %q differs from configured module %q", modfile.ModulePath(data), p.module)
 		}
-		if mod.Go == nil || version.Compare("go"+mod.Go.Version, version.Lang("go"+gosdk.GoVersion)) < 0 {
-			return false, fmt.Errorf("the generated SDK requires a go directive of %s or newer", gosdk.GoVersion)
+		required := gosdk.GoVersion
+		if p.Language == "terraform" || p.Language == "operator" {
+			generated, err := modfile.ParseLax(name, p.files[name], nil)
+			if err != nil {
+				return false, err
+			}
+			required = generated.Go.Version
+		}
+		if mod.Go == nil || version.Compare("go"+mod.Go.Version, version.Lang("go"+required)) < 0 {
+			return false, fmt.Errorf("the generated %s requires a go directive of %s or newer", p.Language, required)
 		}
 		return false, nil
 	}
@@ -175,7 +193,20 @@ func (p *Plan) checkFile(root *os.Root, name string) (bool, error) {
 		return false, nil
 	}
 	header := gosdk.Header
-	if p.Language == sdkclient.Python || p.Language == sdkclient.Ruby {
+	if p.Language == "terraform" || p.Language == "operator" {
+		switch name {
+		case "custom.go", "Dockerfile":
+			return false, nil
+		}
+		header = infra.Header
+		switch filepath.Ext(name) {
+		case ".yaml":
+			header = infra.YAMLHeader
+		case ".md":
+			header = infra.DocHeader
+		}
+	}
+	if p.Language == sdkclient.Python || p.Language == sdkclient.Ruby || p.Language == sdkclient.Elixir {
 		header = sdkclient.PyHeader
 	}
 	if p.Language == sdkclient.PHP && filepath.Ext(name) == ".php" {

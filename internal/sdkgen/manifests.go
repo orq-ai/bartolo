@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 func isManifest(name string) bool {
 	switch name {
-	case "composer.json", "pom.xml", "Sdk.csproj", "Runtime/Bartolo.asmdef", "Package.swift":
+	case "pubspec.yaml", "mix.exs", "composer.json", "pom.xml", "Sdk.csproj", "Runtime/Bartolo.asmdef", "Package.swift":
 		return true
 	}
 	return false
@@ -49,6 +51,27 @@ func (p *Plan) checkManifest(name string, data []byte) error {
 			return err
 		}
 		pkg, namespace = doc.Package, doc.Namespace
+	case "pubspec.yaml":
+		var doc struct {
+			Name         string
+			Dependencies map[string]any
+		}
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			return err
+		}
+		for _, dep := range []string{"http", "http_parser"} {
+			if _, ok := doc.Dependencies[dep]; !ok {
+				return fmt.Errorf("pubspec.yaml requires the %s package", dep)
+			}
+		}
+		pkg = doc.Name
+	case "mix.exs":
+		if m := mixProject.FindSubmatch(data); m != nil {
+			namespace = string(m[1])
+		}
+		if m := mixApp.FindSubmatch(data); m != nil {
+			pkg = string(m[1])
+		}
 	case "Package.swift":
 		if m := swiftPackage.FindSubmatch(data); m != nil {
 			pkg = string(m[1])
@@ -64,6 +87,8 @@ func (p *Plan) checkManifest(name string, data []byte) error {
 }
 
 var (
+	mixProject   = regexp.MustCompile(`(?m)^\s*defmodule\s+([A-Za-z_][\w.]*)\.MixProject\s+do\b`)
+	mixApp       = regexp.MustCompile(`\bapp:\s*:([a-z][a-z_0-9]*)\b`)
 	swiftPackage = regexp.MustCompile(`\bPackage\s*\(\s*name\s*:\s*"([^"]+)"`)
 	swiftTarget  = regexp.MustCompile(`\.target\s*\(\s*name\s*:\s*"([^"]+)"`)
 )

@@ -37,7 +37,7 @@ var speakeasyKeys = map[string]string{
 }
 
 // Languages are the SDK languages a per-language annotation can name.
-var Languages = []string{"go", "typescript", "python", "rust", "ruby", "php", "java", "kotlin", "csharp", "unity", "swift"}
+var Languages = []string{"go", "typescript", "python", "rust", "ruby", "php", "java", "kotlin", "csharp", "unity", "swift", "dart", "elixir"}
 
 // annotation returns the value of an SDK annotation and whether it is set.
 func annotation(ext map[string]any, key string) (any, bool) {

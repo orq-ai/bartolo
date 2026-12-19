@@ -27,6 +27,7 @@ import (
 	surveyterminal "github.com/AlecAivazis/survey/v2/terminal"
 	"github.com/getkin/kin-openapi/openapi3"
 	bartolocli "github.com/orq-ai/bartolo/cli"
+	"github.com/orq-ai/bartolo/internal/infra"
 	"github.com/orq-ai/bartolo/internal/sdkgen"
 	"github.com/orq-ai/bartolo/internal/sdkmodel"
 	"github.com/orq-ai/bartolo/internal/spec"
@@ -345,6 +346,7 @@ type Imports struct {
 
 // ProjectConfig describes local generator metadata written by `init`.
 type ProjectConfig struct {
+	infra.Config
 	AppName             string `json:"app_name"`
 	AppVersion          string `json:"app_version,omitempty"`
 	ModulePath          string `json:"module_path,omitempty"`
@@ -379,9 +381,11 @@ func defaultTargets() []string {
 }
 
 const (
-	targetCLI = "cli"
-	targetMCP = "mcp"
-	targetSDK = "sdk"
+	targetCLI       = "cli"
+	targetMCP       = "mcp"
+	targetSDK       = "sdk"
+	targetTerraform = "terraform"
+	targetOperator  = "operator"
 )
 
 // normalizeTargets validates and de-duplicates a list of generation targets,
@@ -394,8 +398,8 @@ func normalizeTargets(parts []string) ([]string, error) {
 		if p == "" {
 			continue
 		}
-		if p != targetCLI && p != targetMCP && p != targetSDK {
-			return nil, fmt.Errorf("invalid target %q (valid targets: %s, %s, %s)", p, targetCLI, targetMCP, targetSDK)
+		if p != targetCLI && p != targetMCP && p != targetSDK && p != targetTerraform && p != targetOperator {
+			return nil, fmt.Errorf("invalid target %q (valid targets: %s, %s, %s, terraform, operator)", p, targetCLI, targetMCP, targetSDK)
 		}
 		if !seen[p] {
 			seen[p] = true
@@ -403,7 +407,7 @@ func normalizeTargets(parts []string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("targets cannot be empty (valid targets: %s, %s, %s)", targetCLI, targetMCP, targetSDK)
+		return nil, fmt.Errorf("targets cannot be empty (valid targets: %s, %s, %s, terraform, operator)", targetCLI, targetMCP, targetSDK)
 	}
 	return out, nil
 }
@@ -435,6 +439,12 @@ func (c *ProjectConfig) effectiveTargets() []string {
 	}
 	if c.SDK != nil {
 		targets = append(targets, targetSDK)
+	}
+	if c.Terraform != nil {
+		targets = append(targets, targetTerraform)
+	}
+	if c.Operator != nil {
+		targets = append(targets, targetOperator)
 	}
 	if len(targets) == 0 {
 		return defaultTargets()
@@ -3414,7 +3424,7 @@ func loadProjectConfig() (*ProjectConfig, error) {
 	if err := json.Unmarshal(data, &blocks); err != nil || blocks == nil {
 		return nil, fmt.Errorf("%s: expected a JSON object", projectConfigFilename)
 	}
-	for _, key := range []string{"cli", "mcp", "sdk", "targets"} {
+	for _, key := range []string{"cli", "mcp", "sdk", "terraform", "operator", "resources", "targets"} {
 		if string(blocks[key]) == "null" {
 			return nil, fmt.Errorf("%s: %s cannot be null", projectConfigFilename, key)
 		}
@@ -3622,6 +3632,8 @@ func targetSelectOptions() []selectOption {
 		{Value: "mcp", Label: "MCP server only", Description: "Generate an MCP-first binary (bare invocation serves stdio)."},
 		{Value: "sdk", Label: "SDK only", Description: "Generate client libraries. Go is the default language."},
 		{Value: "all", Label: "CLI, MCP and SDK", Description: "Generate all three from the same API."},
+		{Value: targetTerraform, Label: "Terraform provider", Description: "Generate a Terraform and OpenTofu provider from explicit resource mappings."},
+		{Value: targetOperator, Label: "Kubernetes operator", Description: "Generate CRDs and controllers for managed API resources."},
 	}
 }
 
@@ -3632,8 +3644,8 @@ func targetsFromSelection(value string) []string {
 		return []string{targetCLI}
 	case targetMCP:
 		return []string{targetMCP}
-	case targetSDK:
-		return []string{targetSDK}
+	case targetSDK, targetTerraform, targetOperator:
+		return []string{value}
 	case "all":
 		return []string{targetCLI, targetMCP, targetSDK}
 	default:
@@ -3669,6 +3681,8 @@ func ensureConfigTargets(config *ProjectConfig) error {
 		{name: targetCLI, present: config.CLI != nil},
 		{name: targetMCP, present: config.MCP != nil},
 		{name: targetSDK, present: config.SDK != nil},
+		{name: targetTerraform, present: config.Terraform != nil},
+		{name: targetOperator, present: config.Operator != nil},
 	} {
 		if block.present && !slices.Contains(targets, block.name) {
 			return fmt.Errorf(".bartolo.json: add %q to targets or remove the %s block", block.name, block.name)
@@ -3682,6 +3696,14 @@ func ensureConfigTargets(config *ProjectConfig) error {
 			if config.MCP == nil {
 				config.MCP = &MCPConfig{}
 			}
+		case targetTerraform:
+			if config.Terraform == nil {
+				config.Terraform = &infra.Terraform{}
+			}
+		case targetOperator:
+			if config.Operator == nil {
+				config.Operator = &infra.Operator{}
+			}
 		case targetSDK:
 			if config.SDK == nil {
 				config.SDK = sdkgen.DefaultConfig(config.AppName)
@@ -3693,6 +3715,9 @@ func ensureConfigTargets(config *ProjectConfig) error {
 		return err
 	}
 	if err := config.Commands.check(); err != nil {
+		return err
+	}
+	if err := config.Config.Check(); err != nil {
 		return err
 	}
 	return config.SDK.Check()
@@ -4513,7 +4538,7 @@ func generateFromSpec(specPath string) error {
 func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) error {
 	// A lone mcp block previously configured server metadata while keeping
 	// the CLI enabled. Remember this before normalizing the legacy targets.
-	implicitMCP := config != nil && config.Targets == nil && config.CLI == nil && config.SDK == nil && config.MCP != nil
+	implicitMCP := config != nil && config.Targets == nil && config.CLI == nil && config.SDK == nil && !config.Config.Enabled() && config.MCP != nil
 	if err := ensureConfigTargets(config); err != nil {
 		return err
 	}
@@ -4522,7 +4547,8 @@ func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) 
 		return err
 	}
 	withSDK := config != nil && config.SDK != nil
-	doc, err := spec.Load(data, withSDK)
+	withInfra := config != nil && config.Config.Enabled()
+	doc, err := spec.Load(data, withSDK || withInfra)
 	if err != nil {
 		return err
 	}
@@ -4540,11 +4566,30 @@ func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) 
 		}
 		enrichOpenAPIForREADME(templateData, config)
 	}
+	var plans []*sdkgen.Plan
 	if withSDK {
-		plans, err := config.SDK.Prepare(config.AppName, doc)
+		sdkDoc := doc
+		if config.SDK.ExtraSpec != "" {
+			sdkDoc, err = spec.LoadSDK(data, config.SDK.ExtraSpec)
+			if err != nil {
+				return err
+			}
+		}
+		plans, err = config.SDK.Prepare(config.AppName, sdkDoc)
 		if err != nil {
 			return err
 		}
+	}
+	if withInfra {
+		modules, err := config.Config.Render(doc, config.AppName, config.EnvPrefix, config.APIKeyEnvVar)
+		if err != nil {
+			return err
+		}
+		for _, m := range modules {
+			plans = append(plans, sdkgen.ModulePlan(m))
+		}
+	}
+	if len(plans) > 0 {
 		if err := writeSDKs(plans, templateData != nil); err != nil {
 			return err
 		}
@@ -4605,7 +4650,7 @@ func syncCmd(cmd *cobra.Command, args []string) {
 func main() {
 	root := &cobra.Command{
 		Use:     "bartolo",
-		Short:   "Generate CLIs, MCP servers and SDKs from OpenAPI specs",
+		Short:   "Generate CLIs, MCP servers, SDKs, Terraform providers and Kubernetes operators from OpenAPI",
 		Version: bartoloVersion,
 	}
 	root.SetVersionTemplate("bartolo {{.Version}}\n")
@@ -4630,7 +4675,7 @@ func main() {
 	initCommand.Flags().String("bartolo-path", "", "Local path to the bartolo repo to use via go.mod replace during development")
 	initCommand.Flags().String("api-key-env-var", "", "Custom API key environment variable for generated CLIs")
 	initCommand.Flags().String("serialization-format", "json", fmt.Sprintf("What generated CLIs serialize to when not rendering a table [%s]", strings.Join(serializationFormats, ", ")))
-	initCommand.Flags().String("targets", "", "Comma-separated generation targets [cli, mcp, sdk] (default cli,mcp)")
+	initCommand.Flags().String("targets", "", "Comma-separated generation targets [cli, mcp, sdk, terraform, operator] (default cli,mcp)")
 	initCommand.Flags().StringSlice("sdk-languages", nil, "SDK languages ["+strings.Join(sdkmodel.Languages, ", ")+"] (implies --targets sdk unless targets are specified)")
 	root.AddCommand(initCommand)
 
@@ -4647,7 +4692,7 @@ func main() {
 		Args:    cobra.MaximumNArgs(1),
 		Run:     syncCmd,
 	})
-	root.AddCommand(sdkCommand())
+	root.AddCommand(sdkCommand(), infraCommand(targetTerraform), infraCommand(targetOperator))
 
 	if err := root.Execute(); err != nil {
 		os.Exit(1)

@@ -1,6 +1,6 @@
 ---
 title: "Bartolo documentation"
-description: "Generate a CLI, an MCP server, and typed SDKs from a single OpenAPI document. Choose what to ship and keep the code in your own repository."
+description: "Generate a CLI, MCP server, SDKs, Terraform provider or Kubernetes operator from OpenAPI. Choose what to ship and keep the code in your own repository."
 group: "Start here"
 order: 1
 label: "Overview"
@@ -15,6 +15,9 @@ The [quickstart](/docs/quickstart/) walks through a small bookstore API named Sh
 | Give people terminal commands | [Build a Go CLI](/docs/cli/) |
 | Let an agent call my API | [Generate an MCP server](/docs/mcp/) |
 | Publish a client library | [Choose an SDK language](/docs/sdks/) |
+| Add a method to all SDKs | [Extend the API for SDKs](/docs/custom-code/#extend-sdks) |
+| Manage resources in a plan | [Build a Terraform or OpenTofu provider](/docs/terraform/) |
+| Reconcile resources from a cluster | [Generate a Kubernetes operator](/docs/operator/) |
 | Model several valid payload shapes | [Unions and discriminators](/docs/unions/) |
 | Generate several outputs together | [Configure a project](/docs/configuration/) |
 | Keep existing customer code working | [Migrate an SDK](/docs/migration/) |

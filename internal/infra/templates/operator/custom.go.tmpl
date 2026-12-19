@@ -1,0 +1,12 @@
+package main
+
+import (
+	"MODULE/internal/remote"
+	ctrl "sigs.k8s.io/controller-runtime"
+)
+
+// Register handwritten controllers or health checks here. Bartolo preserves
+// this file. Grant any additional permissions separately from generated RBAC.
+func customize(mgr ctrl.Manager, api *remote.Client) error {
+	return nil
+}

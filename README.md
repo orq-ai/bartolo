@@ -1,6 +1,6 @@
 # Bartolo
 
-Bartolo generates a Go CLI, an MCP server and [11 SDK targets](https://withbartolo.dev/docs/sdks/) from one OpenAPI schema. You can ship them together or separately.
+Bartolo generates a Go CLI, an MCP server and [13 SDK targets](https://withbartolo.dev/docs/sdks/) from one OpenAPI schema. Map resource operations to generate a [Terraform and OpenTofu provider or a Kubernetes operator](docs/infrastructure.md). Ship them together or separately.
 
 It is designed for teams that want more than a thin REST wrapper. The generated CLIs are readable for humans, stable for agents, and practical to ship inside real product workflows.
 
@@ -255,12 +255,12 @@ cargo check --manifest-path sdk/rust/Cargo.toml
 
 The [Rust guide](docs/rust-sdk.md) covers Serde models, request builders and async streams. The [Ruby guide](docs/ruby-sdk.md) covers keyword arguments, model validation and RBS signatures. Use `--language rust` or `--language ruby` with `bartolo sdk generate` to generate just one. Neither toolchain is required to run the generator.
 
-## PHP, Java, Kotlin, C#, Unity and Swift
+## PHP, Java, Kotlin, C#, Unity, Swift, Dart and Elixir
 
 Generate one client with `bartolo sdk generate openapi.yaml --language swift --package acme-sdk`. To maintain several, start a project with the targets you need.
 
 ```sh
-bartolo init acme --sdk-languages php,java,kotlin,csharp,unity,swift
+bartolo init acme --sdk-languages php,java,kotlin,csharp,unity,swift,dart,elixir
 bartolo generate openapi.yaml
 ```
 
@@ -272,8 +272,33 @@ bartolo generate openapi.yaml
 | [C#](https://withbartolo.dev/docs/csharp/) | .NET Standard 2.1 library for NuGet |
 | [Unity](https://withbartolo.dev/docs/unity/) | UPM package with an assembly definition and stable GUIDs |
 | [Swift](https://withbartolo.dev/docs/swift/) | SwiftPM library with Codable models and async methods |
+| [Dart](https://withbartolo.dev/docs/dart/) | Pub package with typed models and asynchronous HTTP calls |
+| [Elixir](https://withbartolo.dev/docs/elixir/) | Mix library with structs, typespecs, Req and lazy streams |
 
-Use `--namespace` to choose the import name independently of `--package`. See [package settings, test commands, and platform limits](docs/sdk-targets.md). All targets share the [union fixture](internal/sdkgen/testdata/unions.yaml). Inspect the tags with `bartolo sdk model` and see [unions and discriminators](https://withbartolo.dev/docs/unions/) for language-specific examples.
+Except for Dart, these targets accept `--namespace` to choose the import name independently of `--package`. See [package settings, test commands, and platform limits](docs/sdk-targets.md). All targets share the [union fixture](internal/sdkgen/testdata/unions.yaml). Inspect the tags with `bartolo sdk model` and see [unions and discriminators](https://withbartolo.dev/docs/unions/) for language-specific examples.
+
+## Custom SDK methods
+
+Use a local OpenAPI fragment to add a typed API method across all selected SDKs. The [example fragment](website/public/extra.yaml) adds `GET /featured` to the [Shelf API](website/public/openapi.yaml) and reuses its `Book` model.
+
+```sh
+bartolo sdk generate website/public/openapi.yaml --language dart \
+  --package shelf_sdk --extra-spec website/public/extra.yaml
+```
+
+Save the fragment path in `sdk.extra_spec` for `bartolo sync`. The CLI, MCP server and resource mappings keep using the original schema. Put handwritten business logic in separate source files. See [SDK extensions](https://withbartolo.dev/docs/custom-code/#extend-sdks).
+
+## Infrastructure generators (preview)
+
+Map operation IDs in `x-bartolo-resources` or `.bartolo.json`. Try the [managed Shelf example](website/public/managed.yaml) in a new directory.
+
+```sh
+curl -fsSLo managed.yaml https://withbartolo.dev/managed.yaml
+bartolo init shelf --targets terraform,operator
+bartolo generate managed.yaml
+```
+
+The [Terraform and OpenTofu provider](https://withbartolo.dev/docs/terraform/) includes resources, data sources and import. The [Kubernetes operator](https://withbartolo.dev/docs/operator/) includes namespaced CRDs, a reconciler, RBAC and deployment manifests. Both are independent Go modules. Generation leaves your infrastructure untouched.
 
 ## Generation Targets
 
@@ -283,15 +308,17 @@ Choose targets in the interactive wizard or pass a comma-separated list to `init
 bartolo init my-cli --targets cli
 bartolo init my-mcp --targets mcp
 bartolo init my-sdk --targets sdk --module-path example.com/my-sdk
-bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift
+bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift,dart,elixir
 ```
 
-The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}` or `"sdk": {}` to use the corresponding defaults. Omit a block to disable that target.
+The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}`, `"sdk": {}`, `"terraform": {}` or `"operator": {}` to use the corresponding defaults. Omit a block to disable that target.
 
 - **cli + mcp** (default) generates CLI commands and an `mcp` subcommand.
 - **cli only** omits `mcp_tools.go` and the `mcp` command. `go mod tidy` prunes the MCP SDK dependency.
 - **mcp only** generates a standalone MCP server. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential setup.
 - **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of the [supported targets](docs/sdk-generation.md#configuration). SDK-only projects skip CLI scaffolding.
+- **terraform** generates a provider under `terraform/`. A read-only mapping generates just a data source.
+- **operator** generates a controller and manifests under `operator/` for managed resources. Both infrastructure targets require [resource mappings](docs/infrastructure.md).
 
 The next successful `generate` or `sync` migrates a legacy `targets` list to blocks. If a block is present but its target is absent from the list, add the target or remove the block. Projects with neither a list nor any blocks get both CLI and MCP. A project with only an `mcp` block generates only MCP. Add `"cli": {}` to keep both.
 
@@ -565,8 +592,10 @@ make verify
 - `make test-sdk` regenerates, tests and vets isolated Go SDK modules, including the checked-in orq.ai schema.
 - `make test-sdk-packages` exercises native TypeScript and Python clients with mock transports.
 - `make test-sdk-rust-ruby` compiles Rust crates, validates RBS, builds Ruby gems and exercises both clients against a local HTTP server. Requires stable Rust with rustfmt and Clippy, Ruby 3.2+ and the `rbs` gem.
-- `make test-sdk-consumers SDK_LANGUAGES=java` builds an SDK and runs its consumer programs. Omit the selector for PHP, Java, Kotlin, C#, Unity and Swift together. See [toolchain requirements](docs/sdk-targets.md#run-the-consumers).
+- `make test-sdk-consumers SDK_LANGUAGES=java` builds an SDK and runs its consumer programs. Omit the selector for PHP, Java, Kotlin, C#, Unity, Swift, Dart and Elixir together. See [toolchain requirements](docs/sdk-targets.md#run-the-consumers).
 - `make test-sdk-compatibility` compares packed candidates against the pinned npm and PyPI releases using isolated consumers and a local HTTP server.
+- `make test-terraform` builds the provider and runs the same local resource lifecycle in Terraform and OpenTofu.
+- `make test-operator` runs the controller against an isolated Kubernetes API server. Set [`KUBEBUILDER_ASSETS`](docs/infrastructure.md#test-locally) first.
 - `make verify` runs smoke, the full Go test suite and `make test-sdk`.
 
 ## Releasing

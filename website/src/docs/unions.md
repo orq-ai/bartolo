@@ -8,7 +8,7 @@ label: "Unions"
 
 ## Try the shared example
 
-Download [unions.yaml](/unions.yaml). This is the OpenAPI 3.1 file used by Bartolo’s consumer tests across all eleven SDK targets. In an empty directory, inspect it and generate a client.
+Download [unions.yaml](/unions.yaml). This is the OpenAPI 3.1 file used by Bartolo’s consumer tests across all 13 SDK targets. In an empty directory, inspect it and generate a client.
 
 ```sh
 bartolo sdk model unions.yaml
@@ -71,6 +71,8 @@ Construct a dog with the tag `dog`. The examples below assume the generated type
 | [Kotlin](/docs/kotlin/) | `Pet.ofDog(Dog("dog", "Spot"))` | `pet.isDog()` then `pet.asDog()` |
 | [C#](/docs/csharp/) and [Unity](/docs/unity/) | `Pet.FromDog(new Dog { Tag = "dog", Name = "Spot" })` | `pet.IsDog` then `pet.AsDog()` |
 | [Swift](/docs/swift/) | `Pet.dog(Dog(tag: "dog", name: "Spot"))` | Match `case .dog(let dog)` |
+| [Dart](/docs/dart/) | `Pet.dog(Dog(tag: "dog", name: "Spot"))` | Check `pet is PetDog` and use `pet.value` |
+| [Elixir](/docs/elixir/) | `Pet.dog(%Dog{tag: "dog", name: "Spot"})` | Match `%Pet{variant: :dog, value: dog}` |
 
 ## Handle a new server tag
 
@@ -86,8 +88,14 @@ The test server returns `{"pet-kind":"ferret","name":"New","future":true}`. The 
 | PHP, Kotlin | `$pet->value` or `pet.value` |
 | Java | `pet.value()` |
 | C# and Unity | `pet.Value` |
+| Dart | Match `PetUnknown` and use `pet.value` |
+| Elixir | Match `%Pet{variant: :unknown, value: raw}` |
 
 An unknown response is not a request template. When sending data, choose a declared case with a matching tag. The [compatibility workflow](/docs/migration/) for TypeScript and Python keeps the published contract, which may have different handling of unknown tags and unmapped branches.
+
+## Validate resource inputs
+
+[Terraform and OpenTofu](/docs/terraform/) accept union inputs as JSON strings. Use `jsonencode` with the API's exact field names. In a [Kubernetes resource](/docs/operator/), use the original YAML value. The controller checks the union before calling the API. Both generators reject missing or unsupported discriminator values on writes.
 
 ## Check for breaking changes
 

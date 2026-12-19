@@ -13,7 +13,7 @@ env/bin/python -m pip install -q --disable-pip-version-check --only-binary=:all:
   httpx==0.28.1 "pydantic>=2.11,<3" "typing-extensions>=4.14,<5"
 (
   cd "$repo"
-  PATH="$work/node_modules/.bin:$work/env/bin:$PATH" go test -tags=integration -count=1 -run '^TestWebSDKUnions$' ./internal/sdkgen
+  PATH="$work/node_modules/.bin:$work/env/bin:$PATH" go test -tags=integration -count=1 -run '^TestWebSDKConsumers$' ./internal/sdkgen
 )
 cat > .bartolo.json <<'JSON'
 {

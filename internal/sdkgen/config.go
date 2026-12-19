@@ -22,6 +22,7 @@ import (
 // Config is the sdk block in .bartolo.json. Commands only target the CLI/MCP.
 type Config struct {
 	Settings
+	ExtraSpec  string     `json:"extra_spec,omitempty"`
 	Operations []string   `json:"operations,omitempty"`
 	Languages  *Languages `json:"languages,omitempty"`
 }
@@ -48,6 +49,8 @@ type Languages struct {
 	CSharp     *PackageConfig `json:"csharp,omitempty"`
 	Unity      *PackageConfig `json:"unity,omitempty"`
 	Swift      *PackageConfig `json:"swift,omitempty"`
+	Dart       *PackageConfig `json:"dart,omitempty"`
+	Elixir     *PackageConfig `json:"elixir,omitempty"`
 }
 
 // PackageConfig describes a published package. The crate and gem keys are
@@ -116,6 +119,10 @@ func (l *Languages) packageSlot(lang string) **PackageConfig {
 		return &l.Unity
 	case sdkclient.Swift:
 		return &l.Swift
+	case sdkclient.Dart:
+		return &l.Dart
+	case sdkclient.Elixir:
+		return &l.Elixir
 	default:
 		return nil
 	}
@@ -209,6 +216,9 @@ func (c *Config) Check() error {
 	if err := c.check(); err != nil {
 		return fmt.Errorf("sdk: %w", err)
 	}
+	if c.ExtraSpec != "" && strings.TrimSpace(c.ExtraSpec) == "" {
+		return fmt.Errorf("sdk.extra_spec cannot be blank")
+	}
 	if c.Languages == nil {
 		c.Languages = &Languages{Go: &GoConfig{}}
 	}
@@ -223,6 +233,9 @@ func (c *Config) Check() error {
 			continue
 		}
 		p := c.Languages.PackageConfig(lang)
+		if p.Lock != "" && c.ExtraSpec != "" {
+			return fmt.Errorf("sdk.languages.%s: a lock pins the published API, omit sdk.extra_spec", lang)
+		}
 		if err := p.checkPackage(lang); err != nil {
 			return fmt.Errorf("sdk.languages.%s: %w", lang, err)
 		}
@@ -314,6 +327,8 @@ func (c *Config) packageOptions(lang, app string, model *sdkmodel.Model) sdkclie
 		}
 		vendor := strings.TrimSuffix(pkg, "-sdk")
 		switch lang {
+		case sdkclient.Dart, sdkclient.Elixir:
+			pkg = strings.ReplaceAll(pkg, "-", "_")
 		case sdkclient.PHP:
 			pkg = vendor + "/" + pkg
 		case sdkclient.Kotlin:
