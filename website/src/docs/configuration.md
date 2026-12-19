@@ -206,6 +206,8 @@ Set `x-bartolo-resources` in OpenAPI or add a top-level `resources` block to `.b
 | `ignore` | Omit optional fields. Required inputs cannot be omitted. |
 | `kind`, `plural` | Kubernetes names. Defaults use the resource key in PascalCase and the lowercased kind followed by `s`. |
 
+If POST and GET both return `{"identity":{"_id":"42","display_name":"Ada"}}`, set `"response_path": "identity"` and `"id": "_id"` in the resource mapping. For an object returned directly, omit `response_path`.
+
 Use the API's wire names in the field lists. Parent path parameters must match across operations. The create path omits only the resource ID. Both targets use JSON objects, bearer tokens or API keys in headers. Required query parameters, recursive shapes and multi-step workflows need custom code.
 
 See the [Terraform and OpenTofu provider](/docs/terraform/) and [Kubernetes operator](/docs/operator/) guides for build and lifecycle examples.

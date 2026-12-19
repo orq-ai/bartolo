@@ -49,6 +49,29 @@ npm pack --silent --ignore-scripts "@orq-ai/node@$version"
 python3 -m pip download -q --no-deps --only-binary=:all: "orq-ai-sdk==$py_version"
 shasum -a 256 -c checksums
 
+# Reuse this verified release schema for both infrastructure targets. These
+# versions wrap identity responses where the checked-in spec returns them directly.
+mkdir infra
+(
+  cd infra
+  python3 - "$repo/testdata/infra/orq.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+config = json.loads(Path(sys.argv[1]).read_text())
+config["resources"]["identity"]["response_path"] = "identity"
+Path(".bartolo.json").write_text(json.dumps(config))
+PY
+  ../bartolo generate ../openapi.yaml
+  ../bartolo sync
+  for resource in agent dataset identity memory_store prompt; do
+    test -s "terraform/docs/resources/$resource.md"
+    test -s "terraform/docs/data-sources/$resource.md"
+  done
+  test "$(grep -c '^kind: CustomResourceDefinition$' operator/deploy/crds.yaml)" = 5
+)
+
 npm_args=(--ignore-scripts --no-audit --no-fund --silent --no-save --no-package-lock)
 node_deps=(typescript@5.9.3 zod@3.25.76 @types/node@22.20.8)
 npm install --prefix published "${npm_args[@]}" "${node_deps[@]}" pyright@1.1.414 "$work/orq-ai-node-$version.tgz"

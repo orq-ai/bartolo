@@ -11,6 +11,12 @@ the [OpenAPI extension](../website/public/managed.yaml) or a `resources`
 block in `.bartolo.json`. The [Orq configuration](../testdata/infra/orq.json)
 maps five resources without editing the checked-in Orq schema.
 
+The [pinned stable and preview releases](../sdk-tests/releases.json) wrap
+each identity in an `identity` object. For those schemas, set
+`resources.identity.response_path` to `"identity"` and leave `id` as
+`"_id"`. The [compatibility suite](../sdk-tests/compatibility.sh)
+generates and syncs both modules from each release.
+
 From a new directory, run the following example.
 
 ```sh
