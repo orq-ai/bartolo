@@ -93,7 +93,9 @@ For repeatable builds, add `extra_spec` to your project's `sdk` block. This exam
 
 Run `bartolo generate openapi.yaml` once and `bartolo sync` on subsequent edits. With the [local server](/docs/quickstart/#make-a-local-request) running, try `final Book book = await client.books.featured();` in [Dart](/docs/dart/) or `{:ok, %Book{} = book} = Books.featured(client)` in [Elixir](/docs/elixir/).
 
-The fragment can add paths, methods on existing paths and components. Every new operation needs a unique `operationId` and responses. Bartolo rejects attempts to replace existing methods or components. Put additional parameters on the new operation when the path already exists. Include the new ID if you use `sdk.operations`. TypeScript and Python migration locks require a separate generation without `extra_spec`.
+The fragment can add paths, methods on existing paths and components. Every new operation needs a unique `operationId` and responses. Bartolo rejects attempts to replace existing methods or components. Put additional parameters on the new operation when the path already exists. Include the new ID if you use `sdk.operations`.
+
+For [locked TypeScript and Python clients](/docs/migration/), use the same `extra_spec` setting alongside your existing lock. New methods use Bartolo’s native signatures. A name collision stops generation. You can rename the new method with `x-sdk-name`.
 
 Only SDKs receive the extra calls. The upstream file, CLI, MCP tools and infrastructure mappings stay unchanged. For explicit inspection, run `bartolo sdk model openapi.yaml --extra-spec extra.yaml`.
 

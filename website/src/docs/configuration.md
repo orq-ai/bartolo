@@ -145,7 +145,7 @@ The first five settings can be overridden inside a language block. Each language
 - [C#](/docs/csharp/) and [Unity](/docs/unity/) use `namespace` for the C# namespace. Unity uses it for the assembly name too. [Swift](/docs/swift/) uses it for the module and product.
 - [Dart](/docs/dart/) uses a lowercase Pub package name. [Elixir](/docs/elixir/) uses a lowercase Mix app name and a PascalCase `namespace`. Use underscores to separate package name words.
 - All targets except Go use `version` when creating package manifests. Manage subsequent version changes in those files.
-- Only TypeScript and Python support `lock` and `strict_validation` for [SDK migrations](/docs/migration/). A lock pins published names. Omit `sdk.extra_spec`, `sdk.operations` and `type_names` when you use one.
+- Only TypeScript and Python support `lock` and `strict_validation` for [SDK migrations](/docs/migration/). A lock pins published names. Omit `sdk.operations` and `type_names` when you use one. You can add new methods with `sdk.extra_spec`.
 
 ## Infrastructure targets
 

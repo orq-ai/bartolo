@@ -233,9 +233,6 @@ func (c *Config) Check() error {
 			continue
 		}
 		p := c.Languages.PackageConfig(lang)
-		if p.Lock != "" && c.ExtraSpec != "" {
-			return fmt.Errorf("sdk.languages.%s: a lock pins the published API, omit sdk.extra_spec", lang)
-		}
 		if err := p.checkPackage(lang); err != nil {
 			return fmt.Errorf("sdk.languages.%s: %w", lang, err)
 		}

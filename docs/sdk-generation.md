@@ -167,7 +167,12 @@ and the [Shelf schema](../website/public/openapi.yaml). Existing operations,
 path parameters and components cannot be overridden. The same generator
 handles new and existing methods, including transport, authentication,
 types and validation. Include the extra operation IDs in `sdk.operations`
-when using that allowlist. Migration locks are incompatible with fragments.
+when using that allowlist.
+
+For a [locked TypeScript or Python package](sdk-packages.md#evolve-a-locked-client),
+keep the upstream schema and naming profile together. Generation adds the
+fragment's methods alongside the published ones. Run `sdk update-lock` on
+the upstream revisions alone.
 
 For one-off builds use `bartolo sdk generate openapi.yaml --extra-spec extra.yaml`.
 Pass the flag explicitly to `sdk model` or `sdk diff` for inspection. A diff

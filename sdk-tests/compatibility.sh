@@ -166,7 +166,9 @@ fi
 echo "Public declarations and mocked requests match the installed $version packages."
 
 # Keep the release comparison independent of the schema extension. Exercise
-# new methods on existing classes, a nested group and a new root group.
+# both direct changes to the published schema and separate SDK-only methods.
+# Update the naming profile from the upstream revisions alone. Generation
+# must pick up the configured extra_spec with both the old and new profiles.
 cd "$work"
 python3 "$repo/sdk-tests/extend_schema.py"
 ./bartolo sdk generate extended.yaml
@@ -184,4 +186,4 @@ typescript/node_modules/.bin/tsc -p typescript/tsconfig.json --noEmitOnError --n
 typescript/node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmitOnError additions.ts
 node additions.js
 PYTHONPATH="$PWD/python/src" ../candidate/python/bin/python additions.py
-echo "Validated new models, constraints, query parameters, typed errors and four additional operations."
+echo "Validated new models, constraints, query parameters, typed errors and four additional operations (two from sdk.extra_spec)."

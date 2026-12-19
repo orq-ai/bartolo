@@ -45,6 +45,6 @@ Publication is manual. The workflow only checks the build and needs no Cloudflar
 
 [wrangler.jsonc](wrangler.jsonc) configures a static Worker named `bartolo-website` with the custom domain `withbartolo.dev`. Before the first deployment, confirm that you are in the Cloudflare account that owns the zone and check the existing DNS records and routes for this hostname. Deploying applies the domain configuration.
 
-When ready to publish, authenticate with `npm exec -- wrangler login`, confirm the account with `npm exec -- wrangler whoami`, and run `npm run deploy` from `website/`. This rebuilds the site before uploading it. Verify `/`, `/docs/quickstart/`, `/search.json`, and the two sample downloads on the public domain.
+When ready to publish, authenticate with `npm exec -- wrangler login`, confirm the account with `npm exec -- wrangler whoami`, and run `npm run deploy` from `website/`. This rebuilds the site before uploading it. Verify `/`, `/docs/quickstart/` and `/search.json` on the public domain. Check that `openapi.yaml`, `extra.yaml`, `managed.yaml`, `unions.yaml` and `shelf.mjs` download with their original file names.
 
 See Cloudflare’s [static assets guide](https://developers.cloudflare.com/workers/static-assets/get-started/) and [custom domain documentation](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/).
