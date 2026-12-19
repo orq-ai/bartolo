@@ -50,7 +50,7 @@ import { outputRows, outputs } from "../lib/site";
     .example-tabs { padding-inline: 8px; }
     .tab-row { column-gap: 0; }
     .example-tabs button { flex: 0 0 22%; flex-wrap: nowrap; justify-content: center; font-size: 13px; }
-    .tab-row:last-child button { flex-basis: 32%; }
+    .tab-row:last-child button:nth-last-child(-n + 3) { flex-basis: 32%; }
   }
   @media (max-width: 470px) {
     .endpoint .text-link { flex-basis: 100%; }

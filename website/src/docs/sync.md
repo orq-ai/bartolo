@@ -2,7 +2,7 @@
 title: "Regenerate a project"
 description: "Refresh generated files after a schema change, a configuration edit, or a Bartolo upgrade."
 group: "Customize"
-order: 35
+order: 37
 label: "Regeneration"
 ---
 
@@ -14,6 +14,8 @@ label: "Regeneration"
 | Regenerate from the saved path and refresh scaffolding | `bartolo sync` |
 | Move the schema and refresh scaffolding | `bartolo sync specs/api.yaml` |
 | Regenerate one SDK only | `bartolo sdk generate openapi.yaml --language go` |
+| Regenerate only a provider | `bartolo terraform generate managed.yaml --name shelf` |
+| Regenerate only an operator | `bartolo operator generate managed.yaml --name shelf` |
 
 `sync` requires a project file. If no schema has been recorded and you supply no path, it refreshes the scaffold only. After a successful project generation, `last_spec_path` points to the selected schema.
 
@@ -24,6 +26,9 @@ label: "Regeneration"
 - **Project documentation** goes to `README.md` on first generation if the file is absent. If it already exists, Bartolo writes `README.generated.md` and leaves `README.md` intact. It also rewrites `examples/README.md`.
 - **The scaffold** includes `cmd/<app_name>/main.go`. A sync can replace this entry point. Register handwritten code in [cli/custom/register.go](/docs/custom-code/) instead.
 - **SDK code** goes into each configured output directory. Put handwritten helpers in separate files. Bartolo preserves compatible user-owned package manifests and `tsconfig.json` after initial creation. Manage their versions and dependencies in your release process.
+
+- **Extra SDK calls** live in the file referenced by `sdk.extra_spec`. Commit it alongside your schema. Keep handwritten functions in separate files. The [Dart](/docs/dart/) and [Elixir](/docs/elixir/) package entry points are preserved.
+- **Infrastructure** uses standalone modules. Keep extensions in `custom.go`, dependencies in `go.mod` and operator image changes in `Dockerfile`. Treat the generated CRDs, Deployment and RBAC as generated output. Maintain environment-specific patches separately. Review obsolete files and plan state or CRD migrations before removing a resource.
 
 ## Review a change
 

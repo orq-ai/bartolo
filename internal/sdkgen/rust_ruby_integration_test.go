@@ -31,6 +31,7 @@ func TestRustRubyConsumers(t *testing.T) {
 		{"widgets", fixture},
 		{"formats", "testdata/formats.yaml"},
 		{"forms", "../../sdk-tests/options.yaml"},
+		{"shelf", "../../website/public/openapi.yaml"},
 		{"orq", "../../testdata/orq/openapi.json"},
 	}
 	if spec := os.Getenv("BARTOLO_SDK_SPEC"); spec != "" {
@@ -59,7 +60,10 @@ func TestRustRubyConsumers(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
-			if tc.name == "widgets" || tc.name == "unions" {
+			if tc.name == "shelf" {
+				cfg.ExtraSpec = "../../website/public/extra.yaml"
+			}
+			if tc.name == "widgets" || tc.name == "unions" || tc.name == "shelf" {
 				cfg.Languages.Go = &GoConfig{Module: "example.com/" + tc.name, Output: filepath.Join(dir, "go")}
 			}
 			cfg.Languages.Rust.Output = filepath.Join(dir, "rust")

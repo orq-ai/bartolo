@@ -5,13 +5,14 @@ import json
 from pathlib import Path
 
 src = Path("openapi.yaml").read_text()
-ops = []
+native_ops, extra_ops = [], []
 for group, name in (
     ("agents", "status"),
     ("agents.responses", "status"),
     ("agents.revisions", "get"),
     ("history", "get"),
 ):
+    ops = extra_ops if group in ("agents", "agents.revisions") else native_ops
     ops.append(f"""  /v2/{group}/{name}:
     get:
       operationId: {group}_{name}
@@ -67,7 +68,8 @@ invoke = invoke.replace(
     props, props + '                  delivery_receipt: {$ref: "#/components/schemas/DeliveryOptions"}\n', 1
 )
 src = before + "\n  /v2/deployments/invoke:\n" + invoke
-extended = src.replace("\npaths:\n", "\npaths:\n" + "".join(ops), 1)
+extended = src.replace("\npaths:\n", "\npaths:\n" + "".join(native_ops), 1)
+Path("extra.yaml").write_text("paths:\n" + "".join(extra_ops))
 Path("extended.yaml").write_text(extended)
 
 # Change the HTTP layout on a published method in a second revision.
@@ -119,6 +121,7 @@ Path("expanded.yaml").write_text(expanded)
 
 config = Path(".bartolo.json")
 data = json.loads(config.read_text())
+data["sdk"]["extra_spec"] = "extra.yaml"
 for lang in ("typescript", "python"):
     data["sdk"]["languages"][lang]["strict_validation"] = True
 config.write_text(json.dumps(data))

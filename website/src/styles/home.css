@@ -116,5 +116,5 @@
   .formats { gap: 16px; }
   .format-row { column-gap: 0; }
   .formats a { flex-basis: 21%; }
-  .format-row:last-child a { flex-basis: 32%; }
+  .format-row:last-child a:nth-last-child(-n + 3) { flex-basis: 32%; }
 }

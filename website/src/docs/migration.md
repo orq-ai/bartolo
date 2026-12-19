@@ -2,7 +2,7 @@
 title: "Migrate a published SDK"
 description: "Preserve the public names and call signatures of a supported TypeScript or Python SDK while moving generation to Bartolo."
 group: "Customize"
-order: 36
+order: 38
 label: "SDK migration"
 ---
 
@@ -36,6 +36,8 @@ bartolo sdk generate reference/node/openapi.yaml \
 ```
 
 For Python use `--language python`, the matching schema, and `--lock locks/python`. Leave out `sdk.operations` and `type_names` when a lock is configured. The profile already fixes the package identity and published methods.
+
+You can [add SDK-only methods](/docs/custom-code/#extend-sdks) with `sdk.extra_spec` or `--extra-spec extra.yaml` while generating from a locked profile. Use the original upstream schemas for `sdk lock` and `sdk update-lock`. Keep the extra methods in the local fragment and test them alongside the published calls.
 
 Locked TypeScript clients expose Zod schemas. Python clients expose Pydantic models. To enforce tighter model constraints, evaluate `strict_validation: true` in the relevant language block against existing customer payloads first.
 

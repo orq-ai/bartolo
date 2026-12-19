@@ -1,4 +1,4 @@
-# PHP, Java, Kotlin, C#, Unity and Swift SDKs
+# PHP, Java, Kotlin, C#, Unity, Swift, Dart and Elixir SDKs
 
 Each target consumes the same OpenAPI model. Bartolo writes the public
 types, operation signatures, validation rules and HTTP implementation
@@ -17,7 +17,7 @@ go install .
 mkdir shelf-example
 cd shelf-example
 cp ../website/public/openapi.yaml .
-bartolo init shelf --sdk-languages php,java,kotlin,csharp,unity,swift
+bartolo init shelf --sdk-languages php,java,kotlin,csharp,unity,swift,dart,elixir
 bartolo generate openapi.yaml
 ```
 
@@ -33,6 +33,8 @@ a complete consumer and the build steps for that platform.
 | [C#](https://withbartolo.dev/docs/csharp/) | `csharp` | `shelf-sdk` | `ShelfSdk` | `Sdk.csproj` and `Generated/*.cs` for NuGet |
 | [Unity](https://withbartolo.dev/docs/unity/) | `unity` | `com.shelf.sdk` | `ShelfSdk` | UPM package, runtime assembly and stable `.meta` files |
 | [Swift](https://withbartolo.dev/docs/swift/) | `swift` | `shelf-sdk` | `ShelfSdk` | SwiftPM library with a bundled schema resource |
+| [Dart](https://withbartolo.dev/docs/dart/) | `dart` | `shelf_sdk` | Package name | Pub library with `package:http` |
+| [Elixir](https://withbartolo.dev/docs/elixir/) | `elixir` | `shelf_sdk` | `ShelfSdk` | Mix library with Req and Jason |
 
 Each target defaults to `sdk/<id>`. Use a separate directory for each.
 For a project with an existing `.bartolo.json`, edit `sdk.languages`
@@ -61,14 +63,16 @@ different from its import name and expose just two operations.
         "type_names": { "#/components/schemas/Book": "BookRecord" }
       },
       "unity": { "package": "com.example.shelf", "namespace": "Example.Shelf" },
-      "swift": { "package": "shelf", "namespace": "ShelfKit", "retries": 0 }
+      "swift": { "package": "shelf", "namespace": "ShelfKit", "retries": 0 },
+      "dart": { "package": "shelf_api" },
+      "elixir": { "package": "shelf_api", "namespace": "Example.Shelf" }
     }
   }
 }
 ```
 
 Use `--package`, `--namespace`, `--client-name` and `--output` with one
-selected language for a one-off override. The project file stays unchanged.
+selected language for a one-off override. Omit `--namespace` for Dart. The project file stays unchanged.
 Pin the SDK name of a type using the origin printed by `bartolo sdk model`.
 A target-specific operation extension such as `x-sdk-swift: { name: find }`
 wins over the shared `x-sdk-name`. Use `group` for nested services and
@@ -97,6 +101,15 @@ wins over the shared `x-sdk-name`. Use `group` for nested services and
   `schema.json` in the target resources. The generated package requires
   Swift 5.9+ and declares macOS 12, iOS 15, tvOS 15 and watchOS 8.
 
+- **Dart** uses `dart pub get` and `dart analyze` from the package root.
+  Keep extensions in separate files and export them from `lib/<package>.dart`.
+  Clients accept an injected `http.Client`, credential callback, per-call
+  timeout and abort signal. Unions have sealed variants.
+- **Elixir** uses `mix deps.get` and `mix compile --warnings-as-errors`.
+  Keep helpers in `lib/<package>.ex` or their own modules. Requests return
+  result tuples. Enumerate streams on the process that initiated the call.
+  Unions have a `variant` atom and typed `value`.
+
 The initial package version is `0.1.0` unless `version` is configured.
 Later changes to package metadata and dependencies belong in your manifest.
 Bartolo checks the literal package identity and preserves compatible
@@ -107,7 +120,7 @@ a namespace or building a release. Regeneration leaves unrelated files in place.
 
 ## Union behavior
 
-All eleven targets exercise [the same fixture](../internal/sdkgen/testdata/unions.yaml)
+All 13 SDK targets exercise [the same fixture](../internal/sdkgen/testdata/unions.yaml)
 and [HTTP contract](../internal/sdkgen/packages_integration_test.go).
 Each consumer sends a dog, decodes a cat returned under a second tag, and
 receives a future tag that it must keep as raw data. The test also covers
@@ -136,11 +149,12 @@ Bartolo reports the offending schema location before writing SDK files.
 
 Use `make test-sdk-consumers SDK_LANGUAGES=java` for one target or
 `make test-sdk-consumers 'SDK_LANGUAGES=csharp|unity'` for a subset.
-Omit `SDK_LANGUAGES` to run the six suites together. CI runs them as separate
+Omit `SDK_LANGUAGES` to run the eight suites together. CI runs them as separate
 jobs. Install PHP 8.2+ with cURL and Composer 2, JDK 17 with Maven 3.9+,
-the .NET 10 SDK for the test applications, and Swift 5.9+ as needed.
+the .NET 10 SDK for the test applications, Swift 5.9+, Dart, and Elixir with Hex and Rebar as needed.
 
-Each job compiles or loads a package, runs the Shelf sample, exercises
+Each job compiles or loads a package, runs the Shelf sample with its
+[extra operation](../website/public/extra.yaml), exercises
 loopback HTTP requests and builds the checksum-pinned Orq preview from
 [releases.json](../sdk-tests/releases.json). Unity tests download and verify
 the actual UPM Newtonsoft.Json assembly and compile the generated sources

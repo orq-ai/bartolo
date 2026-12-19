@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"github.com/orq-ai/bartolo/internal/sdkmodel"
+	"github.com/orq-ai/bartolo/internal/spec"
 )
 
-func renderTargets(t *testing.T, cfg *Config, spec string) []*Plan {
+func renderTargets(t *testing.T, cfg *Config, data string) []*Plan {
 	t.Helper()
-	doc, err := sdkmodel.Load([]byte(spec))
+	doc, err := spec.LoadSDK([]byte(data), cfg.ExtraSpec)
 	if err != nil {
 		t.Fatal(err)
 	}

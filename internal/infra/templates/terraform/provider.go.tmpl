@@ -1,0 +1,98 @@
+package main
+
+import (
+	"MODULE/internal/remote"
+	"cmp"
+	"context"
+	"flag"
+	"fmt"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"net/http"
+	"os"
+)
+
+// Set with -ldflags "-X main.version=..." in release builds.
+var version = "dev"
+
+func main() {
+	debug := flag.Bool("debug", false, "Run with a debugger attached")
+	flag.Parse()
+	if err := providerserver.Serve(context.Background(), New, providerserver.ServeOpts{
+		Address: providerAddress, Debug: *debug,
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+type Extensions struct {
+	Resources   []func() resource.Resource
+	DataSources []func() datasource.DataSource
+	Transport   http.RoundTripper
+}
+
+type serviceProvider struct{ ext Extensions }
+
+func New() provider.Provider {
+	p := &serviceProvider{}
+	customize(&p.ext)
+	return p
+}
+
+func (p *serviceProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
+	resp.TypeName = definition.Name
+	resp.Version = version
+}
+func (p *serviceProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
+	resp.Schema = schema.Schema{Description: "Manage " + definition.Name + " API resources.", Attributes: map[string]schema.Attribute{
+		"base_url": schema.StringAttribute{Optional: true, Description: "API base URL. Defaults to " + definition.EnvPrefix + "_BASE_URL, then the OpenAPI server."},
+		"api_key":  schema.StringAttribute{Optional: true, Sensitive: true, Description: "API credential. Prefer the " + definition.KeyEnv + " environment variable."},
+	}}
+}
+
+func (p *serviceProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
+	var cfg struct {
+		URL types.String `tfsdk:"base_url"`
+		Key types.String `tfsdk:"api_key"`
+	}
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if cfg.URL.IsUnknown() || cfg.Key.IsUnknown() {
+		resp.Diagnostics.AddError("Unresolved provider settings", "The API endpoint and credentials must be known before configuring this provider.")
+		return
+	}
+	url := cmp.Or(cfg.URL.ValueString(), os.Getenv(definition.EnvPrefix+"_BASE_URL"), definition.Server)
+	key := cmp.Or(cfg.Key.ValueString(), os.Getenv(definition.KeyEnv))
+	client, err := remote.NewClient(url, key, "terraform-provider-"+definition.Name+"/"+version, p.ext.Transport)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid provider configuration", err.Error())
+		return
+	}
+	resp.DataSourceData = client
+	resp.ResourceData = client
+}
+
+func (p *serviceProvider) Resources(context.Context) []func() resource.Resource {
+	var out []func() resource.Resource
+	for _, r := range definition.Resources {
+		if r.Managed() {
+			out = append(out, func() resource.Resource { return &managed{def: r} })
+		}
+	}
+	return append(out, p.ext.Resources...)
+}
+
+func (p *serviceProvider) DataSources(context.Context) []func() datasource.DataSource {
+	var out []func() datasource.DataSource
+	for _, r := range definition.Resources {
+		out = append(out, func() datasource.DataSource { return &lookup{def: r} })
+	}
+	return append(out, p.ext.DataSources...)
+}

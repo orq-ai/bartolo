@@ -1,0 +1,13 @@
+paths:
+  /featured:
+    get:
+      operationId: featuredBook
+      x-sdk-group: books
+      x-sdk-name: featured
+      summary: Get the featured book
+      responses:
+        "200":
+          description: The featured book
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }

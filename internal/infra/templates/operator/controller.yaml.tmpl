@@ -1,0 +1,78 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: APP_NAME
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: APP_NAME
+rules:
+  - apiGroups: [API_GROUP]
+    resources: API_RESOURCES
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: [API_GROUP]
+    resources: API_SUBRESOURCES
+    verbs: ["get", "patch", "update"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create", "get", "update"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: APP_NAME
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: APP_NAME
+subjects:
+  - kind: ServiceAccount
+    name: APP_NAME
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: APP_NAME
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: APP_NAME}
+  template:
+    metadata:
+      labels: {app: APP_NAME}
+    spec:
+      serviceAccountName: APP_NAME
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: manager
+          image: localhost/APP_NAME:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: WATCH_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CREDENTIAL_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: APP_NAME-credentials
+                  key: api-key
+                  optional: OPTIONAL_TOKEN
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8081}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8081}

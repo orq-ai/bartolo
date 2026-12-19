@@ -1,0 +1,260 @@
+package main
+
+import (
+	"MODULE/internal/remote"
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"strconv"
+	"strings"
+)
+
+func tfType(s remote.Shape) attr.Type {
+	switch s.Kind {
+	case "integer":
+		return types.Int64Type
+	case "number":
+		return types.Float64Type
+	case "boolean":
+		return types.BoolType
+	case "array":
+		return types.ListType{ElemType: tfType(*s.Items)}
+	case "map":
+		return types.MapType{ElemType: tfType(*s.Items)}
+	case "object":
+		if len(s.Names) > 0 {
+			return types.ObjectType{AttrTypes: objectTypes(s)}
+		}
+	}
+	return types.StringType
+}
+
+func objectTypes(s remote.Shape) map[string]attr.Type {
+	m := map[string]attr.Type{}
+	for wire, key := range s.Names {
+		m[key] = tfType(s.Properties[wire])
+	}
+	return m
+}
+
+// Unknown values are deferred until apply, including those inside collections.
+func fromTF(s remote.Shape, v attr.Value) (any, bool, error) {
+	if v == nil || v.IsNull() {
+		return nil, true, nil
+	}
+	if v.IsUnknown() {
+		return nil, false, nil
+	}
+	switch x := v.(type) {
+	case types.String:
+		if s.Kind == "string" {
+			return x.ValueString(), true, nil
+		}
+		var data any
+		if !json.Valid([]byte(x.ValueString())) {
+			return nil, true, fmt.Errorf("expected valid JSON")
+		}
+		dec := json.NewDecoder(strings.NewReader(x.ValueString()))
+		dec.UseNumber()
+		err := dec.Decode(&data)
+		return data, true, err
+	case types.Int64:
+		return x.ValueInt64(), true, nil
+	case types.Float64:
+		return x.ValueFloat64(), true, nil
+	case types.Bool:
+		return x.ValueBool(), true, nil
+	case types.List:
+		out := make([]any, len(x.Elements()))
+		for i, val := range x.Elements() {
+			item, known, err := fromTF(*s.Items, val)
+			if err != nil || !known {
+				return nil, known, err
+			}
+			out[i] = item
+		}
+		return out, true, nil
+	case types.Map:
+		out := map[string]any{}
+		for k, val := range x.Elements() {
+			item, known, err := fromTF(*s.Items, val)
+			if err != nil || !known {
+				return nil, known, err
+			}
+			out[k] = item
+		}
+		return out, true, nil
+	case types.Object:
+		out := map[string]any{}
+		fields := x.Attributes()
+		for wire, key := range s.Names {
+			item, known, err := fromTF(s.Properties[wire], fields[key])
+			if err != nil || !known {
+				return nil, known, err
+			}
+			if item != nil {
+				out[wire] = item
+			}
+		}
+		return out, true, nil
+	}
+	return nil, true, fmt.Errorf("unsupported Terraform type")
+}
+
+func toTF(ctx context.Context, s remote.Shape, v any) (attr.Value, error) {
+	if v == nil {
+		return tfType(s).ValueFromTerraform(ctx, tftypes.NewValue(tfType(s).TerraformType(ctx), nil))
+	}
+	switch s.Kind {
+	case "string":
+		if x, ok := v.(string); ok {
+			return types.StringValue(x), nil
+		}
+	case "integer":
+		if x, err := strconv.ParseInt(fmt.Sprint(v), 10, 64); err == nil {
+			return types.Int64Value(x), nil
+		}
+	case "number":
+		if x, err := strconv.ParseFloat(fmt.Sprint(v), 64); err == nil {
+			return types.Float64Value(x), nil
+		}
+	case "boolean":
+		if x, ok := v.(bool); ok {
+			return types.BoolValue(x), nil
+		}
+	case "array":
+		if items, ok := v.([]any); ok {
+			out := make([]attr.Value, len(items))
+			for i, x := range items {
+				child, err := toTF(ctx, *s.Items, x)
+				if err != nil {
+					return nil, err
+				}
+				out[i] = child
+			}
+			result, d := types.ListValue(tfType(*s.Items), out)
+			if !d.HasError() {
+				return result, nil
+			}
+		}
+	case "map":
+		if fields, ok := v.(map[string]any); ok {
+			out := map[string]attr.Value{}
+			for k, x := range fields {
+				child, err := toTF(ctx, *s.Items, x)
+				if err != nil {
+					return nil, err
+				}
+				out[k] = child
+			}
+			result, d := types.MapValue(tfType(*s.Items), out)
+			if !d.HasError() {
+				return result, nil
+			}
+		}
+	case "object":
+		if len(s.Names) > 0 {
+			fields, ok := v.(map[string]any)
+			if !ok {
+				break
+			}
+			out := map[string]attr.Value{}
+			for wire, key := range s.Names {
+				item, err := toTF(ctx, s.Properties[wire], fields[wire])
+				if err != nil {
+					return nil, err
+				}
+				out[key] = item
+			}
+			result, d := types.ObjectValue(objectTypes(s), out)
+			if !d.HasError() {
+				return result, nil
+			}
+			break
+		}
+		fallthrough
+	default:
+		data, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		return types.StringValue(string(data)), nil
+	}
+	return nil, fmt.Errorf("expected %s", s.Kind)
+}
+
+type readable interface {
+	Get(context.Context, any) diag.Diagnostics
+}
+
+func attrs(ctx context.Context, src readable, d *diag.Diagnostics) map[string]attr.Value {
+	var obj types.Object
+	d.Append(src.Get(ctx, &obj)...)
+	return obj.Attributes()
+}
+
+func input(r remote.Resource, values map[string]attr.Value, validate bool, d *diag.Diagnostics) map[string]any {
+	out := map[string]any{}
+	for _, f := range r.Fields {
+		if !f.Input {
+			continue
+		}
+		attrVal := values[f.Name]
+		if attrVal == nil || attrVal.IsNull() {
+			continue
+		}
+		v, known, err := fromTF(f.Shape, attrVal)
+		if !known {
+			continue
+		}
+		if err != nil || validate && !f.Shape.Valid(v) {
+			d.AddAttributeError(path.Root(f.Name), "Invalid "+f.Name, "Value does not match the OpenAPI type, constraints or union alternatives.")
+			continue
+		}
+		out[f.Wire] = v
+	}
+	return out
+}
+
+func idFrom(values map[string]attr.Value) string {
+	id, _ := values["id"].(types.String)
+	return id.ValueString()
+}
+
+// Store the API's actual values on refresh. Keep the user's JSON formatting
+// when semantically identical, and never copy omitted server defaults into an
+// unconfigured optional attribute.
+func refresh(ctx context.Context, r remote.Resource, state *tfsdk.State, id string, prior map[string]attr.Value, actual map[string]any, lookupOnly bool, d *diag.Diagnostics) {
+	d.Append(state.SetAttribute(ctx, path.Root("id"), id)...)
+	for _, f := range r.Fields {
+		if lookupOnly && !f.Output && !f.Parent {
+			continue
+		}
+		old := prior[f.Name]
+		val := old
+		if f.Output && (prior == nil || lookupOnly || !f.Input || f.Required || old != nil && !old.IsNull()) {
+			next := actual[f.Wire]
+			item, err := toTF(ctx, f.Shape, next)
+			if err != nil {
+				d.AddAttributeError(path.Root(f.Name), "Invalid API response", err.Error())
+				continue
+			}
+			val = item
+			if old != nil && !old.IsUnknown() && !old.IsNull() {
+				previous, ok, err := fromTF(f.Shape, old)
+				if err == nil && ok && f.Shape.Matches(previous, next) {
+					val = old
+				}
+			}
+		}
+		if val != nil {
+			d.Append(state.SetAttribute(ctx, path.Root(f.Name), val)...)
+		}
+	}
+}

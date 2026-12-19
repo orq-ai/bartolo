@@ -1,11 +1,13 @@
-// Optional local API for the Bartolo quickstart. Run with Node.js 20 or newer.
+// Optional, in-memory API for the Bartolo guides. Run with Node.js 20 or newer.
 import { createServer } from "node:http";
 
-const books = [{ id: "42", title: "The Left Hand of Darkness" }];
+const books = new Map([["42", { id: "42", title: "The Left Hand of Darkness" }]]);
+const requests = new Map();
+let next = 43;
 const server = createServer(async (req, res) => {
   function reply(status, body) {
     res.writeHead(status, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(body) + "\n");
+    res.end(body === undefined ? undefined : JSON.stringify(body) + "\n");
   }
 
   let url;
@@ -20,27 +22,35 @@ const server = createServer(async (req, res) => {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
       return reply(400, { error: "Use a limit between 1 and 100" });
     }
-    return reply(200, books.slice(0, limit));
+    return reply(200, Array.from(books.values()).slice(0, limit));
   }
-  if (req.method === "POST" && pathname === "/books") {
+  const id = /^\/books\/(\d+)$/.exec(pathname)?.[1];
+  const book = pathname === "/featured" ? books.values().next().value : books.get(id);
+  if (req.method === "GET" && book) return reply(200, book);
+  if (req.method === "DELETE" && id && books.delete(id)) return reply(204);
+  const create = req.method === "POST" && pathname === "/books";
+  if (create || (req.method === "PATCH" && id && book)) {
     let payload = "";
     try {
       for await (const chunk of req.setEncoding("utf8")) {
         payload += chunk;
         if (payload.length > 16384) return reply(413, { error: "Body too large" });
       }
-      const { title } = JSON.parse(payload);
-      if (typeof title !== "string") return reply(400, { error: "Missing title" });
-      const book = { id: String(42 + books.length), title };
-      books.push(book);
-      return reply(201, book);
+      const fields = JSON.parse(payload);
+      if (typeof fields?.title !== "string" || !fields.title) return reply(400, { error: "Missing title" });
+      const key = create && req.headers["idempotency-key"];
+      if (key && requests.has(key)) return reply(201, requests.get(key));
+      const result = create ? { id: String(next++) } : { ...book };
+      for (const field of ["title", "edition", "tags", "details", "access"]) {
+        if (fields[field] === null) delete result[field];
+        else if (fields[field] !== undefined) result[field] = fields[field];
+      }
+      books.set(result.id, result);
+      if (key) requests.set(key, result);
+      return reply(create ? 201 : 200, result);
     } catch {
       return reply(400, { error: "Invalid JSON" });
     }
-  }
-  if (req.method === "GET") {
-    const book = books.find(({ id }) => pathname === `/books/${id}`);
-    if (book) return reply(200, book);
   }
   reply(404, { error: "Not found" });
 });

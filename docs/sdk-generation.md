@@ -1,7 +1,7 @@
 # SDK generation plan
 
 Bartolo generates [Go](go-sdk.md), [TypeScript and Python](sdk-packages.md),
-[Rust](rust-sdk.md), [Ruby](ruby-sdk.md), [PHP, Java, Kotlin, C#, Unity and Swift](sdk-targets.md) clients. For the Orq replacement workflow, start with
+[Rust](rust-sdk.md), [Ruby](ruby-sdk.md), [PHP, Java, Kotlin, C#, Unity, Swift, Dart and Elixir](sdk-targets.md) clients. For the Orq replacement workflow, start with
 [migrating a published SDK](sdk-packages.md#migrate-a-published-sdk).
 
 ```sh
@@ -18,6 +18,8 @@ bartolo sdk generate openapi.yaml --language kotlin --package acme-sdk-kotlin --
 bartolo sdk generate openapi.yaml --language csharp --package Acme.Sdk --namespace AcmeSdk
 bartolo sdk generate openapi.yaml --language unity --package com.acme.sdk --namespace AcmeSdk
 bartolo sdk generate openapi.yaml --language swift --package acme-sdk --namespace AcmeSdk
+bartolo sdk generate openapi.yaml --language dart --package acme_sdk
+bartolo sdk generate openapi.yaml --language elixir --package acme_sdk --namespace AcmeSdk
 ```
 
 The same OpenAPI schema drives the CLI, MCP server and SDK. The first SDK
@@ -35,7 +37,7 @@ clients with `@orq-ai/node` and `orq-ai-sdk` version `4.19.18`.
 
 | Decision | Choice |
 | --- | --- |
-| Targets | All eleven SDK targets use the shared model. |
+| Targets | All 13 SDK targets use the shared model. [Infrastructure generators](infrastructure.md) use the same operations with explicit resource mappings. |
 | Speakeasy compatibility | An optional TypeScript or Python naming profile preserves imports, public names and argument layouts. |
 | Response validation | TypeScript uses built-in checks or Zod for migrated clients. Python uses Pydantic. Go generates JSON codecs. The other targets validate against a schema packaged with the client. |
 | Annotations | `x-sdk-*` first, `x-speakeasy-*` as fallback. |
@@ -68,15 +70,17 @@ language keys fail validation.
       "kotlin": { "package": "orq-sdk-kotlin", "namespace": "ai.orq.sdk.kotlin" },
       "csharp": { "package": "Orq.Sdk", "namespace": "OrqSdk" },
       "unity": { "package": "com.orq.sdk", "namespace": "OrqSdk" },
-      "swift": { "package": "orq-sdk", "namespace": "OrqSdk" }
+      "swift": { "package": "orq-sdk", "namespace": "OrqSdk" },
+      "dart": { "package": "orq_sdk" },
+      "elixir": { "package": "orq_sdk", "namespace": "OrqSdk" }
     }
   }
 }
 ```
 
 This example generates new clients with native signatures. Use
-`bartolo init orq --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift`
-to enable all targets. Each successful
+`bartolo init orq --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift,dart,elixir`
+to enable CLI, MCP and all SDKs. Each successful
 `generate` or `sync` migrates a legacy `targets` list to blocks and preserves
 the settings of enabled targets. If the list omits a configured block,
 Bartolo stops before writing. Add the target to the list or remove the block.
@@ -120,6 +124,8 @@ x-sdk-kotlin: { name: listAll }
 x-sdk-csharp: { name: listAll }
 x-sdk-unity: { name: listAll }
 x-sdk-swift: { name: listAll }
+x-sdk-dart: { name: listAll }
+x-sdk-elixir: { name: list_all }
 ```
 
 Two schema conversion commands are proposed for a later phase.
@@ -153,7 +159,32 @@ access to a previous SDK or generator.
 The [migration guide](sdk-packages.md#migrate-a-published-sdk) describes
 the supported profile and the release comparison.
 
+## Additional SDK operations
+
+Set `sdk.extra_spec` to a local YAML or JSON file that adds `paths` and
+optional `components` before resolving SDK references. See [extra.yaml](../website/public/extra.yaml)
+and the [Shelf schema](../website/public/openapi.yaml). Existing operations,
+path parameters and components cannot be overridden. The same generator
+handles new and existing methods, including transport, authentication,
+types and validation. Include the extra operation IDs in `sdk.operations`
+when using that allowlist.
+
+For a [locked TypeScript or Python package](sdk-packages.md#evolve-a-locked-client),
+keep the upstream schema and naming profile together. Generation adds the
+fragment's methods alongside the published ones. Run `sdk update-lock` on
+the upstream revisions alone.
+
+For one-off builds use `bartolo sdk generate openapi.yaml --extra-spec extra.yaml`.
+Pass the flag explicitly to `sdk model` or `sdk diff` for inspection. A diff
+applies a single fragment to both documents. CLI, MCP, Terraform and Kubernetes
+continue to read only the base document.
+
 ## Hand-written code
+
+Dart extensions and Elixir helper modules can live next to generated code.
+The Dart library entry point and the root Elixir module are preserved.
+See [tested examples](https://withbartolo.dev/docs/custom-code/#extend-sdks).
+
 
 For Go, Bartolo owns a fixed set of `*.gen.go` files, each marked with a
 header. It creates a module when necessary and preserves a matching `go.mod`.
@@ -190,7 +221,9 @@ and `lib/<gem>/generated/` respectively. Ruby signatures live in `sig/`.
 7. **PHP, Java, Kotlin, C#, Unity and Swift** (implemented). Java and Kotlin
    share transport code and ship independently. The .NET and Unity packages
    share C# sources. PHP and Swift use native libraries for HTTP and JSON.
-8. **Release** (planned). Each SDK repository gets the schema-sync workflow the MCP
+8. **Dart and Elixir** (implemented). Pub and Mix packages share the
+   schema and support tagged unions, streams and SDK-only methods.
+9. **Release** (planned). Each SDK repository gets the schema-sync workflow the MCP
    repository uses, plus the breaking-change diff as a version guard.
    Prereleases use a `staging` branch regenerated from the prerelease schema.
 

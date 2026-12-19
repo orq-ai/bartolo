@@ -1,18 +1,19 @@
 ---
 import { Icon } from "astro-icon/components";
-import { outputs, sdkLanguages } from "../lib/site";
+import { infrastructure, outputs, sdkLanguages } from "../lib/site";
 const init = "bartolo init shelf --targets cli,mcp,sdk --sdk-languages " + sdkLanguages.map(({ path }) => path).join(",");
 ---
 <div class="builder">
   <fieldset>
     <legend>Generate for Shelf</legend>
-    {outputs.map(({path, label, icon}) => (
+    {[...outputs, ...infrastructure].map(({path, label, icon}) => (
       <label>
-        <input type="checkbox" value={path} checked />
+        <input type="checkbox" value={path} checked={path !== "terraform" && path !== "operator"} data-sdk={sdkLanguages.some((sdk) => sdk.path === path) ? "" : undefined} />
         <Icon name={icon} size={17} /> {label}
       </label>
     ))}
   </fieldset>
+  <p class="builder-schema">Download <a href="/openapi.yaml" download>openapi.yaml</a> to run this example.</p>
   <div class="builder-formats" role="group" aria-label="Preview as">
     <button type="button" aria-pressed="true" data-output="command">Terminal</button>
     <button type="button" aria-pressed="false" data-output="json">.bartolo.json</button>
@@ -29,13 +30,17 @@ const init = "bartolo init shelf --targets cli,mcp,sdk --sdk-languages " + sdkLa
     const warning = builder.querySelector<HTMLElement>(".builder-warning")!;
     const source = builder.querySelector<HTMLElement>(".builder-source")!;
     const code = source.querySelector("code")!;
+    const schema = builder.querySelector<HTMLAnchorElement>(".builder-schema a")!;
     let mode = "command";
 
     function update() {
       const selected = choices.filter((input) => input.checked).map((input) => input.value);
       source.hidden = !selected.length;
       warning.hidden = !!selected.length;
-      const languages = selected.filter((item) => item !== "cli" && item !== "mcp");
+      const languages = choices.filter((input) => input.checked && input.hasAttribute("data-sdk")).map((input) => input.value);
+      const filename = selected.includes("terraform") || selected.includes("operator") ? "managed.yaml" : "openapi.yaml";
+      schema.textContent = filename;
+      schema.href = "/" + filename;
       const targets = selected.filter((item) => !languages.includes(item));
       if (languages.length) targets.push("sdk");
       const init = ["bartolo init shelf", "--targets " + targets.join(",")];
@@ -47,7 +52,9 @@ const init = "bartolo init shelf --targets cli,mcp,sdk --sdk-languages " + sdkLa
         env_prefix: "SHELF",
         serialization_format: "json",
         api_key_env_var: "SHELF_API_KEY",
-        last_spec_path: "openapi.yaml",
+        last_spec_path: filename,
+        ...(selected.includes("terraform") && { terraform: {} }),
+        ...(selected.includes("operator") && { operator: {} }),
         ...(selected.includes("cli") && { cli: {} }),
         ...(selected.includes("mcp") && { mcp: {} }),
         ...(languages.length && {
@@ -60,7 +67,7 @@ const init = "bartolo init shelf --targets cli,mcp,sdk --sdk-languages " + sdkLa
         }),
       };
       code.textContent = mode === "command"
-        ? init.join(" \\\n  ") + "\nbartolo generate openapi.yaml"
+        ? init.join(" \\\n  ") + "\nbartolo generate " + filename
         : JSON.stringify(config, null, 2);
     }
 
@@ -80,6 +87,7 @@ const init = "bartolo init shelf --targets cli,mcp,sdk --sdk-languages " + sdkLa
   label { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 14px; }
   input { accent-color: var(--rust); width: 15px; height: 15px; margin: 0; }
   label:has(input:not(:checked)) { color: var(--muted); }
+  .builder .builder-schema { font-size: 14px; padding: 0 18px 16px; }
   .builder-formats { display: flex; gap: 15px; padding: 0 18px; background: var(--rail); border-block: 1px solid var(--rule); }
   .builder-formats button { font: 500 12px var(--mono); padding-block: 11px 9px; border-bottom: 2px solid transparent; color: var(--muted); }
   .builder-formats [aria-pressed=true] { border-color: var(--orange); color: var(--ink); }
@@ -94,7 +102,7 @@ const init = "bartolo init shelf --targets cli,mcp,sdk --sdk-languages " + sdkLa
     label { flex-basis: 33.333%; gap: 5px; font-size: 13px; }
     label :global(svg) { display: none; }
   }
-  @media (max-width: 360px) {
+  @media (max-width: 410px) {
     label { flex-basis: 50%; }
   }
 </style>

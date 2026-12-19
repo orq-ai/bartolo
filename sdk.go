@@ -9,6 +9,7 @@ import (
 	"github.com/orq-ai/bartolo/internal/sdkcompat"
 	"github.com/orq-ai/bartolo/internal/sdkgen"
 	"github.com/orq-ai/bartolo/internal/sdkmodel"
+	"github.com/orq-ai/bartolo/internal/spec"
 	"github.com/spf13/cobra"
 )
 
@@ -19,30 +20,32 @@ func sdkCommand() *cobra.Command {
 		Short: "Generate SDKs, inspect models and compare API versions",
 	}
 
-	sdk.AddCommand(&cobra.Command{
+	var modelExtra, diffExtra string
+	inspect := &cobra.Command{
 		Use:   "model <api-spec>",
 		Short: "Print the types and operations an SDK is generated from",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			model, err := loadSDKModel(args[0])
+			model, err := readSDKModel(args[0], modelExtra, sdkmodel.Options{})
 			if err != nil {
 				return err
 			}
 			model.Dump(cmd.OutOrStdout())
 			return nil
 		},
-	})
-
+	}
+	inspect.Flags().StringVar(&modelExtra, "extra-spec", "", "SDK-only OpenAPI fragment")
+	sdk.AddCommand(inspect)
 	diff := &cobra.Command{
 		Use:   "diff <old-api-spec> <new-api-spec>",
 		Short: "List what changes for SDK users between two specs",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			old, err := loadSDKModel(args[0])
+			old, err := readSDKModel(args[0], diffExtra, sdkmodel.Options{})
 			if err != nil {
 				return err
 			}
-			updated, err := loadSDKModel(args[1])
+			updated, err := readSDKModel(args[1], diffExtra, sdkmodel.Options{})
 			if err != nil {
 				return err
 			}
@@ -59,6 +62,7 @@ func sdkCommand() *cobra.Command {
 			return nil
 		},
 	}
+	diff.Flags().StringVar(&diffExtra, "extra-spec", "", "Apply this SDK-only OpenAPI fragment to both documents")
 	diff.Flags().Bool("fail-on-breaking", false, "Exit with an error when a change is breaking")
 	sdk.AddCommand(diff, sdkGenerateCommand(), sdkLockCommand(), sdkUpdateLockCommand())
 
@@ -78,11 +82,11 @@ func sdkUpdateLockCommand() *cobra.Command {
 				return fmt.Errorf("sdk update-lock requires --language, --lock and --output")
 			}
 			opts := sdkmodel.Options{PreserveShapes: true}
-			old, err := readSDKModel(args[0], opts)
+			old, err := readSDKModel(args[0], "", opts)
 			if err != nil {
 				return err
 			}
-			next, err := readSDKModel(args[1], opts)
+			next, err := readSDKModel(args[1], "", opts)
 			if err != nil {
 				return err
 			}
@@ -112,7 +116,7 @@ func sdkLockCommand() *cobra.Command {
 			if language == "" || from == "" || output == "" {
 				return fmt.Errorf("sdk lock requires --language, --from and --output")
 			}
-			model, err := readSDKModel(args[0], sdkmodel.Options{PreserveShapes: true})
+			model, err := readSDKModel(args[0], "", sdkmodel.Options{PreserveShapes: true})
 			if err != nil {
 				return err
 			}
@@ -130,16 +134,12 @@ func sdkLockCommand() *cobra.Command {
 	return cmd
 }
 
-func loadSDKModel(path string) (*sdkmodel.Model, error) {
-	return readSDKModel(path, sdkmodel.Options{})
-}
-
-func readSDKModel(path string, options sdkmodel.Options) (*sdkmodel.Model, error) {
+func readSDKModel(path, extra string, options sdkmodel.Options) (*sdkmodel.Model, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := sdkmodel.Load(data)
+	doc, err := spec.LoadSDK(data, extra)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -152,7 +152,7 @@ func readSDKModel(path string, options sdkmodel.Options) (*sdkmodel.Model, error
 
 // sdkGenerateCommand renders just the SDK without rewriting the project config.
 func sdkGenerateCommand() *cobra.Command {
-	var output, modulePath, pkg, language, clientName, namespace, lock string
+	var output, modulePath, pkg, language, clientName, namespace, lock, extra string
 	cmd := &cobra.Command{
 		Use:          "generate <api-spec>",
 		Short:        "Generate standalone SDKs without changing CLI or MCP output",
@@ -169,6 +169,9 @@ func sdkGenerateCommand() *cobra.Command {
 			}
 			if project.SDK == nil {
 				project.SDK = &sdkgen.Config{}
+			}
+			if extra != "" {
+				project.SDK.ExtraSpec = extra
 			}
 			if language != "" {
 				if err := project.SDK.Only(language); err != nil {
@@ -226,7 +229,7 @@ func sdkGenerateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			doc, err := sdkmodel.Load(data)
+			doc, err := spec.LoadSDK(data, project.SDK.ExtraSpec)
 			if err != nil {
 				return err
 			}
@@ -238,7 +241,7 @@ func sdkGenerateCommand() *cobra.Command {
 				return err
 			}
 			for _, plan := range plans {
-				label := map[string]string{"go": "Go", "typescript": "TypeScript", "python": "Python", "rust": "Rust", "ruby": "Ruby", "php": "PHP", "java": "Java", "kotlin": "Kotlin", "csharp": "C#", "unity": "Unity", "swift": "Swift"}[plan.Language]
+				label := map[string]string{"go": "Go", "typescript": "TypeScript", "python": "Python", "rust": "Rust", "ruby": "Ruby", "php": "PHP", "java": "Java", "kotlin": "Kotlin", "csharp": "C#", "unity": "Unity", "swift": "Swift", "dart": "Dart", "elixir": "Elixir"}[plan.Language]
 				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Generated %s SDK in %s\n", label, plan.Output); err != nil {
 					return err
 				}
@@ -246,11 +249,12 @@ func sdkGenerateCommand() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&extra, "extra-spec", "", "SDK-only OpenAPI fragment adding operations and components")
 	cmd.Flags().StringVar(&language, "language", "", "Generate one language ("+strings.Join(sdkmodel.Languages, ", ")+"). Defaults to configured languages or Go")
 	cmd.Flags().StringVar(&output, "output", "", "SDK directory (default sdk/<language>)")
 	cmd.Flags().StringVar(&modulePath, "module", "", "Go module path")
 	cmd.Flags().StringVar(&pkg, "package", "", "Package name for the selected language")
-	cmd.Flags().StringVar(&namespace, "namespace", "", "PHP or .NET namespace, Java or Kotlin package, or Swift module")
+	cmd.Flags().StringVar(&namespace, "namespace", "", "PHP or .NET namespace, Java or Kotlin package, Swift module, or Elixir namespace")
 	cmd.Flags().StringVar(&clientName, "client-name", "", "Name of the generated client")
 	cmd.Flags().StringVar(&lock, "lock", "", "Directory created by sdk lock for an existing SDK")
 	return cmd

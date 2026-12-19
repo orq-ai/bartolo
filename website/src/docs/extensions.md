@@ -2,7 +2,7 @@
 title: "OpenAPI extensions"
 description: "Give generated commands and methods names that fit your product while keeping the API routes and JSON keys intact."
 group: "Customize"
-order: 33
+order: 35
 label: "OpenAPI extensions"
 ---
 
@@ -63,6 +63,8 @@ x-sdk-kotlin: { name: listAll }
 x-sdk-csharp: { name: listAll }
 x-sdk-unity: { name: listAll }
 x-sdk-swift: { name: listAll }
+x-sdk-dart: { name: listAll }
+x-sdk-elixir: { name: list_all }
 ```
 
 `x-sdk-group` accepts a dotted path or a list. Language overrides accept `group`, `name`, and `ignore`. Use `x-sdk-name` on a field or parameter to adjust the SDK name without changing the wire key. Existing Speakeasy annotations are fallbacks when a matching `x-sdk-` annotation is absent.

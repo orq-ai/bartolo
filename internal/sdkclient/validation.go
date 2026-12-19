@@ -62,6 +62,7 @@ func ZodChecks(t *sdkmodel.Type) string {
 // the value they apply to, even inside arrays and maps.
 type rule struct {
 	Kind         string   `json:"kind"`
+	Branch       *int     `json:"branch,omitempty"`
 	Item         *rule    `json:"item,omitempty"`
 	Nullable     bool     `json:"nullable,omitempty"`
 	Min          *float64 `json:"min,omitempty"`
@@ -207,8 +208,11 @@ func (g *generator) typeCodec(t *sdkmodel.Type) map[string]any {
 		variants := make([]*rule, 0, len(t.Variants))
 		tags := map[string]*rule{}
 		var patterns []map[string]any
-		for _, v := range t.Variants {
+		for i, v := range t.Variants {
 			ref := g.codec(v.Type)
+			if g.Language == Dart || g.Language == Elixir {
+				ref.Branch = &i
+			}
 			variants = append(variants, ref)
 			for _, tag := range v.Tags {
 				tags[tag] = ref
@@ -218,7 +222,7 @@ func (g *generator) typeCodec(t *sdkmodel.Type) map[string]any {
 			}
 		}
 		union := map[string]any{"variants": variants}
-		if g.Language == PHP && t.SharedScalar() != nil {
+		if (g.Language == PHP || g.Language == Dart || g.Language == Elixir) && t.SharedScalar() != nil {
 			union["scalar"] = true
 		}
 		if t.OneOf {

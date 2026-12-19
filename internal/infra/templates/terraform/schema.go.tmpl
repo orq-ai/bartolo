@@ -1,0 +1,57 @@
+package main
+
+import (
+	"MODULE/internal/remote"
+	"github.com/hashicorp/terraform-plugin-framework/SURFACE/schema"
+	"slices"
+)
+
+func SURFACESchema(r remote.Resource) schema.Schema {
+	const lookupOnly = LOOKUP
+	attrs := map[string]schema.Attribute{"id": schema.StringAttribute{Required: lookupOnly, Computed: !lookupOnly, Description: "External resource identifier."}}
+	for _, f := range r.Fields {
+		if lookupOnly && !f.Output && !f.Parent {
+			continue
+		}
+		input := f.Parent || f.Input && !lookupOnly
+		attrs[f.Name] = SURFACEAttribute(f.Shape, input, f.Required && input, f.Sensitive, f.Description)
+	}
+	return schema.Schema{Description: "API " + r.Name + " by ID.", Attributes: attrs}
+}
+
+func SURFACEChildren(s remote.Shape, input bool) map[string]schema.Attribute {
+	attrs := map[string]schema.Attribute{}
+	for wire, key := range s.Names {
+		attrs[key] = SURFACEAttribute(s.Properties[wire], input, input && slices.Contains(s.Required, wire), false, "")
+	}
+	return attrs
+}
+
+func SURFACEAttribute(s remote.Shape, input, required, secret bool, description string) schema.Attribute {
+	switch s.Kind {
+	case "integer":
+		return schema.Int64Attribute{COMMON}
+	case "number":
+		return schema.Float64Attribute{COMMON}
+	case "boolean":
+		return schema.BoolAttribute{COMMON}
+	case "object":
+		if len(s.Names) > 0 {
+			return schema.SingleNestedAttribute{COMMON, Attributes: SURFACEChildren(s, input)}
+		}
+	case "array":
+		if len(s.Items.Names) > 0 {
+			return schema.ListNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input)}}
+		}
+		return schema.ListAttribute{COMMON, ElementType: tfType(*s.Items)}
+	case "map":
+		if len(s.Items.Names) > 0 {
+			return schema.MapNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input)}}
+		}
+		return schema.MapAttribute{COMMON, ElementType: tfType(*s.Items)}
+	}
+	if s.Kind != "string" {
+		description += " Supply JSON using jsonencode()."
+	}
+	return schema.StringAttribute{COMMON}
+}
