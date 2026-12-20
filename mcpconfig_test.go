@@ -70,6 +70,9 @@ func fullMCPConfig() *MCPConfig {
 	return &MCPConfig{
 		Title:            "Acme",
 		CodeMode:         true,
+		Mode:             "both",
+		CodeModeEndpoint: "/v2/compact",
+		SetupPage:        true,
 		Description:      "Acme's API as MCP tools.",
 		WebsiteURL:       "https://acme.example",
 		Icons:            []MCPIconConfig{{Src: "https://acme.example/icon.png", MIMEType: "image/png", Sizes: []string{"48x48"}}},
@@ -95,6 +98,10 @@ func TestMCPConfigCheck(t *testing.T) {
 		"card name not namespaced": func(c *MCPConfig) { c.ServerCard.Name = "acme" },
 		"relative website":         func(c *MCPConfig) { c.WebsiteURL = "acme.example" },
 		"icon not a URL":           func(c *MCPConfig) { c.Icons[0].Src = "icon.png" },
+		"unknown mode":             func(c *MCPConfig) { c.Mode = "automatic" },
+		"setup without card":       func(c *MCPConfig) { c.ServerCard = nil },
+		"overlapping endpoints":    func(c *MCPConfig) { c.CodeModeEndpoint = c.ServerCard.Endpoint },
+		"unlinked code endpoint":   func(c *MCPConfig) { c.Mode, c.CodeMode = "normal", false },
 	} {
 		c := fullMCPConfig()
 		mutate(c)
@@ -116,6 +123,8 @@ func TestMCPConfigRendersValidGo(t *testing.T) {
 		`mcpserver.SetInstructions(mcpInstructions)`,
 		`"github.com/orq-ai/bartolo/mcpserver/codemode"`,
 		`mcpserver.WithCodeMode(codemode.Run)`,
+		`mcpserver.SetServingMode("both", "/v2/compact")`,
+		`mcpserver.PublishSetupPage()`,
 		`mcpserver.SetListTTL(120 * time.Second)`,
 		`mcpserver.SetTraceContext(false)`,
 		`mcpserver.SetProtocolVersions([]string{"2026-07-28", "2025-11-25"}...)`,

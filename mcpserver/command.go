@@ -87,6 +87,7 @@ type httpFlags struct {
 // httpOnlyFlags are the flags that are only meaningful with --http.
 var httpOnlyFlags = []string{
 	"http-auth", "http-allowed-origins", "http-insecure",
+	"code-mode-endpoint",
 	"http-oauth-issuer", "http-oauth-audience", "http-oauth-jwks", "http-oauth-scopes",
 }
 
@@ -162,7 +163,8 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 		Short: "Run an MCP (Model Context Protocol) server for this API",
 		Long:  commandLong(appName, cfg.envPrefix),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, selected, err := prepareTools(tools, cfg, filters)
+			runtime := mergeConfig(cfg)
+			selected, dual, err := runtime.prepareViews(tools, filters, cmd.Flags(), http.addr != "")
 			if err != nil {
 				return err
 			}
@@ -193,14 +195,16 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 				info.cacheScope = "private"
 			}
 			info.forwardCredentials = opts.authMode == authModeForward
+			opts.dual = dual
 			return serveHTTP(cmd.Context(), info, selected, opts)
 		},
 	}
 
 	bindFilterFlags(cmd.PersistentFlags(), &filters)
 	if cfg.executor != nil {
-		cmd.PersistentFlags().BoolVar(&filters.codeMode, "code-mode", false,
-			"Offer search and execute instead of individual tools. JavaScript can call only the selected operations")
+		cmd.PersistentFlags().String("mode", cfg.settings.defaultMode(), "MCP tool surface: normal, code or both (two HTTP endpoints)")
+		cmd.PersistentFlags().Bool("code-mode", false, "Alias for --mode code. Offer search and execute only")
+		cmd.Flags().String("code-mode-endpoint", "", "Code path for --mode both (default: append /code to the MCP path)")
 	}
 	bindHTTPFlags(cmd.Flags(), &http)
 	cmd.AddCommand(listCommand(tools, cfg, &filters))
@@ -270,7 +274,8 @@ func listCommand(tools func() []ToolDef, cfg *config, filters *filterOptions) *c
 		Use:   "list",
 		Short: "Print the MCP tool manifest as JSON",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, selected, err := prepareTools(tools, cfg, *filters)
+			runtime := mergeConfig(cfg)
+			selected, _, err := runtime.prepareViews(tools, *filters, cmd.Flags(), false)
 			if err != nil {
 				return err
 			}
@@ -571,6 +576,11 @@ func successResult(def ToolDef, out any) *mcp.CallToolResult {
 	switch {
 	case hasSchema && string(data) == "null":
 		res.StructuredContent = map[string]any{}
+	case def.dynamicResult && !bytes.HasPrefix(data, []byte("{")):
+		res.StructuredContent = map[string]any{"result": json.RawMessage(data)}
+		if text, ok := out.(string); ok {
+			res.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+		}
 	case hasSchema || bytes.HasPrefix(data, []byte("{")):
 		res.StructuredContent = json.RawMessage(data)
 	}

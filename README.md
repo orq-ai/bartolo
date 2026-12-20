@@ -103,8 +103,8 @@ What gets generated:
 - An `mcp` subcommand on the CLI (`my-cli mcp`) that serves over stdio by default.
 - One tool per eligible operation, named `<group>_<leaf>` (or just the leaf for ungrouped ops).
 - A JSON Schema (2020-12) input schema per tool, derived from the operation's path/query/header params and JSON request body. Arguments are validated against it before any request is sent. `oneOf` is emitted as `anyOf`: OpenAPI unions rarely make their branches mutually exclusive, and several model providers accept only `anyOf`.
-- Schemas are budgeted for the model's context: a top-level argument keeps up to 600 characters of description, nested ones their first sentence, and structures deeper than six levels keep only their type.
-- An output schema from the first 2xx JSON response. Clients fail a tool call whose result does not match its output schema, after the API call has already happened, so the output schema describes shape only: no `required`, `enum`, `format`, bounds, or descriptions, four levels deep, and nested values may be `null`.
+- Top-level arguments keep up to 600 characters of guidance. Nested fields keep their first sentence. After six levels the generator keeps the type and a short description. OpenAPI `int32` inputs get explicit bounds, including any tighter limits from the API.
+- The first successful JSON response supplies the output schema. It keeps short field descriptions and four levels of structure, shares identical fields across alternatives and allows nested nulls. The generator omits strict response constraints so a small upstream change does not invalidate a completed operation. Operations that only return HTTP 204 or 205 report success with an empty object.
 - Results returned as `structuredContent` (plus a JSON text block). A non-object response is wrapped as `{"result": ...}`. Upstream API errors surface as `isError` tool results with a structured `{status, body}` payload (body redacted like the CLI's) rather than protocol errors.
 - Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE, and `openWorldHint` false (closed API domain). `x-bartolo-mcp-hints` overrides any of them per operation (see [Schema Shaping](#schema-shaping)).
 - Cancelling a tool call (or dropping its HTTP request) aborts the upstream API request.
@@ -118,15 +118,22 @@ my-cli mcp list
 
 ### Code mode for large APIs
 
-Set `"code_mode": true` inside the `mcp` block in `.bartolo.json`, run
-`bartolo generate openapi.yaml`, then rebuild. This links the optional
-JavaScript interpreter. Launch with `--code-mode` to replace the tool list
-with just `search` and `execute`. Without the flag the usual tools remain.
+Set `mcp.mode` in `.bartolo.json`, run `bartolo generate openapi.yaml` and rebuild.
+Use `normal` for individual tools, `code` for `search` and `execute` or `both`
+for two HTTP paths on one listener. With `both`, the default paths are
+`/mcp` and `/mcp/code`. Both use the same credentials and operation filters.
+Clients with their own code execution can use the normal path.
+
+Choosing `code` or `both` includes the JavaScript interpreter. Setting
+`"code_mode": true` also includes it while keeping `normal` as the default.
+Override the selection at launch with `--mode`. The original `--code-mode`
+flag remains an alias for `--mode code`.
 
 ```sh
 my-cli mcp list --code-mode
 my-cli mcp --code-mode --read-only
 my-cli mcp --code-mode --groups books --http 127.0.0.1:8484 --http-auth forward
+my-cli mcp --mode both --http 127.0.0.1:8484 --http-auth forward
 ```
 
 Call `search` with `{}` for groups, `{"query":"books"}` for operations, or

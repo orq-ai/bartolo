@@ -14,8 +14,8 @@ import (
 // operation callback. Only JSON values cross the interpreter boundary.
 type CodeExecutor func(ctx context.Context, code string, call func(string, map[string]any) (any, error)) (json.RawMessage, error)
 
-// WithCodeMode adds --code-mode to Command. Generated servers pass codemode.Run
-// here only when mcp.code_mode is enabled, so the engine is a build-time opt-in.
+// WithCodeMode adds --mode and --code-mode to Command. Generated servers pass
+// codemode.Run when mcp.code_mode is enabled or mcp.mode selects code or both.
 func WithCodeMode(run CodeExecutor) Option {
 	return func(cfg *config) { cfg.executor = run }
 }
@@ -32,10 +32,10 @@ const (
 var codeSearchInput = json.RawMessage(`{
 	"type":"object","additionalProperties":false,
 	"properties":{
-		"name":{"type":"string","minLength":1,"maxLength":128,"description":"Exact operation name. Use alone to fetch its arguments, result schema and behavior."},
-		"query":{"type":"string","maxLength":256,"description":"Keywords in the operation name or documentation, such as list books."},
+		"name":{"type":"string","minLength":1,"maxLength":128,"description":"Use a name from operations on its own to fetch argument and result schemas and behavior flags."},
+		"query":{"type":"string","maxLength":256,"description":"Words to match in operation names, groups or documentation. Combine with group to narrow results."},
 		"group":{"type":"string","maxLength":128,"description":"Restrict matches to an API group returned by an empty search."},
-		"limit":{"type":"integer","minimum":1,"maximum":50,"default":20,"description":"Maximum number of matching operations to return."},
+		"limit":{"type":"integer","minimum":1,"maximum":50,"default":20,"description":"Page size for operation summaries. Group counts are unpaged."},
 		"offset":{"type":"integer","minimum":0,"description":"Skip this many matches. Use next_offset from the previous page."}
 	}
 }`)
@@ -54,17 +54,19 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 	properties := map[string]any{
 		"code": map[string]any{
 			"type": "string", "minLength": 1, "maxLength": maxCodeBytes,
-			"description": `JavaScript async function body, up to 16 KiB. Replace the example name and arguments with those from search. Example: return await call("books_list", {limit: 5});`,
+			"description": `Body of an async JavaScript function. Use return await call("operation_name", {}) with a name and arguments from search. Return only the data the caller needs. The UTF-8 byte limit is 16 KiB.`,
 		},
 	}
-	description := fmt.Sprintf("Run JavaScript with up to %d sequential API calls in %s. Use await call(name, arguments) with the exact names and schemas from search. Return a JSON value. No direct network, filesystem, imports or credentials.", maxCodeCalls, codeTimeout)
+	description := fmt.Sprintf("Combine or filter API results in JavaScript with up to %d sequential calls in %s. "+
+		"Use await call(name, arguments) for each operation found with search. The return value appears under result. "+
+		"Scripts have no direct network, filesystem, imports or credentials.", maxCodeCalls, codeTimeout)
 	if readOnly {
 		description += " Only read-only operations are available."
 	} else {
 		properties["write_operations"] = map[string]any{
 			"type": "array", "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 			"maxItems": maxCodeCalls, "uniqueItems": true,
-			"description": "Exact names of the writes the user authorized for this script. Omit for read-only execution.",
+			"description": "Include each operation from search with read_only set to false that the user approved for this script. Omit for reads.",
 		}
 		description += " Writes require explicit write_operations. They may change or delete data, incur charges or contact external services. Earlier calls cannot be rolled back on error. Do not retry writes automatically."
 	}
@@ -77,8 +79,9 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 	return []ToolDef{
 		{
 			Name: "search", Title: "Search API operations",
-			Description: fmt.Sprintf("Search %d API operations. Omit arguments for group counts, search by query or group for summaries, then pass name alone to inspect one operation before using execute.", len(defs)),
-			ReadOnly:    true, Idempotent: true, InputSchema: codeSearchInput, OutputSchema: codeSearchOutput,
+			Description: fmt.Sprintf("Find API operations before calling execute. Search across %d operations by keyword or group for paginated summaries. "+
+				"Omit arguments for group counts. Pass name alone for one operation's schemas and side effects. This lookup runs no API calls.", len(defs)),
+			ReadOnly: true, Idempotent: true, InputSchema: codeSearchInput, OutputSchema: codeSearchOutput,
 			Handler: func(ctx context.Context, args map[string]any) (any, error) {
 				if _, ok := args["name"]; ok {
 					if len(args) != 1 {
@@ -91,13 +94,16 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 		},
 		{
 			Name: "execute", Title: "Run JavaScript against API operations",
-			Description:  description,
-			ReadOnly:     readOnly,
-			Destructive:  slices.ContainsFunc(defs, func(op ToolDef) bool { return op.Destructive }),
-			OpenWorld:    slices.ContainsFunc(defs, func(op ToolDef) bool { return op.OpenWorld }),
-			InputSchema:  input,
-			OutputSchema: json.RawMessage(`{"type":"object","properties":{"result":{"description":"The JSON value returned by the script."}},"required":["result"]}`),
-			Handler:      c.executeCode(run),
+			Description: description,
+			ReadOnly:    readOnly,
+			Destructive: slices.ContainsFunc(defs, func(op ToolDef) bool { return op.Destructive }),
+			OpenWorld:   slices.ContainsFunc(defs, func(op ToolDef) bool { return op.OpenWorld }),
+			InputSchema: input,
+			OutputSchema: json.RawMessage(`{"type":"object","properties":{"result":{
+				"type":["object","array","string","number","boolean","null"],
+				"description":"The JSON value returned by the script. Its shape depends on the return expression."}},
+				"required":["result"],"additionalProperties":false}`),
+			Handler: c.executeCode(run),
 		},
 	}, nil
 }

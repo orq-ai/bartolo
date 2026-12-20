@@ -54,7 +54,37 @@ For a permanent filter, use [commands.mcp](/docs/filtering/#choose-mcp-tools) or
 
 ## Code mode for large APIs
 
-Set `"code_mode": true` in the existing `mcp` block in `.bartolo.json` and rebuild. This includes the JavaScript interpreter in this binary. Use `--code-mode` at launch to offer two tools regardless of API size. Omit the flag for the usual tool list.
+Choose a default in the `mcp` block of `.bartolo.json`. Run `bartolo generate openapi.yaml` and rebuild after changing it.
+
+| Mode | Default tool list | HTTP endpoints |
+| --- | --- | --- |
+| `normal` | Individual tools | Primary path |
+| `code` | `search` and `execute` | Primary path |
+| `both` | Individual tools over stdio and in `mcp list` | Primary path for individual tools and a separate path for `search` and `execute` |
+
+Use `both` when some clients already run code locally and others benefit from server-side execution. Give each client one URL. This configuration serves normal tools at `/mcp` and code mode at `/mcp/code`.
+
+```json
+{
+  "mcp": {
+    "mode": "both",
+    "title": "Shelf",
+    "description": "Search the library and manage books.",
+    "setup_page": true,
+    "server_card": {
+      "name": "example.library/shelf",
+      "endpoint": "/mcp",
+      "public_url": "https://library.example/mcp"
+    }
+  }
+}
+```
+
+Both paths share HTTP authentication, origin checks, middleware, resources and operation filters. Forward both paths and their `/server-card` routes at the proxy. The paths must be distinct, literal paths without a trailing slash. Override the second path with `mcp.code_mode_endpoint` or `--code-mode-endpoint /compact`. A custom path is relative to the public origin. Without a card, the primary path is `/mcp`.
+
+With `setup_page` enabled, a browser GET that accepts HTML shows that endpoint's connection URL and a copyable `mcpServers` entry. Set `server_card.public_url` to the canonical primary URL behind a proxy. Without it, the page uses the request host. Authenticated requests, event streams and JSON requests stay on the MCP transport.
+
+`code` and `both` include the JavaScript runtime. To keep normal tools by default and choose at launch, set `"code_mode": true`. Use `--mode normal`, `--mode code` or `--mode both --http 127.0.0.1:8484`. The existing `--code-mode` flag means `--mode code`. Inspect the two manifests with `mcp list --mode normal` and `mcp list --mode code`.
 
 ```sh
 bartolo generate openapi.yaml

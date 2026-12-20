@@ -111,8 +111,8 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 				"for an operation's arguments.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"query":{"type":"string","description":"Words to match, e.g. \"list datasets\"."},` +
-				`"group":{"type":"string","description":"Only operations in this group."},` +
-				`"limit":{"type":"integer","minimum":1,"maximum":50,"default":20,"description":"Maximum number of matching operations to return."},` +
+				`"group":{"type":"string","description":"Group name from a search with no arguments. Combine with query to narrow the matches."},` +
+				`"limit":{"type":"integer","minimum":1,"maximum":50,"default":20,"description":"Page size for matching operations. Group counts are unpaged."},` +
 				`"offset":{"type":"integer","minimum":0,"description":"Skip this many matches. Use next_offset from the previous page."}},` +
 				`"additionalProperties":false}`),
 			ReadOnly:     true,
@@ -136,32 +136,52 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 		{
 			Name:  callReadOperationTool,
 			Title: "Call a read-only API operation",
-			Description: "Run a read-only operation (read_only: true in search_operations) with " +
-				"arguments matching its describe_operation schema. Refuses any other operation.",
-			InputSchema: callOperationSchema,
-			ReadOnly:    true,
-			OpenWorld:   slices.ContainsFunc(defs, func(op ToolDef) bool { return op.ReadOnly && op.OpenWorld }),
-			Handler:     c.callReadOnly,
+			Description: "Fetch data with an operation marked read_only by search_operations. " +
+				"Check describe_operation for its input and result fields. This tool refuses writes.",
+			InputSchema:   callOperationSchema,
+			OutputSchema:  callOutputSchema,
+			dynamicResult: true,
+			ReadOnly:      true,
+			OpenWorld:     slices.ContainsFunc(defs, func(op ToolDef) bool { return op.ReadOnly && op.OpenWorld }),
+			Handler:       c.callReadOnly,
 		},
 		{
 			Name:  callOperationTool,
 			Title: "Call an API operation",
-			Description: "Run an operation with arguments matching its describe_operation schema. " +
+			Description: "Run an operation and return its result as documented by describe_operation. " +
 				"Check the operation's side effects first. It may change or delete data, incur charges or " +
 				"contact external services. Prefer call_read_operation for reads. Do not retry writes automatically.",
-			InputSchema: callOperationSchema,
-			Destructive: true,
-			OpenWorld:   slices.ContainsFunc(defs, func(op ToolDef) bool { return op.OpenWorld }),
-			Handler:     c.call,
+			InputSchema:   callOperationSchema,
+			OutputSchema:  callOutputSchema,
+			dynamicResult: true,
+			Destructive:   true,
+			OpenWorld:     slices.ContainsFunc(defs, func(op ToolDef) bool { return op.OpenWorld }),
+			Handler:       c.call,
 		},
 	}
 }
 
+const operationFields = `
+	"name":{"type":"string","description":"Exact API operation name to look up or invoke."},
+	"title":{"type":"string","description":"Human-readable operation label."},
+	"group":{"type":"string","description":"API group for narrowing future searches."},
+	"description":{"type":"string","description":"Purpose and usage guidance. Search summaries may be shortened."},
+	"read_only":{"type":"boolean","description":"Whether the operation leaves stored data unchanged."},
+	"destructive":{"type":"boolean","description":"Whether the operation can overwrite data or have irreversible effects."},
+	"open_world":{"type":"boolean","description":"Whether the operation can interact with external systems."},
+	"idempotent":{"type":"boolean","description":"Whether repeating the request has the same effect as one call."}`
+
 var searchOutputSchema = json.RawMessage(`{
 	"type":"object","required":["total"],
 	"properties":{
-		"groups":{"type":"array","description":"Available groups and operation counts.","items":{"type":"object"}},
-		"operations":{"type":"array","description":"Matching operation summaries and behavior hints.","items":{"type":"object"}},
+		"groups":{"type":"array","description":"Available groups when no query or group is provided.",
+			"items":{"type":"object","required":["group","operations"],"properties":{
+				"group":{"type":"string","description":"Exact group name for a filtered search."},
+				"operations":{"type":"integer","description":"Number of visible operations in this group."}
+			}}},
+		"operations":{"type":"array","description":"Matching summaries in relevance order.",
+			"items":{"type":"object","required":["name","read_only","destructive","open_world","idempotent"],
+			"properties":{` + operationFields + `}}},
 		"total":{"type":"integer","description":"Number of matches across all pages."},
 		"hint":{"type":"string","description":"How to narrow the search."},
 		"next_offset":{"type":"integer","description":"Offset of the next page, when more matches exist."}
@@ -171,18 +191,23 @@ var searchOutputSchema = json.RawMessage(`{
 var describeOutputSchema = json.RawMessage(`{
 	"type":"object","required":["name","input_schema","read_only","destructive","open_world","idempotent"],
 	"properties":{
-		"name":{"type":"string","description":"Exact operation name."},
-		"title":{"type":"string"},"group":{"type":"string"},"description":{"type":"string"},
+		` + operationFields + `,
 		"input_schema":{"type":"object","description":"JSON Schema of the operation arguments."},
-		"output_schema":{"type":"object","description":"Declared result shape, if available."},
-		"read_only":{"type":"boolean"},"destructive":{"type":"boolean"},"open_world":{"type":"boolean"},"idempotent":{"type":"boolean"}
+		"output_schema":{"type":"object","description":"JSON Schema of the operation result when the API declares one."}
 	}
 }`)
 
 var callOperationSchema = json.RawMessage(`{"type":"object","properties":{` +
-	`"name":{"type":"string","description":"Operation name from search_operations."},` +
-	`"arguments":{"type":"object","description":"Arguments matching the operation's input schema."}},` +
+	`"name":{"type":"string","description":"Use the exact name from search_operations. Inspect its behavior with describe_operation first."},` +
+	`"arguments":{"type":"object","description":"Supply the fields in describe_operation's input_schema. Omit for a call without parameters."}},` +
 	`"required":["name"],"additionalProperties":false}`)
+
+var callOutputSchema = json.RawMessage(`{
+	"type":"object",
+	"description":"Fields depend on the selected operation. Use describe_operation for its output_schema. Success without a response body produces an empty object.",
+	"properties":{"result":{"description":"The returned value for an array or scalar response. Object responses keep their original fields."}},
+	"additionalProperties":true
+}`)
 
 // operationSummary is one search result.
 type operationSummary struct {

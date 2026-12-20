@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -15,8 +17,8 @@ import (
 )
 
 // Schema budgets. Tool schemas are read by the model on every turn, so nesting
-// and prose are bounded: below the depth limit a node keeps only its type (and,
-// in input schemas, a short description), which also ends $ref recursion.
+// and prose are bounded. Below the depth limit a node keeps its type and a
+// short description, which also ends $ref recursion.
 const (
 	// maxInputSchemaDepth counts levels below a tool's top-level property.
 	maxInputSchemaDepth = 6
@@ -27,6 +29,8 @@ const (
 	// maxNestedDescription bounds a nested input description, which is also
 	// cut to its first sentence.
 	maxNestedDescription = 200
+	// Response prose competes with the input contract for the client's tool budget.
+	maxOutputDescription = 120
 )
 
 // sentenceEnd matches the end of a description's first sentence: terminal
@@ -194,11 +198,62 @@ func (c *schemaConverter) requiredProperties(s *openapi3.Schema) []string {
 func (c *schemaConverter) convertCompositions(out map[string]any, s *openapi3.Schema, depth int) {
 	union := append(append(openapi3.SchemaRefs{}, s.OneOf...), s.AnyOf...)
 	if len(union) > 0 {
-		out["anyOf"] = c.convertAll(union, depth)
+		branches := c.convertAll(union, depth)
+		if c.mode == schemaOutput {
+			branches = compactOutputUnion(out, branches)
+		}
+		out["anyOf"] = branches
 	}
 	if len(s.AllOf) > 0 {
 		out["allOf"] = c.convertAll(s.AllOf, depth)
 	}
+}
+
+// Output conversion drops enums and required lists, often leaving identical
+// branches or a large shared record repeated in every variant. Hoist only
+// identical properties. An additionalProperties schema depends on which
+// properties a branch declares, so leave those branches intact.
+func compactOutputUnion(parent map[string]any, branches []any) []any {
+	if len(branches) < 2 {
+		return branches
+	}
+	unique := make([]any, 0, len(branches))
+	seen := make(map[string]bool, len(branches))
+	for _, branch := range branches {
+		key := mustCompactJSON(branch)
+		if !seen[key] {
+			unique = append(unique, branch)
+			seen[key] = true
+		}
+	}
+	if len(unique) < 2 || parent["properties"] != nil || parent["additionalProperties"] != nil {
+		return unique
+	}
+	props := make([]map[string]any, 0, len(unique))
+	for _, entry := range unique {
+		branch := entry.(map[string]any)
+		fields, ok := branch["properties"].(map[string]any)
+		if !ok || branch["additionalProperties"] != nil {
+			return unique
+		}
+		props = append(props, fields)
+	}
+	common := map[string]any{}
+	for name, field := range props[0] {
+		if slices.ContainsFunc(props[1:], func(p map[string]any) bool {
+			return !reflect.DeepEqual(p[name], field)
+		}) {
+			continue
+		}
+		common[name] = field
+		for _, fields := range props {
+			delete(fields, name)
+		}
+	}
+	if len(common) > 0 {
+		parent["properties"] = common
+	}
+	return unique
 }
 
 func (c *schemaConverter) convertAll(branches openapi3.SchemaRefs, depth int) []any {
@@ -229,13 +284,12 @@ func (c *schemaConverter) truncated(s *openapi3.Schema, depth int) map[string]an
 	return out
 }
 
-// description applies the description budget: none in output schemas, which
-// clients validate rather than show the model; up to maxPropertyDescription on
-// a top-level input property; the first sentence, capped, below that.
+// description keeps the first sentence on outputs and nested arguments.
+// Top-level inputs get more space for instructions and examples.
 func (c *schemaConverter) description(desc string, depth int) string {
 	switch {
 	case c.mode == schemaOutput:
-		return ""
+		return firstSentence(desc, maxOutputDescription)
 	case depth == 0:
 		return truncateMCPDescription(desc, maxPropertyDescription)
 	}
@@ -307,9 +361,8 @@ func (c *schemaConverter) annotate(out map[string]any, s *openapi3.Schema, depth
 
 // constrainSchema copies the validation keywords for input schemas.
 func constrainSchema(out map[string]any, s *openapi3.Schema) {
-	if s.Format != "" {
-		out["format"] = s.Format
-	}
+	constrainNumber(out, s)
+	applyInputFormat(out, s)
 	if len(s.Enum) > 0 {
 		enum := s.Enum
 		if s.Nullable && !slices.Contains(enum, nil) {
@@ -320,7 +373,6 @@ func constrainSchema(out map[string]any, s *openapi3.Schema) {
 	if s.Const != nil {
 		out["const"] = s.Const
 	}
-	constrainNumber(out, s)
 	constrainSize(out, s)
 	// The server compiles patterns with Go's RE2 engine, so an ECMA-262-only
 	// construct (lookaround, backreferences) would stop it from starting.
@@ -328,6 +380,29 @@ func constrainSchema(out map[string]any, s *openapi3.Schema) {
 		if _, err := regexp.Compile(s.Pattern); err == nil {
 			out["pattern"] = s.Pattern
 		}
+	}
+}
+
+// OpenAPI's wire formats are not all JSON Schema string formats. Express
+// numeric limits using keywords the server and clients actually enforce.
+func applyInputFormat(out map[string]any, s *openapi3.Schema) {
+	switch {
+	case s.Format == "":
+		return
+	case s.Format == "int32" && s.Type.Is("integer"):
+		if bound, ok := out["minimum"].(float64); !ok || bound < math.MinInt32 {
+			out["minimum"] = float64(math.MinInt32)
+		}
+		if bound, ok := out["maximum"].(float64); !ok || bound > math.MaxInt32 {
+			out["maximum"] = float64(math.MaxInt32)
+		}
+	case s.Format == "double" && s.Type.Is("number"):
+		// JSON numbers are already decoded as float64 by the MCP transport.
+	case s.Format == "field-mask" && s.Type.Is("string"):
+		desc, _ := out["description"].(string)
+		out["description"] = strings.TrimSpace("Comma-separated field paths. " + desc)
+	default:
+		out["format"] = s.Format
 	}
 }
 
@@ -859,7 +934,11 @@ func (b *mcpInputBuilder) addBody(op *openapi3.Operation) {
 	}
 	if !mcpBodyIsObject(ref.Value) {
 		prop := b.claim("body", "body")
-		b.add(convertSchema(ref, schemaInput), bodyRequired, MCPArgRoute{Prop: prop, In: "body"})
+		schema := convertSchema(ref, schemaInput)
+		if desc := op.RequestBody.Value.Description; schema["description"] == nil && desc != "" {
+			schema["description"] = truncateMCPDescription(desc, maxPropertyDescription)
+		}
+		b.add(schema, bodyRequired, MCPArgRoute{Prop: prop, In: "body"})
 		return
 	}
 
@@ -902,9 +981,24 @@ func (b *mcpInputBuilder) build() (string, []MCPArgRoute) {
 func mcpOutputSchema(op *openapi3.Operation) (string, bool) {
 	ref := mcpResponseSchema(op)
 	if ref == nil || ref.Value == nil {
+		if onlyNoContent(op) {
+			return `{"type":"object","properties":{},"description":"An empty object confirms success. The API returns no response body."}`, false
+		}
 		return "", false
 	}
 	schema := convertSchema(ref, schemaOutput)
+	if schema["description"] == nil {
+		for _, resp := range successResponses(op) {
+			if firstJSONSchema(resp.Content) != ref || resp.Description == nil {
+				continue
+			}
+			// A status label like "OK" adds no information about the result.
+			if desc := firstSentence(*resp.Description, maxOutputDescription); len(strings.Fields(desc)) > 2 {
+				schema["description"] = desc
+			}
+			break
+		}
+	}
 	if schema["type"] == "object" {
 		return mustCompactJSON(schema), false
 	}
@@ -914,6 +1008,28 @@ func mcpOutputSchema(op *openapi3.Operation) (string, bool) {
 		"properties": map[string]any{"result": schema},
 		"required":   []string{"result"},
 	}), true
+}
+
+// An undocumented 200 can return anything. Only advertise success with no
+// body when all declared successful responses explicitly mean no content.
+func onlyNoContent(op *openapi3.Operation) bool {
+	if op.Responses == nil {
+		return false
+	}
+	found := false
+	for code, resp := range op.Responses.Map() {
+		if !isSuccessCode(code) {
+			continue
+		}
+		if code != "204" && code != "205" {
+			return false
+		}
+		if resp == nil || resp.Value == nil || len(resp.Value.Content) > 0 {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // invalidToolNameChars matches what MCP tool names may not contain.

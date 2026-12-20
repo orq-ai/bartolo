@@ -91,3 +91,33 @@ func TestDiscoveryWithoutQueryListsGroups(t *testing.T) {
 		t.Errorf("an empty search should list the groups: %s", textOf(t, res))
 	}
 }
+
+func TestDiscoveryStructuredResults(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		value            any
+		text, structured string
+	}{
+		{name: "object", value: map[string]any{"id": 1}, text: `{"id":1}`, structured: `{"id":1}`},
+		{name: "array", value: []int{1, 2}, text: "[1,2]", structured: `{"result":[1,2]}`},
+		{name: "text", value: "hello", text: "hello", structured: `{"result":"hello"}`},
+		{name: "empty", value: nil, text: "null", structured: "{}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := ToolDef{Name: "test", ReadOnly: true, Handler: func(context.Context, map[string]any) (any, error) {
+				return tc.value, nil
+			}}
+			cs := newSession(t, discoveryTools([]ToolDef{def}))
+			for _, name := range []string{callOperationTool, callReadOperationTool} {
+				res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{"name": "test"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(res.StructuredContent)
+				if err != nil || string(data) != tc.structured || textOf(t, res) != tc.text {
+					t.Fatalf("%s: text=%q structured=%s err=%v", name, textOf(t, res), data, err)
+				}
+			}
+		})
+	}
+}

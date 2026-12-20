@@ -78,6 +78,9 @@ type ToolDef struct {
 	// hidden marks a generated tool KeepTools left out: not listed, and only
 	// reachable through DiscoverTools.
 	hidden bool
+	// Discovery calls preserve object results and wrap only unstructured
+	// values in structuredContent. Their text stays compatible with old clients.
+	dynamicResult bool
 }
 
 // ToolHandler is the business-logic callback for one MCP tool. It runs after

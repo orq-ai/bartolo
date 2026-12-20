@@ -39,16 +39,25 @@ func (r *APIRequest) Arg(in, name string) string {
 // is returned as {"result": value}, matching the generated output schema.
 func APITool(def ToolDef, call func(*APIRequest) (any, error)) ToolDef {
 	routes, wrap := def.Routes, def.WrapResult
+	structured := len(def.OutputSchema) != 0
 	def.Handler = func(ctx context.Context, args map[string]any) (any, error) {
 		req, err := newAPIRequest(ctx, args, routes)
 		if err != nil {
 			return nil, err
 		}
 		out, err := call(req)
-		if err != nil || !wrap {
+		if err != nil {
 			return out, err
 		}
-		return map[string]any{"result": out}, nil
+		if wrap {
+			return map[string]any{"result": out}, nil
+		}
+		// Code mode and discovery invoke the operation directly. They must
+		// see the same empty success object as a listed MCP tool.
+		if structured && out == nil {
+			return map[string]any{}, nil
+		}
+		return out, nil
 	}
 	return def
 }
