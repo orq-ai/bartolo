@@ -97,7 +97,9 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 	c := newOperationCatalog(defs)
 	scope := fmt.Sprintf("this API's %d operations", len(c.ops))
 	if groups := c.groups(); len(groups) > 0 {
-		scope += " (groups: " + strings.Join(groups, ", ") + ")"
+		if names := strings.Join(groups, ", "); len(names) <= 1024 {
+			scope += " (groups: " + names + ")"
+		}
 	}
 	return []ToolDef{
 		{
@@ -109,12 +111,14 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 				"for an operation's arguments.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"query":{"type":"string","description":"Words to match, e.g. \"list datasets\"."},` +
-				`"group":{"type":"string","description":"Only operations in this group."},` +
-				`"limit":{"type":"integer","minimum":1,"maximum":50,"default":20}},` +
+				`"group":{"type":"string","description":"Group name from a search with no arguments. Combine with query to narrow the matches."},` +
+				`"limit":{"type":"integer","minimum":1,"maximum":50,"default":20,"description":"Page size for matching operations. Group counts are unpaged."},` +
+				`"offset":{"type":"integer","minimum":0,"description":"Skip this many matches. Use next_offset from the previous page."}},` +
 				`"additionalProperties":false}`),
-			ReadOnly:   true,
-			Idempotent: true,
-			Handler:    c.search,
+			ReadOnly:     true,
+			Idempotent:   true,
+			OutputSchema: searchOutputSchema,
+			Handler:      c.search,
 		},
 		{
 			Name:  describeOperationTool,
@@ -124,35 +128,86 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"name":{"type":"string","description":"Operation name from search_operations."}},` +
 				`"required":["name"],"additionalProperties":false}`),
-			ReadOnly:   true,
-			Idempotent: true,
-			Handler:    c.describe,
+			ReadOnly:     true,
+			Idempotent:   true,
+			OutputSchema: describeOutputSchema,
+			Handler:      c.describe,
 		},
 		{
 			Name:  callReadOperationTool,
 			Title: "Call a read-only API operation",
-			Description: "Run a read-only operation (read_only: true in search_operations) with " +
-				"arguments matching its describe_operation schema. Refuses any other operation.",
-			InputSchema: callOperationSchema,
-			ReadOnly:    true,
-			Handler:     c.callReadOnly,
+			Description: "Fetch data with an operation marked read_only by search_operations. " +
+				"Check describe_operation for its input and result fields. This tool refuses writes.",
+			InputSchema:   callOperationSchema,
+			OutputSchema:  callOutputSchema,
+			dynamicResult: true,
+			ReadOnly:      true,
+			OpenWorld:     slices.ContainsFunc(defs, func(op ToolDef) bool { return op.ReadOnly && op.OpenWorld }),
+			Handler:       c.callReadOnly,
 		},
 		{
 			Name:  callOperationTool,
 			Title: "Call an API operation",
-			Description: "Run any operation with arguments matching its describe_operation schema. " +
-				"Prefer call_read_operation for read-only operations.",
-			InputSchema: callOperationSchema,
-			Destructive: true,
-			Handler:     c.call,
+			Description: "Run an operation and return its result as documented by describe_operation. " +
+				"Check the operation's side effects first. It may change or delete data, incur charges or " +
+				"contact external services. Prefer call_read_operation for reads. Do not retry writes automatically.",
+			InputSchema:   callOperationSchema,
+			OutputSchema:  callOutputSchema,
+			dynamicResult: true,
+			Destructive:   true,
+			OpenWorld:     slices.ContainsFunc(defs, func(op ToolDef) bool { return op.OpenWorld }),
+			Handler:       c.call,
 		},
 	}
 }
 
+const operationFields = `
+	"name":{"type":"string","description":"Exact API operation name to look up or invoke."},
+	"title":{"type":"string","description":"Human-readable operation label."},
+	"group":{"type":"string","description":"API group for narrowing future searches."},
+	"description":{"type":"string","description":"Purpose and usage guidance. Search summaries may be shortened."},
+	"read_only":{"type":"boolean","description":"Whether the operation leaves stored data unchanged."},
+	"destructive":{"type":"boolean","description":"Whether the operation can overwrite data or have irreversible effects."},
+	"open_world":{"type":"boolean","description":"Whether the operation can interact with external systems."},
+	"idempotent":{"type":"boolean","description":"Whether repeating the request has the same effect as one call."}`
+
+var searchOutputSchema = json.RawMessage(`{
+	"type":"object","required":["total"],
+	"properties":{
+		"groups":{"type":"array","description":"Available groups when no query or group is provided.",
+			"items":{"type":"object","required":["group","operations"],"properties":{
+				"group":{"type":"string","description":"Exact group name for a filtered search."},
+				"operations":{"type":"integer","description":"Number of visible operations in this group."}
+			}}},
+		"operations":{"type":"array","description":"Matching summaries in relevance order.",
+			"items":{"type":"object","required":["name","read_only","destructive","open_world","idempotent"],
+			"properties":{` + operationFields + `}}},
+		"total":{"type":"integer","description":"Number of matches across all pages."},
+		"hint":{"type":"string","description":"How to narrow the search."},
+		"next_offset":{"type":"integer","description":"Offset of the next page, when more matches exist."}
+	}
+}`)
+
+var describeOutputSchema = json.RawMessage(`{
+	"type":"object","required":["name","input_schema","read_only","destructive","open_world","idempotent"],
+	"properties":{
+		` + operationFields + `,
+		"input_schema":{"type":"object","description":"JSON Schema of the operation arguments."},
+		"output_schema":{"type":"object","description":"JSON Schema of the operation result when the API declares one."}
+	}
+}`)
+
 var callOperationSchema = json.RawMessage(`{"type":"object","properties":{` +
-	`"name":{"type":"string","description":"Operation name from search_operations."},` +
-	`"arguments":{"type":"object","description":"Arguments matching the operation's input schema."}},` +
+	`"name":{"type":"string","description":"Use the exact name from search_operations. Inspect its behavior with describe_operation first."},` +
+	`"arguments":{"type":"object","description":"Supply the fields in describe_operation's input_schema. Omit for a call without parameters."}},` +
 	`"required":["name"],"additionalProperties":false}`)
+
+var callOutputSchema = json.RawMessage(`{
+	"type":"object",
+	"description":"Fields depend on the selected operation. Use describe_operation for its output_schema. Success without a response body produces an empty object.",
+	"properties":{"result":{"description":"The returned value for an array or scalar response. Object responses keep their original fields."}},
+	"additionalProperties":true
+}`)
 
 // operationSummary is one search result.
 type operationSummary struct {
@@ -162,10 +217,12 @@ type operationSummary struct {
 	Description string `json:"description,omitempty"`
 	ReadOnly    bool   `json:"read_only"`
 	Destructive bool   `json:"destructive"`
+	OpenWorld   bool   `json:"open_world"`
+	Idempotent  bool   `json:"idempotent"`
 }
 
 func summarize(op ToolDef) operationSummary {
-	desc := strings.TrimSpace(op.Description)
+	desc := strings.TrimSpace(strings.TrimPrefix(op.Description, op.Title+"\n\n"))
 	if i := strings.Index(desc, "\n"); i >= 0 {
 		desc = desc[:i]
 	}
@@ -179,6 +236,8 @@ func summarize(op ToolDef) operationSummary {
 		Description: desc,
 		ReadOnly:    op.ReadOnly,
 		Destructive: op.Destructive,
+		OpenWorld:   op.OpenWorld,
+		Idempotent:  op.Idempotent,
 	}
 }
 
@@ -196,14 +255,21 @@ func (c *operationCatalog) search(_ context.Context, args map[string]any) (any, 
 
 	matches := c.match(strings.Fields(strings.ToLower(query)), group)
 	total := len(matches)
-	if len(matches) > limit {
-		matches = matches[:limit]
+	start := 0
+	if offset, ok := args["offset"].(float64); ok {
+		start = int(min(max(offset, 0), float64(total)))
 	}
+	end := min(start+limit, total)
+	matches = matches[start:end]
 	results := make([]operationSummary, len(matches))
 	for i, op := range matches {
 		results[i] = summarize(op)
 	}
-	return map[string]any{"operations": results, "total": total}, nil
+	out := map[string]any{"operations": results, "total": total}
+	if end < total {
+		out["next_offset"] = end
+	}
+	return out, nil
 }
 
 func (c *operationCatalog) groupCounts() map[string]any {
@@ -275,6 +341,7 @@ func (c *operationCatalog) describe(_ context.Context, args map[string]any) (any
 		"read_only":   op.ReadOnly,
 		"destructive": op.Destructive,
 		"idempotent":  op.Idempotent,
+		"open_world":  op.OpenWorld,
 		"input_schema": func() json.RawMessage {
 			if len(op.InputSchema) == 0 {
 				return emptyObjectSchema
@@ -296,7 +363,8 @@ func (c *operationCatalog) callReadOnly(ctx context.Context, args map[string]any
 	if !op.ReadOnly {
 		return nil, fmt.Errorf("%s is not read-only; use %s", op.Name, callOperationTool)
 	}
-	return c.invoke(ctx, op, args)
+	opArgs, _ := args["arguments"].(map[string]any)
+	return c.invoke(ctx, op, opArgs)
 }
 
 func (c *operationCatalog) call(ctx context.Context, args map[string]any) (any, error) {
@@ -304,13 +372,13 @@ func (c *operationCatalog) call(ctx context.Context, args map[string]any) (any, 
 	if err != nil {
 		return nil, err
 	}
-	return c.invoke(ctx, op, args)
+	opArgs, _ := args["arguments"].(map[string]any)
+	return c.invoke(ctx, op, opArgs)
 }
 
 // invoke validates the arguments against the operation's own schema, as a
 // listed tool would, before running it.
-func (c *operationCatalog) invoke(ctx context.Context, op ToolDef, args map[string]any) (any, error) {
-	opArgs, _ := args["arguments"].(map[string]any)
+func (c *operationCatalog) invoke(ctx context.Context, op ToolDef, opArgs map[string]any) (any, error) {
 	if opArgs == nil {
 		opArgs = map[string]any{}
 	}
@@ -318,8 +386,8 @@ func (c *operationCatalog) invoke(ctx context.Context, op ToolDef, args map[stri
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op.Name, err)
 	}
-	if err := schema.Validate(opArgs); err != nil {
-		return nil, fmt.Errorf("invalid arguments for %s (see %s): %v", op.Name, describeOperationTool, err)
+	if err := validateArguments(op.Name, schema, opArgs); err != nil {
+		return nil, err
 	}
 	return op.Handler(ctx, opArgs)
 }
@@ -331,7 +399,7 @@ func (c *operationCatalog) lookup(args map[string]any) (ToolDef, error) {
 	}
 	op, ok := c.find(name)
 	if !ok {
-		return ToolDef{}, fmt.Errorf("no operation named %q; use %s to find one", name, searchOperationsTool)
+		return ToolDef{}, fmt.Errorf("no operation named %q; search the available operations first", name)
 	}
 	return op, nil
 }

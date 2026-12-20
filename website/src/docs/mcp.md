@@ -52,6 +52,63 @@ For a standalone server you can omit `args`. Ask the client to call `books_get` 
 
 For a permanent filter, use [commands.mcp](/docs/filtering/#choose-mcp-tools) or `x-bartolo-mcp-ignore`. The generator omits operations it cannot represent as tools, including unsupported upload shapes. Always inspect the generated list.
 
+## Code mode for large APIs
+
+Choose a default in the `mcp` block of `.bartolo.json`. Run `bartolo generate openapi.yaml` and rebuild after changing it.
+
+| Mode | Default tool list | HTTP endpoints |
+| --- | --- | --- |
+| `normal` | Individual tools | Primary path |
+| `code` | `search` and `execute` | Primary path |
+| `both` | Individual tools over stdio and in `mcp list` | Primary path for individual tools and a separate path for `search` and `execute` |
+
+Use `both` when some clients already run code locally and others benefit from server-side execution. Give each client one URL. This configuration serves normal tools at `/mcp` and code mode at `/mcp/code`.
+
+```json
+{
+  "mcp": {
+    "mode": "both",
+    "title": "Shelf",
+    "description": "Search the library and manage books.",
+    "setup_page": true,
+    "server_card": {
+      "name": "example.library/shelf",
+      "endpoint": "/mcp",
+      "public_url": "https://library.example/mcp"
+    }
+  }
+}
+```
+
+Both paths share HTTP authentication, origin checks, middleware, resources and operation filters. Forward both paths and their `/server-card` routes at the proxy. The paths must be distinct, literal paths without a trailing slash. Override the second path with `mcp.code_mode_endpoint` or `--code-mode-endpoint /compact`. A custom path is relative to the public origin. Without a card, the primary path is `/mcp`.
+
+With `setup_page` enabled, a browser GET that accepts HTML shows that endpoint's connection URL and a copyable `mcpServers` entry. Set `server_card.public_url` to the canonical primary URL behind a proxy. Without it, the page uses the request host. Authenticated requests, event streams and JSON requests stay on the MCP transport.
+
+`code` and `both` include the JavaScript runtime. To keep normal tools by default and choose at launch, set `"code_mode": true`. Use `--mode normal`, `--mode code` or `--mode both --http 127.0.0.1:8484`. The existing `--code-mode` flag means `--mode code`. Inspect the two manifests with `mcp list --mode normal` and `mcp list --mode code`.
+
+```sh
+bartolo generate openapi.yaml
+go build -o shelf ./cmd/shelf
+./shelf mcp list --code-mode
+./shelf mcp --code-mode --read-only
+```
+
+1. Call `search` with `{}` to list groups. Pass `{"query":"books"}` to find operations. Continue with `offset` set to the returned `next_offset`.
+2. Call `search` with `{"name":"books_list"}` to see the argument schema and side effects.
+3. Give `execute` an async JavaScript function body. Only the returned JSON value goes back to the model, under `result`.
+
+```json
+{
+  "code": "const page = await call('books_list', {limit: 5}); return page.result.map(book => book.title)"
+}
+```
+
+The same flag works over HTTP. Each script starts in a fresh interpreter with no filesystem, network API or module loader. The only host function, `call(name, arguments)`, runs one operation at a time using the request's credentials and normal schema validation. Filters apply to the underlying operation names. `WrapAll` runs on the outer tool and each nested operation. MCP receiving middleware sees the outer request only. With `KeepTools`, hidden operations are available only when the server also enables `DiscoverTools`.
+
+Use `--read-only` to exclude writes. Otherwise the caller must list each intended write in `write_operations`, for example `["books_create"]`. Review the script and confirm the actions before running it. The list does not grant API permissions. Writes can run more than once in a loop and are never rolled back, even on timeout.
+
+Each execution has a 15-second deadline including API calls, eight calls, a 16 KiB source limit, a 16 MiB interpreter heap budget and a 256 KiB limit per JSON argument object, operation result and returned value. At most four scripts run concurrently per server. The interpreter runs in the server process. Use process-level resource limits and isolation for untrusted tenants.
+
 ## Run over HTTP
 
 Use stateless Streamable HTTP when a client connects over the network. Start with a loopback listener for local development.

@@ -115,6 +115,10 @@ Configure these inside `mcp`. Transport and authentication are selected at [runt
 | Key | Meaning |
 | --- | --- |
 | `title`, `description`, `website_url` | Metadata presented to MCP clients. |
+| `mode` | Default tool interface. Choose `normal` (default), `code` or `both` for [two HTTP endpoints](/docs/mcp/#code-mode-for-large-apis). The last two include the JavaScript interpreter. |
+| `code_mode` | Set to `true` to include the interpreter even with `mode` set to `normal`. The binary then accepts `--mode` and `--code-mode`. |
+| `code_mode_endpoint` | Alternate HTTP path in `both` mode. Defaults to the primary endpoint followed by `/code`. |
+| `setup_page` | Serve a public HTML connection guide with a copyable client configuration. Requires `server_card`. Defaults to `false`. |
 | `icons` | Array of icons with `src` and optional `mime_type` and `sizes`. |
 | `list_ttl_seconds` | How long clients can cache discovery and tool listings. Defaults to 300 seconds. |
 | `trace_context` | Forward W3C trace context to the API. Defaults to true. |

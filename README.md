@@ -103,10 +103,10 @@ What gets generated:
 - An `mcp` subcommand on the CLI (`my-cli mcp`) that serves over stdio by default.
 - One tool per eligible operation, named `<group>_<leaf>` (or just the leaf for ungrouped ops).
 - A JSON Schema (2020-12) input schema per tool, derived from the operation's path/query/header params and JSON request body. Arguments are validated against it before any request is sent. `oneOf` is emitted as `anyOf`: OpenAPI unions rarely make their branches mutually exclusive, and several model providers accept only `anyOf`.
-- Schemas are budgeted for the model's context: a top-level argument keeps up to 600 characters of description, nested ones their first sentence, and structures deeper than six levels keep only their type.
-- An output schema from the first 2xx JSON response. Clients fail a tool call whose result does not match its output schema, after the API call has already happened, so the output schema describes shape only: no `required`, `enum`, `format`, bounds, or descriptions, four levels deep, and nested values may be `null`.
+- Top-level arguments keep up to 600 characters of guidance. Nested fields keep their first sentence. After six levels the generator keeps the type and a short description. OpenAPI `int32` inputs get explicit bounds, including any tighter limits from the API.
+- The first successful JSON response supplies the output schema. It keeps short field descriptions and four levels of structure, shares identical fields across alternatives and allows nested nulls. The generator omits strict response constraints so a small upstream change does not invalidate a completed operation. Operations that only return HTTP 204 or 205 report success with an empty object.
 - Results returned as `structuredContent` (plus a JSON text block). A non-object response is wrapped as `{"result": ...}`. Upstream API errors surface as `isError` tool results with a structured `{status, body}` payload (body redacted like the CLI's) rather than protocol errors.
-- Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE. `x-bartolo-mcp-hints` can set `destructiveHint` per operation (see [Schema Shaping](#schema-shaping)).
+- Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE, and `openWorldHint` false (closed API domain). `x-bartolo-mcp-hints` overrides any of them per operation (see [Schema Shaping](#schema-shaping)).
 - Cancelling a tool call (or dropping its HTTP request) aborts the upstream API request.
 - Outbound auth reuses the CLI's existing runtime, so the same env vars and profiles authenticate MCP tool calls.
 
@@ -115,6 +115,41 @@ Inspect the tool manifest without a client:
 ```sh
 my-cli mcp list
 ```
+
+### Code mode for large APIs
+
+Set `mcp.mode` in `.bartolo.json`, run `bartolo generate openapi.yaml` and rebuild.
+Use `normal` for individual tools, `code` for `search` and `execute` or `both`
+for two HTTP paths on one listener. With `both`, the default paths are
+`/mcp` and `/mcp/code`. Both use the same credentials and operation filters.
+Clients with their own code execution can use the normal path.
+
+Choosing `code` or `both` includes the JavaScript interpreter. Setting
+`"code_mode": true` also includes it while keeping `normal` as the default.
+Override the selection at launch with `--mode`. The original `--code-mode`
+flag remains an alias for `--mode code`.
+
+```sh
+my-cli mcp list --code-mode
+my-cli mcp --code-mode --read-only
+my-cli mcp --code-mode --groups books --http 127.0.0.1:8484 --http-auth forward
+my-cli mcp --mode both --http 127.0.0.1:8484 --http-auth forward
+```
+
+Call `search` with `{}` for groups, `{"query":"books"}` for operations, or
+`{"name":"books_get"}` for a schema. Pass `execute` an async JavaScript
+function body such as `{"code":"return await call('books_get', {id:'42'})"}`.
+The returned JSON is under `result`. The interpreter has no host filesystem,
+network or module loader. Each call goes through the selected operation's
+input validation, wrappers and credentials. `--tools`, `--groups` and
+`--read-only` restrict both discovery and execution.
+
+Review the whole script before approving it. Each write must appear by
+name in the separate `write_operations` array. The list records intent,
+and the upstream API still checks permissions. A script can issue up to
+eight calls in 15 seconds. Earlier writes persist if a later call fails.
+See the [code mode guide](website/src/docs/mcp.md#code-mode-for-large-apis)
+for limits and an example.
 
 ### stdio quickstart
 
@@ -169,7 +204,7 @@ Large APIs produce many tools. Narrow the set the server offers with:
 
 - `--tools a,b,c`: offer only these tools by exact name.
 - `--groups g1,g2`: offer only tools in these command groups.
-- `--read-only`: offer only tools annotated `readOnlyHint` (GET and HEAD operations, unless a hint marks one destructive).
+- `--read-only`: offer only tools annotated `readOnlyHint` (GET and HEAD operations by default, plus any operation `x-bartolo-mcp-hints` marks read-only).
 
 The flags compose, so `--groups files --read-only` offers the read-only tools within the `files` group. They apply to both `mcp` and `mcp list`. The API credential decides what each call may do.
 
@@ -392,7 +427,7 @@ Bartolo's canonical extension namespace is `x-bartolo-*`. Shared extensions affe
 | --- | --- |
 | `x-bartolo-cli-ignore` | Exclude an operation from the CLI only. The operation still becomes an MCP tool (and its client func is still generated). |
 | `x-bartolo-mcp-ignore` | Exclude an operation from the generated MCP tool surface only. It still generates a CLI command. |
-| `x-bartolo-mcp-hints` | Mark an operation's MCP tool destructive when its HTTP method does not (only PUT, PATCH and DELETE are destructive by default). The only accepted value is `{destructive: true}`. Use it on a delete exposed as POST, so MCP clients ask before calling it: `x-bartolo-mcp-hints: {destructive: true}`. A destructive operation is never read-only, so on a GET it also clears `readOnlyHint`. The hint can only add the flag: `destructive: false` fails generation, so a spec cannot silence the prompt a DELETE or PUT gets. A missing or null `destructive`, any other key, or a non-boolean value also fails generation. |
+| `x-bartolo-mcp-hints` | Override an operation's MCP tool annotations. Accepts `readOnly`, `destructive`, `idempotent`, and `openWorld` booleans; omitted keys keep the method default. Use `{readOnly: true}` on a read-style POST so clients can auto-approve it, `{destructive: false}` on a PUT/PATCH that is safe to repeat or undo, `{destructive: true}` on a delete exposed as POST, and `{openWorld: true}` when the operation reaches beyond the API. `readOnly: true` and `destructive: true` contradict each other, and a DELETE cannot be marked `readOnly: true` or `destructive: false`. Unknown keys, nulls, and non-boolean values fail generation. |
 
 **Legacy aliases:** the earlier `x-cli-*` names (`x-cli-aliases`, `x-cli-beta`, `x-cli-description`, `x-cli-group`, `x-cli-help-section`, `x-cli-hidden`, `x-cli-ignore`, `x-cli-list`, `x-cli-list-fields`, `x-cli-name`, `x-cli-no-validate`, `x-cli-waiters`) and `x-mcp-ignore` and `x-mcp-hints` keep working with no runtime warning. Each maps to the matching shared `x-bartolo-*` key (`x-mcp-ignore` → `x-bartolo-mcp-ignore`, `x-mcp-hints` → `x-bartolo-mcp-hints`). When both a canonical `x-bartolo-*` key and its legacy alias appear on the same element, the canonical value wins. `x-bartolo-ignore` always excludes everywhere, regardless of any surface-scoped flag also present.
 
