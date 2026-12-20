@@ -69,6 +69,7 @@ func boolPtr(b bool) *bool { return &b }
 func fullMCPConfig() *MCPConfig {
 	return &MCPConfig{
 		Title:            "Acme",
+		CodeMode:         true,
 		Description:      "Acme's API as MCP tools.",
 		WebsiteURL:       "https://acme.example",
 		Icons:            []MCPIconConfig{{Src: "https://acme.example/icon.png", MIMEType: "image/png", Sizes: []string{"48x48"}}},
@@ -113,6 +114,8 @@ func TestMCPConfigRendersValidGo(t *testing.T) {
 	}
 	for _, want := range []string{
 		`mcpserver.SetInstructions(mcpInstructions)`,
+		`"github.com/orq-ai/bartolo/mcpserver/codemode"`,
+		`mcpserver.WithCodeMode(codemode.Run)`,
 		`mcpserver.SetListTTL(120 * time.Second)`,
 		`mcpserver.SetTraceContext(false)`,
 		`mcpserver.SetProtocolVersions([]string{"2026-07-28", "2025-11-25"}...)`,

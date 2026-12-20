@@ -37,6 +37,7 @@ type config struct {
 	extra               []ToolDef
 	keep                []string
 	discover            bool
+	executor            CodeExecutor
 	remove              []string
 	patches             []toolPatch
 	wraps               []func(ToolHandler) ToolHandler
@@ -68,6 +69,7 @@ type filterOptions struct {
 	tools    []string
 	groups   []string
 	readOnly bool
+	codeMode bool
 }
 
 // httpFlags capture the --http* flags.
@@ -196,6 +198,10 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 	}
 
 	bindFilterFlags(cmd.PersistentFlags(), &filters)
+	if cfg.executor != nil {
+		cmd.PersistentFlags().BoolVar(&filters.codeMode, "code-mode", false,
+			"Offer search and execute instead of individual tools. JavaScript can call only the selected operations")
+	}
 	bindHTTPFlags(cmd.Flags(), &http)
 	cmd.AddCommand(listCommand(tools, cfg, &filters))
 	return cmd
@@ -517,11 +523,15 @@ func makeHandler(def ToolDef, resolved *jsonschema.Resolved, info serverInfo) mc
 		args := map[string]any{}
 		if raw := req.Params.Arguments; len(raw) > 0 {
 			if err := json.Unmarshal(raw, &args); err != nil {
-				return errorResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+				return errorResult("invalid arguments: provide a JSON object of named arguments"), nil
+			}
+			// Some clients encode omitted arguments as null.
+			if args == nil {
+				args = map[string]any{}
 			}
 		}
-		if err := resolved.Validate(args); err != nil {
-			return errorResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+		if err := validateArguments(def.Name, resolved, args); err != nil {
+			return errorResult(err.Error()), nil
 		}
 
 		out, err := def.Handler(ctx, args)

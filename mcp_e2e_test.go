@@ -199,6 +199,15 @@ func TestMCPEndToEnd(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(scaffold, "openapi.yaml"), []byte(e2eSpec), 0o600), "write fixture")
 
 	runCmd(t, scaffold, genBin, "init", "mcpe2e", "--bartolo-path", repoRoot, "--serialization-format", "json")
+	configPath := filepath.Join(scaffold, ".bartolo.json")
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	var cfg map[string]any
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	cfg["mcp"] = map[string]any{"code_mode": true}
+	data, err = json.Marshal(cfg)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, data, 0o600))
 	runCmd(t, scaffold, genBin, "generate", "openapi.yaml")
 	require.NoError(t, os.WriteFile(filepath.Join(scaffold, "cli", "custom", "register.go"), []byte(e2eCustomRegister), 0o600), "write custom MCP hooks")
 	runCmd(t, scaffold, "go", "mod", "tidy")
@@ -347,6 +356,29 @@ func TestMCPEndToEnd(t *testing.T) {
 		sc, ok := res.StructuredContent.(map[string]any)
 		require.True(t, ok, "structuredContent type %T", res.StructuredContent)
 		assert.Equal(t, "bartolo", sc["hello"])
+	})
+
+	t.Run("CodeModeChainOverStdio", func(t *testing.T) {
+		cmd := exec.Command(cliBin, "mcp", "--code-mode", "--tools", "custom_ping,echo_echo")
+		cmd.Env = append(os.Environ(), "MCPE2E_API_KEY=test-token")
+		cs, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+		require.NoError(t, err)
+		defer cs.Close()
+		lt, err := cs.ListTools(ctx, nil)
+		require.NoError(t, err)
+		require.Len(t, lt.Tools, 2)
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name: "execute",
+			Arguments: map[string]any{
+				"code":             `const user = await call("custom_ping", {name:"bartolo"}); return call("echo_echo", {message:user.hello});`,
+				"write_operations": []string{"echo_echo"},
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError, "%v", res.Content)
+		result := res.StructuredContent.(map[string]any)["result"].(map[string]any)
+		assert.Equal(t, "bartolo", result["message"])
+		assert.Equal(t, "Bearer test-token", result["authorization"])
 	})
 
 	t.Run("HTTPStatelessRoundTripIncludingCustomTool", func(t *testing.T) {

@@ -20,6 +20,10 @@ type MCPConfig struct {
 	WebsiteURL  string          `json:"website_url,omitempty"`
 	Icons       []MCPIconConfig `json:"icons,omitempty"`
 
+	// CodeMode links the optional JavaScript runtime and adds --code-mode.
+	// The ordinary tool list remains the default.
+	CodeMode bool `json:"code_mode,omitempty"`
+
 	// ListTTLSeconds is how long clients may cache server/discover and
 	// tools/list results (SEP-2549). Default 300.
 	ListTTLSeconds *int `json:"list_ttl_seconds,omitempty"`
@@ -148,4 +152,9 @@ func (o *OpenAPI) MCPServerOptions() []string {
 // MCPNeedsTime reports whether the generated options use the time package.
 func (o *OpenAPI) MCPNeedsTime() bool {
 	return o.MCPConfig != nil && o.MCPConfig.ListTTLSeconds != nil
+}
+
+// MCPHasCodeMode keeps the JavaScript engine out of ordinary generated binaries.
+func (o *OpenAPI) MCPHasCodeMode() bool {
+	return o.MCPConfig != nil && o.MCPConfig.CodeMode
 }

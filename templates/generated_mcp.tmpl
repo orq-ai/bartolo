@@ -10,6 +10,9 @@ import (
 	{{- end }}
 
 	"github.com/orq-ai/bartolo/mcpserver"
+	{{- if .API.MCPHasCodeMode }}
+	"github.com/orq-ai/bartolo/mcpserver/codemode"
+	{{- end }}
 )
 
 // mcpInstructions is the server instructions string surfaced to connected MCP
@@ -22,6 +25,9 @@ func mcpOptions() []mcpserver.Option {
 	return []mcpserver.Option{
 		{{- range .API.MCPServerOptions }}
 		{{ . }},
+		{{- end }}
+		{{- if .API.MCPHasCodeMode }}
+		mcpserver.WithCodeMode(codemode.Run),
 		{{- end }}
 	}
 }

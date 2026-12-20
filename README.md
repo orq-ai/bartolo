@@ -116,6 +116,34 @@ Inspect the tool manifest without a client:
 my-cli mcp list
 ```
 
+### Code mode for large APIs
+
+Set `"code_mode": true` inside the `mcp` block in `.bartolo.json`, run
+`bartolo generate openapi.yaml`, then rebuild. This links the optional
+JavaScript interpreter. Launch with `--code-mode` to replace the tool list
+with just `search` and `execute`. Without the flag the usual tools remain.
+
+```sh
+my-cli mcp list --code-mode
+my-cli mcp --code-mode --read-only
+my-cli mcp --code-mode --groups books --http 127.0.0.1:8484 --http-auth forward
+```
+
+Call `search` with `{}` for groups, `{"query":"books"}` for operations, or
+`{"name":"books_get"}` for a schema. Pass `execute` an async JavaScript
+function body such as `{"code":"return await call('books_get', {id:'42'})"}`.
+The returned JSON is under `result`. The interpreter has no host filesystem,
+network or module loader. Each call goes through the selected operation's
+input validation, wrappers and credentials. `--tools`, `--groups` and
+`--read-only` restrict both discovery and execution.
+
+Review the whole script before approving it. Each write must appear by
+name in the separate `write_operations` array. The list records intent,
+and the upstream API still checks permissions. A script can issue up to
+eight calls in 15 seconds. Earlier writes persist if a later call fails.
+See the [code mode guide](website/src/docs/mcp.md#code-mode-for-large-apis)
+for limits and an example.
+
 ### stdio quickstart
 
 Add the server to Claude Code:

@@ -96,7 +96,8 @@ func PatchTool(name string, fn func(*ToolDef)) Option {
 }
 
 // WrapAll wraps every remaining tool handler after add/remove/patch. Wrappers
-// run after JSON Schema validation.
+// run after JSON Schema validation. In code mode they apply both to the
+// outer request and to each operation invoked by the script.
 func WrapAll(wrap func(ToolHandler) ToolHandler) Option {
 	return func(c *config) {
 		c.wraps = append(c.wraps, wrap)
@@ -118,6 +119,7 @@ func mergeConfig(cmdCfg *config) *config {
 		extra:               slices.Clone(cmdCfg.extra),
 		keep:                slices.Clone(cmdCfg.keep),
 		discover:            cmdCfg.discover,
+		executor:            cmdCfg.executor,
 		remove:              slices.Clone(cmdCfg.remove),
 		routes:              slices.Clone(cmdCfg.routes),
 		resources:           slices.Clone(cmdCfg.resources),
@@ -264,6 +266,24 @@ func prepareTools(tools func() []ToolDef, cmdCfg *config, f filterOptions) (*con
 	defs, err := applyCustomizations(tools(), runtime)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	if f.codeMode {
+		if !runtime.discover {
+			defs = listedTools(defs)
+		}
+		// In code mode all filters apply to the underlying operations. The
+		// discovery and code-mode tools themselves are never callable from JS.
+		defs = filterTools(defs, f)
+		mode, err := codeTools(defs, runtime.executor)
+		if err != nil {
+			return nil, nil, err
+		}
+		runtime.instructions = strings.TrimSpace(runtime.instructions + " " + codeInstructions)
+		if slices.ContainsFunc(mode, func(d ToolDef) bool { return !d.ReadOnly }) {
+			runtime.instructions += " Confirm each write with the user before including it in write_operations."
+		}
+		return runtime, wrapTools(mode, runtime.wraps), nil
 	}
 
 	listed := filterTools(listedTools(defs), f)

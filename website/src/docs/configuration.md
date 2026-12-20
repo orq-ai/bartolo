@@ -115,6 +115,7 @@ Configure these inside `mcp`. Transport and authentication are selected at [runt
 | Key | Meaning |
 | --- | --- |
 | `title`, `description`, `website_url` | Metadata presented to MCP clients. |
+| `code_mode` | Set to `true` to build in the JavaScript interpreter and enable the [`--code-mode` flag](/docs/mcp/#code-mode-for-large-apis). Defaults to `false`. |
 | `icons` | Array of icons with `src` and optional `mime_type` and `sizes`. |
 | `list_ttl_seconds` | How long clients can cache discovery and tool listings. Defaults to 300 seconds. |
 | `trace_context` | Forward W3C trace context to the API. Defaults to true. |
