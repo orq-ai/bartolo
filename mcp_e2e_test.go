@@ -102,6 +102,33 @@ paths:
             application/json:
               schema:
                 type: object
+  /softpatch:
+    patch:
+      operationId: apply
+      summary: Apply a soft patch
+      x-mcp-hints:
+        destructive: false
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+  /lookup:
+    post:
+      operationId: lookup
+      summary: Look up an external entity
+      x-mcp-hints:
+        readOnly: true
+        openWorld: true
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
 `
 
 // e2eCustomRegister is written over the generated cli/custom stub so the e2e
@@ -239,6 +266,25 @@ func TestMCPEndToEnd(t *testing.T) {
 		require.NotNil(t, echo.Annotations)
 		require.NotNil(t, echo.Annotations.DestructiveHint, "destructiveHint should be sent explicitly, not left missing")
 		assert.False(t, *echo.Annotations.DestructiveHint, "a POST without hints stays non-destructive")
+	})
+
+	t.Run("MCPHintsOverrideAnnotations", func(t *testing.T) {
+		apply := tools["softpatch_apply"]
+		require.NotNil(t, apply, "PATCH tool should be exposed")
+		require.NotNil(t, apply.Annotations, "apply should carry annotations")
+		require.NotNil(t, apply.Annotations.DestructiveHint)
+		assert.False(t, *apply.Annotations.DestructiveHint, "destructive: false should clear the PATCH default")
+		assert.False(t, apply.Annotations.ReadOnlyHint)
+
+		lookup := tools["lookup_lookup"]
+		require.NotNil(t, lookup, "POST lookup tool should be exposed")
+		require.NotNil(t, lookup.Annotations, "lookup should carry annotations")
+		assert.True(t, lookup.Annotations.ReadOnlyHint, "readOnly: true should mark the POST read-only")
+		assert.True(t, lookup.Annotations.IdempotentHint, "readOnly: true implies idempotent")
+		require.NotNil(t, lookup.Annotations.DestructiveHint)
+		assert.False(t, *lookup.Annotations.DestructiveHint)
+		require.NotNil(t, lookup.Annotations.OpenWorldHint, "openWorldHint should be sent")
+		assert.True(t, *lookup.Annotations.OpenWorldHint, "openWorld: true should opt out of the closed-domain default")
 	})
 
 	t.Run("CallEchoReturnsStructuredContentAndPropagatesAuth", func(t *testing.T) {

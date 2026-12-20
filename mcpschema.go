@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -60,6 +59,7 @@ type MCPTool struct {
 	ReadOnly     bool
 	Destructive  bool
 	Idempotent   bool
+	OpenWorld    bool
 	// WrapResult records that the output schema wrapped a non-object 2xx body
 	// as {"result": S}; the runtime wraps the decoded value the same way so
 	// structuredContent stays a JSON object.
@@ -599,12 +599,17 @@ func mcpMethodHints(method string) (readOnly, destructive, idempotent bool) {
 	return false, false, false
 }
 
-// applyMCPHints marks an operation destructive from x-bartolo-mcp-hints (or
-// x-mcp-hints). The hint only adds the flag: destructive: false is rejected so a
-// spec cannot silence the prompt a DELETE or PUT gets. Unknown keys are rejected
-// too, so a key the producer adds fails loudly at the next bartolo bump instead
-// of being dropped.
-func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
+// mcpHintKeys are the annotation overrides accepted by
+// x-bartolo-mcp-hints (or legacy x-mcp-hints).
+var mcpHintKeys = []string{"readOnly", "destructive", "idempotent", "openWorld"}
+
+// applyMCPHints overrides any MCP tool annotation from x-bartolo-mcp-hints (or
+// x-mcp-hints). Omitted keys keep the HTTP-method default. readOnly: true and
+// destructive: true contradict each other and fail generation, and a DELETE
+// cannot be marked destructive: false so a spec cannot silence the prompt a
+// delete gets. Unknown keys and non-boolean values fail generation too, so a
+// typo fails loudly instead of being dropped.
+func applyMCPHints(tool *MCPTool, op, method string, ext map[string]interface{}) {
 	name, raw, ok := mcpHintsExt(ext)
 	if !ok {
 		return
@@ -613,24 +618,70 @@ func applyMCPHints(tool *MCPTool, op string, ext map[string]interface{}) {
 	if err != nil {
 		panic(fmt.Errorf("%s: %s: %w", op, name, err))
 	}
-	var hints struct {
-		Destructive *bool `json:"destructive"`
+	var hints map[string]json.RawMessage
+	if err := json.Unmarshal(data, &hints); err != nil {
+		panic(fmt.Errorf("%s: %s must be an object of boolean hints: %w", op, name, err))
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	err = decoder.Decode(&hints)
-	switch {
-	case err != nil:
-	case hints.Destructive == nil:
-		err = errors.New("destructive is missing or null")
-	case !*hints.Destructive:
-		err = errors.New("destructive: false is not supported; remove the hint to keep the method default")
+	if hints == nil {
+		panic(fmt.Errorf("%s: %s must be an object of boolean hints", op, name))
 	}
-	if err != nil {
-		panic(fmt.Errorf("%s: %s accepts only {destructive: true}: %w", op, name, err))
+	if len(hints) == 0 {
+		panic(fmt.Errorf("%s: %s is empty; set at least one of %s", op, name, strings.Join(mcpHintKeys, ", ")))
 	}
-	tool.Destructive = true
-	tool.ReadOnly = false
+	for _, key := range slices.Sorted(maps.Keys(hints)) {
+		if !slices.Contains(mcpHintKeys, key) {
+			panic(fmt.Errorf("%s: %s: unknown hint %q; accepted hints are %s", op, name, key, strings.Join(mcpHintKeys, ", ")))
+		}
+	}
+	hint := func(key string) *bool {
+		raw, ok := hints[key]
+		if !ok {
+			return nil
+		}
+		if string(bytes.TrimSpace(raw)) == "null" {
+			panic(fmt.Errorf("%s: %s: %s is null", op, name, key))
+		}
+		var value bool
+		if err := json.Unmarshal(raw, &value); err != nil {
+			panic(fmt.Errorf("%s: %s: %s must be a boolean: %w", op, name, key, err))
+		}
+		return &value
+	}
+	readOnly, destructive := hint("readOnly"), hint("destructive")
+	idempotent, openWorld := hint("idempotent"), hint("openWorld")
+	if readOnly != nil && destructive != nil && *readOnly && *destructive {
+		panic(fmt.Errorf("%s: %s: readOnly: true and destructive: true contradict each other", op, name))
+	}
+	if strings.EqualFold(method, "DELETE") {
+		if readOnly != nil && *readOnly {
+			panic(fmt.Errorf("%s: %s: DELETE cannot be read-only", op, name))
+		}
+		if destructive != nil && !*destructive {
+			panic(fmt.Errorf("%s: %s: DELETE cannot be destructive: false", op, name))
+		}
+	}
+
+	if readOnly != nil {
+		tool.ReadOnly = *readOnly
+		if *readOnly {
+			// A read-only tool has no side effects, so it cannot be
+			// destructive and is idempotent by definition.
+			tool.Destructive = false
+			tool.Idempotent = true
+		}
+	}
+	if destructive != nil {
+		tool.Destructive = *destructive
+		if *destructive {
+			tool.ReadOnly = false
+		}
+	}
+	if idempotent != nil {
+		tool.Idempotent = *idempotent
+	}
+	if openWorld != nil {
+		tool.OpenWorld = *openWorld
+	}
 }
 
 // mcpToolName is <group>_<leaf> in snake_case (the leaf alone when ungrouped),
@@ -678,7 +729,7 @@ func buildMCPTool(o *Operation, op *openapi3.Operation, item *openapi3.PathItem)
 	tool.Excluded = tool.ExcludedReason != ""
 	tool.Title = firstNonEmpty(op.Summary, displayNameFromSlug(o.LeafName), tool.Name)
 	tool.ReadOnly, tool.Destructive, tool.Idempotent = mcpMethodHints(o.Method)
-	applyMCPHints(tool, strings.ToUpper(o.Method)+" "+o.Path, op.Extensions)
+	applyMCPHints(tool, strings.ToUpper(o.Method)+" "+o.Path, o.Method, op.Extensions)
 
 	input := newMCPInputBuilder(o)
 	input.addParams(mcpParams(item, op))
