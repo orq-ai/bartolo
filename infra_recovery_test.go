@@ -17,7 +17,7 @@ import (
 func testProviderRecovery(t *testing.T, ordinary string) {
 	keyed := infraModule(t, targetTerraform,
 		"create: createBook", "create: createBook\n    idempotent_create: true\n    input_only: [path, access, aliases]",
-		"        edition:", "        path: {type: string}\n        aliases: {type: array, items: {type: string}}\n        edition:")
+		"        edition:", "        path: {type: string}\n        extras: {type: array, nullable: true, items: {type: string}}\n        aliases: {type: array, items: {type: string}}\n        edition:")
 	infraRun(t, keyed, []string{"GOWORK=off"}, 0, "go", "mod", "tidy")
 	infraRun(t, keyed, []string{"GOWORK=off"}, 0, "go", "build", "-o", "terraform-provider-shelf", ".")
 	for _, bin := range []string{"terraform", "tofu"} {
@@ -60,6 +60,10 @@ func testProviderRecovery(t *testing.T, ordinary string) {
 							if replay {
 								delete(book, "access")
 								delete(book, "aliases")
+								book["extras"] = []string{}
+								if details, ok := book["details"].(map[string]any); !ok || len(details) != 1 || details["pageCount"] != float64(12) {
+									t.Error("create must send only configured nested fields")
+								}
 							}
 							book["tags"] = []string{"default"}
 							book["details"] = map[string]any{"pageCount": 12, "illustrated": false}
@@ -92,8 +96,26 @@ func testProviderRecovery(t *testing.T, ordinary string) {
 						if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 							t.Error(err)
 						}
-						if _, ok := input["details"]; ok {
-							t.Error("nested server default was sent by PATCH")
+						if extras, ok := input["extras"]; ok {
+							switch {
+							case mode == "manage-extras" && extras != nil:
+								if input["title"] != book["title"] {
+									t.Error("PATCH overwrote an ignored change")
+								}
+								book["extras"] = extras
+							case mode == "clear-extras" && extras == nil:
+								book["extras"] = []string{}
+							default:
+								t.Error("unexpected collection write")
+							}
+						} else if mode == "manage-extras" || mode == "clear-extras" {
+							t.Error("missing collection write")
+						}
+						if details, ok := input["details"].(map[string]any); ok {
+							if !replay || len(details) != 1 || details["pageCount"] != float64(12) {
+								t.Error("nested server default was sent by PATCH")
+							}
+							book["details"].(map[string]any)["pageCount"] = details["pageCount"]
 						}
 						if _, ok := input["tags"]; ok {
 							t.Error("server default was echoed by PATCH")
@@ -122,10 +144,11 @@ func testProviderRecovery(t *testing.T, ordinary string) {
  dev_overrides { "registry.terraform.io/local/shelf" = %q }
  direct {}
 }`, dir))
+				extraConfig := ""
 				cfg := func(title, edition, key string) {
 					opts := ""
 					if replay {
-						opts = fmt.Sprintf(" idempotency_key = %q\n path = \"/library A\"\n access = jsonencode({kind=\"public\"})\n aliases = [\"book\"]", key)
+						opts = fmt.Sprintf(" idempotency_key = %q\n path = \"/library A\"\n details = {page_count = 12}\n access = jsonencode({kind=\"public\"})\n aliases = [\"book\"]", key)
 					}
 					write("main.tf", fmt.Sprintf(`terraform {
  required_providers {
@@ -137,7 +160,7 @@ resource "shelf_book" "reading" {
  edition = %q
 %s
 }
-`, title, edition, opts))
+`, title, edition, opts+extraConfig))
 				}
 				env := []string{"TF_CLI_CONFIG_FILE=" + filepath.Join(work, "dev.tfrc"), "TF_IN_AUTOMATION=true", "TF_INPUT=0", "TF_DATA_DIR=" + filepath.Join(work, "tfdata"), "CHECKPOINT_DISABLE=1", "SHELF_BASE_URL=" + srv.URL}
 				tf := func(status int, args ...string) string {
@@ -195,6 +218,23 @@ resource "shelf_book" "reading" {
 					cfg("next", "paperback", "creation-a")
 					apply(0)
 					plan(0)
+					mu.Lock()
+					book["details"].(map[string]any)["pageCount"] = 14
+					mu.Unlock()
+					plan(2)
+					apply(0)
+					plan(0)
+					setMode("manage-extras")
+					extraConfig = "\n extras = [\"appendix\"]\n lifecycle { ignore_changes = [title] }"
+					cfg("ignored", "paperback", "creation-a")
+					apply(0)
+					plan(0)
+					setMode("clear-extras")
+					extraConfig = ""
+					cfg("next", "paperback", "creation-a")
+					apply(0)
+					plan(0)
+					setMode("ok")
 					cfg("next", "hardcover", "creation-a")
 					if out := plan(1); !strings.Contains(out, "New creation key required") {
 						t.Fatal(out)

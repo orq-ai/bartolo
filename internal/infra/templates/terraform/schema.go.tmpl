@@ -17,20 +17,21 @@ func SURFACESchema(r remote.Resource) schema.Schema {
 			continue
 		}
 		input := f.Parent || f.Input && !lookupOnly
-		attrs[f.Name] = SURFACEAttribute(f.Shape, input, f.Required && input, !input || !lookupOnly && serverDefault(r, f), f.Sensitive, f.Description)
+		attrs[f.Name] = SURFACEAttribute(f.Shape, input, f.Required && input, !input || !lookupOnly && serverDefault(r, f), !lookupOnly && hasNestedDefaults(f), f.Sensitive, f.Description)
 	}
 	return schema.Schema{Description: "API " + r.Name + " by ID.", Attributes: attrs}
 }
 
-func SURFACEChildren(s remote.Shape, input bool) map[string]schema.Attribute {
+func SURFACEChildren(s remote.Shape, input, defaults bool) map[string]schema.Attribute {
 	attrs := map[string]schema.Attribute{}
 	for wire, key := range s.Names {
-		attrs[key] = SURFACEAttribute(s.Properties[wire], input, input && slices.Contains(s.Required, wire), !input, false, "")
+		required := input && slices.Contains(s.Required, wire)
+		attrs[key] = SURFACEAttribute(s.Properties[wire], input, required, !input || defaults && !required, defaults, false, "")
 	}
 	return attrs
 }
 
-func SURFACEAttribute(s remote.Shape, input, required, computed, secret bool, description string) schema.Attribute {
+func SURFACEAttribute(s remote.Shape, input, required, computed, defaults, secret bool, description string) schema.Attribute {
 	switch s.Kind {
 	case "integer":
 		return schema.Int64Attribute{COMMON}
@@ -40,16 +41,16 @@ func SURFACEAttribute(s remote.Shape, input, required, computed, secret bool, de
 		return schema.BoolAttribute{COMMON}
 	case "object":
 		if len(s.Names) > 0 {
-			return schema.SingleNestedAttribute{COMMON, Attributes: SURFACEChildren(s, input)}
+			return schema.SingleNestedAttribute{COMMON, Attributes: SURFACEChildren(s, input, defaults)}
 		}
 	case "array":
 		if len(s.Items.Names) > 0 {
-			return schema.ListNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input)}}
+			return schema.ListNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input, defaults)}}
 		}
 		return schema.ListAttribute{COMMON, ElementType: tfType(*s.Items)}
 	case "map":
 		if len(s.Items.Names) > 0 {
-			return schema.MapNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input)}}
+			return schema.MapNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input, defaults)}}
 		}
 		return schema.MapAttribute{COMMON, ElementType: tfType(*s.Items)}
 	}

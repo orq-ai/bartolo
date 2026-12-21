@@ -75,16 +75,37 @@ func (m *managed) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest
 	if blockUnknownCreate(ctx, req.Private, &resp.Diagnostics) {
 		return
 	}
-	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
 		return
 	}
-	old := managedAttrs(ctx, req.State, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
+	var old map[string]attr.Value
+	if !req.State.Raw.IsNull() {
+		old = managedAttrs(ctx, req.State, &resp.Diagnostics)
 	}
 	next := attrs(ctx, req.Plan, &resp.Diagnostics)
 	config := attrs(ctx, req.Config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Terraform can mark omitted children unknown. Use the configured
+	// projection on writes and retain observed defaults when it still matches.
+	configured := configuredValues(ctx, m.def, next, config, &resp.Diagnostics)
+	for _, f := range m.def.Fields {
+		cfg := configured[f.Name]
+		if !hasNestedDefaults(f) || cfg == nil || cfg.IsNull() || cfg.IsUnknown() {
+			continue
+		}
+		next[f.Name] = cfg
+		if prev := old[f.Name]; prev != nil && !prev.IsNull() {
+			want, known, err := fromTF(f.Shape, cfg)
+			got, ok, readErr := fromTF(f.Shape, prev)
+			if known && ok && err == nil && readErr == nil && f.Shape.Matches(want, got) {
+				next[f.Name] = prev
+			}
+		}
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(f.Name), next[f.Name])...)
+	}
+	if old == nil || resp.Diagnostics.HasError() {
 		return
 	}
 	// Nested computed defaults can cause the framework to mark every
@@ -118,7 +139,11 @@ func (m *managed) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest
 
 func (m *managed) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	planned := attrs(ctx, req.Plan, &resp.Diagnostics)
-	values := input(m.def, planned, true, &resp.Diagnostics)
+	config := attrs(ctx, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	values := input(m.def, configuredValues(ctx, m.def, planned, config, &resp.Diagnostics), true, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -241,18 +266,21 @@ func (m *managed) Update(ctx context.Context, req resource.UpdateRequest, resp *
 	}
 	next := attrs(ctx, req.Plan, &resp.Diagnostics)
 	id := idFrom(old)
-	values := input(m.def, next, true, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
+	source := next
 	if m.def.Update.Method == "PATCH" {
 		config := attrs(ctx, req.Config, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
 		}
+		source = configuredValues(ctx, m.def, next, config, &resp.Diagnostics)
+	}
+	values := input(m.def, source, true, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if m.def.Update.Method == "PATCH" {
 		for _, f := range m.def.Fields {
-			if serverDefault(m.def, f) && config[f.Name].IsNull() {
-				delete(values, f.Wire)
+			if source[f.Name] == nil {
 				continue
 			}
 			if f.Mutable && !f.Required && !old[f.Name].IsNull() && next[f.Name].IsNull() {

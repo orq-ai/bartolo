@@ -97,7 +97,7 @@ Use `terraform import shelf_book.reading 42` in a **fresh state** to adopt the s
 
 If the API omits an input from its response, include the non-sensitive value as a URL-encoded import option. For example, `terraform import orq_prompt.sample '42?path=%2F'` sets the root path. For a keyed resource, append `&idempotency_key=prompt-42-v1`. Pass strings directly. Encode other types as JSON first, including unions such as `model=%22provider%2Fmodel%22`. Never include secrets in import commands.
 
-Run `terraform plan -detailed-exitcode` and check for exit code 0. Readable server defaults on non-nullable PATCH fields remain unmanaged until you configure them.
+Run `terraform plan -detailed-exitcode` and check for exit code 0. Readable server defaults on non-nullable PATCH fields remain unmanaged until you configure them. If you set only `details.page_count`, an API default for `details.illustrated` won’t cause an update. Import also leaves empty lists and maps unmanaged on optional, nullable PATCH fields. Removing a collection you configured still clears it when the API allows null.
 
 A refresh checks a missing resource several times before proposing another create. When finished with your local test, review `terraform destroy` to remove the test book and run `unset TF_CLI_CONFIG_FILE`. Destroying an imported resource deletes the remote object too.
 

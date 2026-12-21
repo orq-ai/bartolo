@@ -124,6 +124,10 @@ no such guarantee.
   unions. Never pass secrets in an import ID. For example, `terraform import orq_prompt.sample '42?path=%2F'`
   preserves a root path. For a keyed resource append `&idempotency_key=prompt-42-v1`.
   Omitted non-nullable PATCH fields with readable defaults stay server-managed.
+  When importing a partially configured object, the provider compares only
+  the nested fields you set. Empty lists and maps on optional, nullable PATCH
+  fields stay unmanaged on import until configured. Removing a previously
+  managed nullable field still sends a clear request.
 - The operator persists `status.requestId` before POST. An interrupted create
   reuses that ID only with a replay contract. Otherwise `CreateUnknown` blocks
   retries. Check for an orphan and clean it up before choosing `Retain`.
