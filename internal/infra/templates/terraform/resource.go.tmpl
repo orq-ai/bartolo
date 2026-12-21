@@ -306,26 +306,45 @@ func (m *managed) Delete(ctx context.Context, req resource.DeleteRequest, resp *
 	}
 }
 
+func (m *managed) importValue(ctx context.Context, name, raw string) attr.Value {
+	if name == "idempotency_key" && m.def.Create.Idempotent && remote.ValidCreationKey(raw) {
+		return types.StringValue(raw)
+	}
+	for _, f := range m.def.Fields {
+		if f.Name != name || !f.Input || f.Output || f.Parent || f.Sensitive {
+			continue
+		}
+		value, known, err := fromTF(f.Shape, types.StringValue(raw))
+		if err != nil || !known || value == nil || !f.Shape.Valid(value) {
+			return nil
+		}
+		item, err := toTF(ctx, f.Shape, value)
+		if err == nil {
+			return item
+		}
+	}
+	return nil
+}
+
 func (m *managed) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	keys := append(m.def.Parents(), "id")
 	rawID, settings, _ := strings.Cut(req.ID, "?")
 	options, err := url.ParseQuery(settings)
 	if err != nil {
-		resp.Diagnostics.AddError("Invalid import options", "Use URL-encoded name=value pairs for input-only strings.")
+		resp.Diagnostics.AddError("Invalid import options", "Use URL-encoded name=value pairs for input-only values.")
 		return
 	}
 	for name, vals := range options {
-		allowed := name == "idempotency_key" && m.def.Create.Idempotent && remote.ValidCreationKey(vals[0])
-		for _, f := range m.def.Fields {
-			if f.Name == name && f.Input && !f.Output && !f.Parent && !f.Sensitive && f.Shape.Kind == "string" && f.Shape.Valid(vals[0]) {
-				allowed = true
-			}
-		}
-		if !allowed || len(vals) != 1 {
-			resp.Diagnostics.AddError("Invalid import options", "Supply a valid creation key or a non-sensitive input-only string once per attribute.")
+		if len(vals) != 1 {
+			resp.Diagnostics.AddError("Invalid import options", "Supply each option only once.")
 			return
 		}
-		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(name), vals[0])...)
+		value := m.importValue(ctx, name, vals[0])
+		if value == nil {
+			resp.Diagnostics.AddError("Invalid import options", "Supply a valid creation key or a non-sensitive input-only value. Encode non-string fields as JSON.")
+			return
+		}
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(name), value)...)
 	}
 	parts := strings.Split(rawID, "/")
 	if len(parts) != len(keys) {

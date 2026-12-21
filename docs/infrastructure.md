@@ -119,8 +119,9 @@ no such guarantee.
   blocked entry with `terraform state rm` and import the verified ID. Reapply
   without an import only after confirming the first create did not commit.
   A failed read after a known ID keeps ownership. Refresh before continuing.
-- Import can include URL-encoded non-sensitive, input-only strings and
-  the creation key. For example, `terraform import orq_prompt.sample '42?path=%2F'`
+- Import can include the creation key and URL-encoded, non-sensitive
+  input-only fields. Use plain strings and JSON for other shapes, including
+  unions. Never pass secrets in an import ID. For example, `terraform import orq_prompt.sample '42?path=%2F'`
   preserves a root path. For a keyed resource append `&idempotency_key=prompt-42-v1`.
   Omitted non-nullable PATCH fields with readable defaults stay server-managed.
 - The operator persists `status.requestId` before POST. An interrupted create

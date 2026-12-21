@@ -16,8 +16,8 @@ import (
 
 func testProviderRecovery(t *testing.T, ordinary string) {
 	keyed := infraModule(t, targetTerraform,
-		"create: createBook", "create: createBook\n    idempotent_create: true\n    input_only: [path]",
-		"        edition:", "        path: {type: string}\n        edition:")
+		"create: createBook", "create: createBook\n    idempotent_create: true\n    input_only: [path, access, aliases]",
+		"        edition:", "        path: {type: string}\n        aliases: {type: array, items: {type: string}}\n        edition:")
 	infraRun(t, keyed, []string{"GOWORK=off"}, 0, "go", "mod", "tidy")
 	infraRun(t, keyed, []string{"GOWORK=off"}, 0, "go", "build", "-o", "terraform-provider-shelf", ".")
 	for _, bin := range []string{"terraform", "tofu"} {
@@ -57,6 +57,10 @@ func testProviderRecovery(t *testing.T, ordinary string) {
 							}
 							book["id"] = "kept"
 							delete(book, "path")
+							if replay {
+								delete(book, "access")
+								delete(book, "aliases")
+							}
 							book["tags"] = []string{"default"}
 							book["details"] = map[string]any{"pageCount": 12, "illustrated": false}
 						}
@@ -121,7 +125,7 @@ func testProviderRecovery(t *testing.T, ordinary string) {
 				cfg := func(title, edition, key string) {
 					opts := ""
 					if replay {
-						opts = fmt.Sprintf(" idempotency_key = %q\n path = \"/library A\"", key)
+						opts = fmt.Sprintf(" idempotency_key = %q\n path = \"/library A\"\n access = jsonencode({kind=\"public\"})\n aliases = [\"book\"]", key)
 					}
 					write("main.tf", fmt.Sprintf(`terraform {
  required_providers {
@@ -181,7 +185,12 @@ resource "shelf_book" "reading" {
 				plan(0)
 				if replay {
 					tf(0, "state", "rm", name)
-					tf(0, "import", "-no-color", name, "kept?path=%2Flibrary+A&idempotency_key=creation-a")
+					for _, invalid := range []string{"access=%7B%22kind%22%3A%22member%22%7D", "aliases=17", "path=a&path=b", "title=override"} {
+						if out := tf(1, "import", "-no-color", name, "kept?"+invalid); !strings.Contains(out, "Invalid import options") {
+							t.Fatal(out)
+						}
+					}
+					tf(0, "import", "-no-color", name, "kept?path=%2Flibrary+A&idempotency_key=creation-a&access=%7B%22kind%22%3A%22public%22%7D&aliases=%5B%22book%22%5D")
 					plan(0)
 					cfg("next", "paperback", "creation-a")
 					apply(0)
