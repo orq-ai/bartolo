@@ -29,6 +29,7 @@ type Terraform struct {
 }
 
 type Operator struct {
+	Image         string `json:"image,omitempty"`
 	Group         string `json:"group,omitempty"`
 	Version       string `json:"version,omitempty"`
 	Module        string `json:"module,omitempty"`
@@ -37,19 +38,20 @@ type Operator struct {
 }
 
 type Mapping struct {
-	Create       string   `json:"create,omitempty"`
-	Read         string   `json:"read"`
-	Update       string   `json:"update,omitempty"`
-	Delete       string   `json:"delete,omitempty"`
-	ID           string   `json:"id,omitempty"`
-	IDParam      string   `json:"id_param,omitempty"`
-	ResponsePath string   `json:"response_path,omitempty"`
-	Kind         string   `json:"kind,omitempty"`
-	Plural       string   `json:"plural,omitempty"`
-	Replace      []string `json:"replace,omitempty"`
-	InputOnly    []string `json:"input_only,omitempty"`
-	Sensitive    []string `json:"sensitive,omitempty"`
-	Ignore       []string `json:"ignore,omitempty"`
+	IdempotentCreate bool     `json:"idempotent_create,omitempty"`
+	Create           string   `json:"create,omitempty"`
+	Read             string   `json:"read"`
+	Update           string   `json:"update,omitempty"`
+	Delete           string   `json:"delete,omitempty"`
+	ID               string   `json:"id,omitempty"`
+	IDParam          string   `json:"id_param,omitempty"`
+	ResponsePath     string   `json:"response_path,omitempty"`
+	Kind             string   `json:"kind,omitempty"`
+	Plural           string   `json:"plural,omitempty"`
+	Replace          []string `json:"replace,omitempty"`
+	InputOnly        []string `json:"input_only,omitempty"`
+	Sensitive        []string `json:"sensitive,omitempty"`
+	Ignore           []string `json:"ignore,omitempty"`
 }
 
 type Config struct {
@@ -67,6 +69,7 @@ var (
 	labelName       = regexp.MustCompile(`^[a-z][a-z0-9-]*[a-z0-9]$|^[a-z]$`)
 	groupName       = regexp.MustCompile(`^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$`)
 	apiVersion      = regexp.MustCompile(`^v[1-9][0-9]*((alpha|beta)[1-9][0-9]*)?$`)
+	operatorImage   = regexp.MustCompile(`^(?:[a-z0-9][a-z0-9.-]*(?::[0-9]+)?/)?(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$`)
 	providerAddress = regexp.MustCompile(`^[a-z0-9.-]+/[a-zA-Z0-9_-]+/[a-z0-9-]+$`)
 )
 
@@ -101,6 +104,9 @@ func (c Config) Check() error {
 			}
 			if o.Version != "" && !apiVersion.MatchString(o.Version) {
 				return fmt.Errorf("invalid operator.version %q", o.Version)
+			}
+			if o.Image != "" && (len(o.Image) > 512 || !operatorImage.MatchString(o.Image)) {
+				return fmt.Errorf("operator.image must include a tag or sha256 digest")
 			}
 			if o.ResyncSeconds < 0 || o.ResyncSeconds > 86400 {
 				return fmt.Errorf("operator.resync_seconds must be between 0 and 86400")

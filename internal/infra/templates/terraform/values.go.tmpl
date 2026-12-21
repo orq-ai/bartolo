@@ -227,9 +227,13 @@ func idFrom(values map[string]attr.Value) string {
 	return id.ValueString()
 }
 
-// Store the API's actual values on refresh. Keep the user's JSON formatting
-// when semantically identical, and never copy omitted server defaults into an
-// unconfigured optional attribute.
+// An omitted PATCH input that the API cannot clear stays server-managed.
+// Preserve it on import, but do not write an inferred value back to the API.
+func serverDefault(r remote.Resource, f remote.Field) bool {
+	return r.Update.Method == "PATCH" && f.Input && f.Output && !f.Required && f.Mutable && !f.Replace && f.UpdateShape != nil && !f.UpdateShape.Nullable
+}
+
+// Preserve the user's JSON formatting for semantically identical values.
 func refresh(ctx context.Context, r remote.Resource, state *tfsdk.State, id string, prior map[string]attr.Value, actual map[string]any, lookupOnly bool, d *diag.Diagnostics) {
 	d.Append(state.SetAttribute(ctx, path.Root("id"), id)...)
 	for _, f := range r.Fields {
@@ -240,6 +244,11 @@ func refresh(ctx context.Context, r remote.Resource, state *tfsdk.State, id stri
 		val := old
 		if f.Output && (prior == nil || lookupOnly || !f.Input || f.Required || old != nil && !old.IsNull()) {
 			next := actual[f.Wire]
+			// A computed placeholder in the plan is not a request to take
+			// ownership of an omitted default. Keep the prior null on upgrades.
+			if !lookupOnly && serverDefault(r, f) && old != nil && old.IsUnknown() {
+				next = nil
+			}
 			item, err := toTF(ctx, f.Shape, next)
 			if err != nil {
 				d.AddAttributeError(path.Root(f.Name), "Invalid API response", err.Error())

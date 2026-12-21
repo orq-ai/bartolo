@@ -53,7 +53,7 @@ func (o *Operator) render(d remote.Definition) (Module, error) {
 	if err != nil {
 		return m, err
 	}
-	controller := strings.NewReplacer("APP_NAME", name, "API_GROUP", strconv.Quote(group), "API_RESOURCES", quoted(plurals), "API_SUBRESOURCES", quoted(subresources), "CREDENTIAL_NAME", strconv.Quote(d.KeyEnv), "OPTIONAL_TOKEN", strconv.FormatBool(!authRequired)).Replace(string(src))
+	controller := strings.NewReplacer("APP_NAME", name, "API_GROUP", strconv.Quote(group), "API_RESOURCES", quoted(plurals), "API_SUBRESOURCES", quoted(subresources), "CONTROLLER_IMAGE", strconv.Quote(cmp.Or(o.Image, "localhost/"+name+":dev")), "CREDENTIAL_FILE", strconv.Quote(d.KeyEnv+"_FILE"), "OPTIONAL_TOKEN", strconv.FormatBool(!authRequired)).Replace(string(src))
 	m.Files["deploy/controller.yaml"] = []byte(YAMLHeader + controller)
 	m.Files["Dockerfile"] = []byte(`FROM golang:1.26 AS build
 WORKDIR /src
@@ -141,7 +141,7 @@ func crd(r remote.Resource, group, version string) object {
 	condition := object{"type": "object", "required": []string{"type", "status", "reason", "message", "lastTransitionTime"}, "properties": object{
 		"type": str, "status": str, "message": str, "reason": str, "lastTransitionTime": object{"type": "string", "format": "date-time"}, "observedGeneration": generation,
 	}}
-	status := object{"type": "object", "properties": object{"id": str, "requestId": str, "missingSince": str, "immutableHash": str, "observedGeneration": generation, "appliedGeneration": generation, "conditions": object{"type": "array", "items": condition, "x-kubernetes-list-type": "map", "x-kubernetes-list-map-keys": []string{"type"}}}}
+	status := object{"type": "object", "properties": object{"id": str, "requestId": str, "observedRetry": str, "retryAt": str, "failures": generation, "missingSince": str, "immutableHash": str, "observedGeneration": generation, "appliedGeneration": generation, "conditions": object{"type": "array", "items": condition, "x-kubernetes-list-type": "map", "x-kubernetes-list-map-keys": []string{"type"}}}}
 	spec := object{"type": "object", "required": []string{"parameters"}, "properties": object{"parameters": params, "deletionPolicy": object{"type": "string", "enum": []string{"Delete", "Retain"}, "default": "Delete"}}}
 	schema := object{"type": "object", "required": []string{"spec"}, "properties": object{"spec": spec, "status": status}}
 	return object{

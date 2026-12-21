@@ -5,9 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
+	jitter "math/rand/v2"
 	"reflect"
+	"strings"
 	"time"
 
 	"MODULE/internal/remote"
@@ -37,7 +38,20 @@ func (c *controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
 	token, _, _ := unstructured.NestedString(obj.Object, "status", "requestId")
-	if !obj.GetDeletionTimestamp().IsZero() {
+	observed, _, _ := unstructured.NestedInt64(obj.Object, "status", "observedGeneration")
+	reason := priorReason(obj)
+	deleting := !obj.GetDeletionTimestamp().IsZero()
+	observedRetry, _, _ := unstructured.NestedString(obj.Object, "status", "observedRetry")
+	if observed == obj.GetGeneration() && observedRetry == retryMarker(obj) && deleting == strings.HasPrefix(reason, "Delete") {
+		if strings.HasSuffix(reason, "Rejected") || reason == "CreateUnknown" {
+			return ctrl.Result{}, nil
+		}
+		retry, _, _ := unstructured.NestedString(obj.Object, "status", "retryAt")
+		if until, err := time.Parse(time.RFC3339Nano, retry); err == nil && time.Until(until) > 0 {
+			return ctrl.Result{RequeueAfter: time.Until(until)}, nil
+		}
+	}
+	if deleting {
 		return c.remove(ctx, obj, id, token, params)
 	}
 	if previous, _, _ := unstructured.NestedString(obj.Object, "status", "immutableHash"); previous != "" && previous != c.immutableHash(obj) {
@@ -52,16 +66,7 @@ func (c *controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, c.Patch(ctx, obj, optimistic(before))
 	}
 	if id == "" {
-		// Persist the key before POST. A lost response or a failed status write
-		// replays the same key. APIs must implement idempotency for this guarantee.
-		if token == "" {
-			return ctrl.Result{}, c.report(ctx, obj, "", rand.Text(), "False", "Creating", "Waiting for external ID")
-		}
-		id, err = c.api.Create(ctx, c.def, params, token)
-		if err != nil {
-			return c.failure(ctx, obj, "", token, "CreateFailed", err)
-		}
-		return ctrl.Result{}, c.report(ctx, obj, id, "", "False", "Created", "Confirming the external resource")
+		return c.create(ctx, obj, params, token)
 	}
 	actual, err := c.api.Read(ctx, c.def, id, params)
 	if remote.Missing(err) {
@@ -80,7 +85,7 @@ func (c *controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			if remaining := time.Until(started.Add(3 * time.Second)); remaining > 0 {
 				return ctrl.Result{RequeueAfter: remaining}, nil
 			}
-			return ctrl.Result{}, c.report(ctx, obj, "", rand.Text(), "False", "Creating", "Recreating a missing resource")
+			return c.create(ctx, obj, params, "")
 		default:
 			return ctrl.Result{RequeueAfter: 3 * time.Second}, c.report(ctx, obj, id, "", "False", "NotFound", "Confirming external deletion")
 		}
@@ -119,6 +124,36 @@ func (c *controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, c.report(ctx, obj, id, "", "False", "Updated", "Verifying the update")
 	}
 	return ctrl.Result{RequeueAfter: c.interval}, c.report(ctx, obj, id, "", "True", "Synced", "External resource matches the desired state")
+}
+
+func (c *controller) create(ctx context.Context, obj *unstructured.Unstructured, params map[string]any, token string) (ctrl.Result, error) {
+	// Only the reconciler that persisted this key may make the first POST.
+	// Resuming after a crash requires an explicit replay guarantee.
+	first := token == "" || priorReason(obj) == "CreateThrottled"
+	if first {
+		if token == "" {
+			token = rand.Text()
+		}
+		if err := c.report(ctx, obj, "", token, "False", "Creating", "Waiting for external ID"); err != nil {
+			return ctrl.Result{}, err
+		}
+	} else if !c.def.Create.Idempotent || priorReason(obj) == "CreateUnknown" {
+		return ctrl.Result{}, c.report(ctx, obj, "", token, "False", "CreateUnknown", "Verify the earlier create before proceeding. Automatic replay is disabled.")
+	}
+	id, err := c.api.CreateOnce(ctx, c.def, params, token)
+	if err == nil {
+		return ctrl.Result{}, c.report(ctx, obj, id, "", "False", "Created", "Confirming the external resource")
+	}
+	if first && remote.Rejected(err) {
+		return ctrl.Result{}, c.report(ctx, obj, "", "", "False", "CreateRejected", err.Error())
+	}
+	if remote.Throttled(err) && first {
+		return c.failure(ctx, obj, "", token, "CreateThrottled", err)
+	}
+	if !c.def.Create.Idempotent || remote.Conflict(err) || remote.Rejected(err) {
+		return ctrl.Result{}, c.report(ctx, obj, "", token, "False", "CreateUnknown", err.Error()+". Verify the previous create before proceeding.")
+	}
+	return c.failure(ctx, obj, "", token, "CreateFailed", err)
 }
 
 func (c *controller) remove(ctx context.Context, obj *unstructured.Unstructured, id, token string, params map[string]any) (ctrl.Result, error) {
@@ -168,6 +203,13 @@ func optimistic(before client.Object) client.Patch {
 	return client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 }
 
+func retryMarker(obj *unstructured.Unstructured) string {
+	if value := obj.GetAnnotations()[group+"/retry"]; value != "" {
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+	}
+	return ""
+}
+
 func priorReason(obj *unstructured.Unstructured) string {
 	c := condition(obj)
 	reason, _ := c["reason"].(string)
@@ -184,10 +226,20 @@ func condition(obj *unstructured.Unstructured) map[string]any {
 }
 
 func (c *controller) failure(ctx context.Context, obj *unstructured.Unstructured, id, token, reason string, err error) (ctrl.Result, error) {
-	return ctrl.Result{}, errors.Join(err, c.report(ctx, obj, id, token, "False", reason, err.Error()))
+	if remote.Rejected(err) || remote.Conflict(err) {
+		reason = strings.TrimSuffix(reason, "Failed") + "Rejected"
+		return ctrl.Result{}, c.report(ctx, obj, id, token, "False", reason, err.Error())
+	}
+	failures, _, _ := unstructured.NestedInt64(obj.Object, "status", "failures")
+	delay := max(remote.RetryDelay(err), time.Second<<min(7, max(0, failures))) + jitter.N(time.Second)
+	return ctrl.Result{RequeueAfter: delay}, c.writeStatus(ctx, obj, id, token, "False", reason, err.Error(), delay)
 }
 
 func (c *controller) report(ctx context.Context, obj *unstructured.Unstructured, id, token, state, reason, message string) error {
+	return c.writeStatus(ctx, obj, id, token, state, reason, message, 0)
+}
+
+func (c *controller) writeStatus(ctx context.Context, obj *unstructured.Unstructured, id, token, state, reason, message string, delay time.Duration) error {
 	old := condition(obj)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if old["status"] == state && old["lastTransitionTime"] != nil {
@@ -196,7 +248,18 @@ func (c *controller) report(ctx context.Context, obj *unstructured.Unstructured,
 	gen := obj.GetGeneration()
 	ready := map[string]any{"type": "Ready", "status": state, "reason": reason, "message": message, "observedGeneration": gen, "lastTransitionTime": now}
 	status := map[string]any{"observedGeneration": gen, "conditions": []any{ready}}
-	if previous, _, _ := unstructured.NestedString(obj.Object, "status", "immutableHash"); previous != "" {
+	if marker := retryMarker(obj); marker != "" {
+		status["observedRetry"] = marker
+	}
+	failures, _, _ := unstructured.NestedInt64(obj.Object, "status", "failures")
+	if reason == "Creating" && failures > 0 {
+		status["failures"] = failures
+	}
+	if delay > 0 {
+		status["failures"] = min(8, failures+1)
+		status["retryAt"] = time.Now().UTC().Add(delay).Format(time.RFC3339Nano)
+	}
+	if previous, _, _ := unstructured.NestedString(obj.Object, "status", "immutableHash"); previous != "" && (token != "" || id != "") {
 		status["immutableHash"] = previous
 	} else if token != "" || id != "" {
 		status["immutableHash"] = c.immutableHash(obj)

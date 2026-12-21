@@ -9,12 +9,15 @@ import (
 func SURFACESchema(r remote.Resource) schema.Schema {
 	const lookupOnly = LOOKUP
 	attrs := map[string]schema.Attribute{"id": schema.StringAttribute{Required: lookupOnly, Computed: !lookupOnly, Description: "External resource identifier."}}
+	if !lookupOnly && r.Create.Idempotent {
+		attrs["idempotency_key"] = schema.StringAttribute{Required: true, Description: "Unique token for this resource creation. Keep stable across retries and choose a new token for each replacement."}
+	}
 	for _, f := range r.Fields {
 		if lookupOnly && !f.Output && !f.Parent {
 			continue
 		}
 		input := f.Parent || f.Input && !lookupOnly
-		attrs[f.Name] = SURFACEAttribute(f.Shape, input, f.Required && input, f.Sensitive, f.Description)
+		attrs[f.Name] = SURFACEAttribute(f.Shape, input, f.Required && input, !input || !lookupOnly && serverDefault(r, f), f.Sensitive, f.Description)
 	}
 	return schema.Schema{Description: "API " + r.Name + " by ID.", Attributes: attrs}
 }
@@ -22,12 +25,12 @@ func SURFACESchema(r remote.Resource) schema.Schema {
 func SURFACEChildren(s remote.Shape, input bool) map[string]schema.Attribute {
 	attrs := map[string]schema.Attribute{}
 	for wire, key := range s.Names {
-		attrs[key] = SURFACEAttribute(s.Properties[wire], input, input && slices.Contains(s.Required, wire), false, "")
+		attrs[key] = SURFACEAttribute(s.Properties[wire], input, input && slices.Contains(s.Required, wire), !input, false, "")
 	}
 	return attrs
 }
 
-func SURFACEAttribute(s remote.Shape, input, required, secret bool, description string) schema.Attribute {
+func SURFACEAttribute(s remote.Shape, input, required, computed, secret bool, description string) schema.Attribute {
 	switch s.Kind {
 	case "integer":
 		return schema.Int64Attribute{COMMON}

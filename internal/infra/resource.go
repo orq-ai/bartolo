@@ -99,11 +99,15 @@ func makeResource(name string, m Mapping, model *sdkmodel.Model) (remote.Resourc
 	if err != nil {
 		return r, err
 	}
+	if m.IdempotentCreate && m.Create == "" {
+		return r, fmt.Errorf("idempotent_create requires a managed resource")
+	}
 	if m.Create != "" {
 		create, r.Create, err = resolve(model, m.Create, "POST")
 		if err != nil {
 			return r, err
 		}
+		r.Create.Idempotent = m.IdempotentCreate
 		_, r.Delete, err = resolve(model, m.Delete, "DELETE")
 		if err != nil {
 			return r, err
@@ -142,11 +146,20 @@ func makeResource(name string, m Mapping, model *sdkmodel.Model) (remote.Resourc
 	if err != nil {
 		return r, err
 	}
+	// Some APIs moved from flat responses to a single required, named
+	// envelope. Infer only this unambiguous case and verify create below.
+	if r.ResponsePath == "" && len(readType.Fields) == 1 {
+		f := readType.Fields[0]
+		if f.Name == name && f.Required && !f.WriteOnly && f.Type.Type.Kind == sdkmodel.KindObject && findField(f.Type.Type, r.ID) != nil {
+			r.ResponsePath = name
+			readType = f.Type.Type
+		}
+	}
 	if err = checkID(readType, r.ID, read.ID); err != nil {
 		return r, err
 	}
 	if create != nil {
-		out, err := response(create, m.ResponsePath)
+		out, err := response(create, r.ResponsePath)
 		if err != nil {
 			return r, err
 		}
@@ -166,6 +179,9 @@ func makeResource(name string, m Mapping, model *sdkmodel.Model) (remote.Resourc
 		return r, fmt.Errorf("%s: missing update body", update.ID)
 	}
 	used := map[string]bool{"id": true, "count": true, "depends_on": true, "provider": true, "for_each": true, "lifecycle": true, "connection": true, "provisioner": true}
+	if m.IdempotentCreate {
+		used["idempotency_key"] = true
+	}
 	fields := map[string]remote.Field{}
 	add := func(f remote.Field) error {
 		f.Name = strings.Join(sdkclient.Words(f.Wire), "_")

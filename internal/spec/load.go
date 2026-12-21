@@ -49,21 +49,35 @@ func normalizeBounds(node *yaml.Node) bool {
 		if key == "exclusiveMaximum" {
 			bound = "maximum"
 		}
-		if !hasKey(node, bound) {
+		// The two constraints are conjunctive. Only the winning bound
+		// carries its exclusivity. An equal exclusive bound wins the tie.
+		exclusive := "true"
+		pos := boundIndex(node, bound)
+		if pos < 0 {
 			k := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: bound}
 			node.Content = append(node.Content, k, value)
+		} else {
+			var inclusiveValue, exclusiveValue float64
+			if node.Content[pos].Decode(&inclusiveValue) != nil || value.Decode(&exclusiveValue) != nil {
+				continue
+			}
+			if (bound == "minimum" && inclusiveValue > exclusiveValue) || (bound == "maximum" && inclusiveValue < exclusiveValue) {
+				exclusive = "false"
+			} else {
+				node.Content[pos] = value
+			}
 		}
-		node.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"}
+		node.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: exclusive}
 		changed = true
 	}
 	return changed
 }
 
-func hasKey(node *yaml.Node, key string) bool {
+func boundIndex(node *yaml.Node, key string) int {
 	for i := 0; i < len(node.Content); i += 2 {
 		if node.Content[i].Value == key {
-			return true
+			return i + 1
 		}
 	}
-	return false
+	return -1
 }
