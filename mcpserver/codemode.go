@@ -54,7 +54,7 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 	properties := map[string]any{
 		"code": map[string]any{
 			"type": "string", "minLength": 1, "maxLength": maxCodeBytes,
-			"description": `Body of an async JavaScript function. Use return await call("operation_name", {}) with a name and arguments from search. Return only the data the caller needs. The UTF-8 byte limit is 16 KiB.`,
+			"description": `Async JavaScript function body, up to 16 KiB of UTF-8. Use a name and arguments from search, e.g. return await call("operation_name", {}). Return a JSON value explicitly. Limit each call's arguments, its response and the final result to 256 KiB each.`,
 		},
 	}
 	description := fmt.Sprintf("Combine or filter API results in JavaScript with up to %d sequential calls in %s. "+
@@ -65,8 +65,8 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 	} else {
 		properties["write_operations"] = map[string]any{
 			"type": "array", "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
-			"maxItems": maxCodeCalls, "uniqueItems": true,
-			"description": "Include each operation from search with read_only set to false that the user approved for this script. Omit for reads.",
+			"maxItems":    maxCodeCalls,
+			"description": "Omit for reads. For each approved operation with read_only false, list its exact name from search once. A loop can run the same write more than once. Confirm all iterations first.",
 		}
 		description += " Writes require explicit write_operations. They may change or delete data, incur charges or contact external services. Earlier calls cannot be rolled back on error. Do not retry writes automatically."
 	}
@@ -101,7 +101,7 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 			InputSchema: input,
 			OutputSchema: json.RawMessage(`{"type":"object","properties":{"result":{
 				"type":["object","array","string","number","boolean","null"],
-				"description":"The JSON value returned by the script. Its shape depends on the return expression."}},
+				"description":"The script's return value. For example, return {count: 3} produces a result object with count equal to 3. Returning a call directly preserves that operation's output shape from search."}},
 				"required":["result"],"additionalProperties":false}`),
 			Handler: c.executeCode(run),
 		},
@@ -120,6 +120,11 @@ func (c *operationCatalog) executeCode(run CodeExecutor) ToolHandler {
 		names, _ := args["write_operations"].([]any)
 		for _, raw := range names {
 			name, _ := raw.(string)
+			// Some clients accept uniqueItems without enforcing it. Check the
+			// whole declaration here before starting JavaScript or making calls.
+			if writes[name] {
+				return nil, errors.New("duplicate name in write_operations, list each approved operation only once")
+			}
 			op, ok := c.find(name)
 			if !ok || op.ReadOnly {
 				return nil, fmt.Errorf("%q is not an available write operation; check search before listing writes", name)

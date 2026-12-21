@@ -105,7 +105,7 @@ go build -o shelf ./cmd/shelf
 
 The same flag works over HTTP. Each script starts in a fresh interpreter with no filesystem, network API or module loader. The only host function, `call(name, arguments)`, runs one operation at a time using the request's credentials and normal schema validation. Filters apply to the underlying operation names. `WrapAll` runs on the outer tool and each nested operation. MCP receiving middleware sees the outer request only. With `KeepTools`, hidden operations are available only when the server also enables `DiscoverTools`.
 
-Use `--read-only` to exclude writes. Otherwise the caller must list each intended write in `write_operations`, for example `["books_create"]`. Review the script and confirm the actions before running it. The list does not grant API permissions. Writes can run more than once in a loop and are never rolled back, even on timeout.
+Use `--read-only` to exclude writes. Otherwise list each approved operation name once in `write_operations`, for example `["books_create"]`. The server rejects duplicate names before starting the script. Review every action, including loop iterations. A script can run the same write more than once, and earlier writes persist after errors or timeouts. The API still checks permissions.
 
 Each execution has a 15-second deadline including API calls, eight calls, a 16 KiB source limit, a 16 MiB interpreter heap budget and a 256 KiB limit per JSON argument object, operation result and returned value. At most four scripts run concurrently per server. The interpreter runs in the server process. Use process-level resource limits and isolation for untrusted tenants.
 

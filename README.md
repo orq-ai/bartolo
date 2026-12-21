@@ -144,9 +144,9 @@ network or module loader. Each call goes through the selected operation's
 input validation, wrappers and credentials. `--tools`, `--groups` and
 `--read-only` restrict both discovery and execution.
 
-Review the whole script before approving it. Each write must appear by
-name in the separate `write_operations` array. The list records intent,
-and the upstream API still checks permissions. A script can issue up to
+Review the whole script before approving it. List each approved operation
+name once in `write_operations`. Duplicate names stop the script before any
+API calls. The upstream API still checks permissions. A script can issue up to
 eight calls in 15 seconds. Earlier writes persist if a later call fails.
 See the [code mode guide](website/src/docs/mcp.md#code-mode-for-large-apis)
 for limits and an example.

@@ -52,6 +52,9 @@ func TestCodeModeSearchAndExecute(t *testing.T) {
 	if !defs[0].ReadOnly || defs[0].OpenWorld || defs[1].ReadOnly || !defs[1].Destructive || !defs[1].OpenWorld {
 		t.Fatal("behavior hints must describe all reachable operations")
 	}
+	if bytes.Contains(defs[1].InputSchema, []byte("uniqueItems")) {
+		t.Fatal("duplicate writes should be rejected in the handler for all clients")
+	}
 	cs := newSession(t, defs)
 	codeCall(t, cs, "search", nil, false, `"total":2`)
 	codeCall(t, cs, "search", map[string]any{"group": "echo", "limit": 1}, false, `"next_offset":1`)
@@ -61,6 +64,7 @@ func TestCodeModeSearchAndExecute(t *testing.T) {
 	codeCall(t, cs, "search", map[string]any{"name": "echo_echo", "group": "echo"}, true, "name alone")
 	codeCall(t, cs, "execute", map[string]any{"code": `const one = await call("echo_echo", {name:"a"}); return call("echo_echo", {name:one.echoed+"b"});`}, false, `"result":{"echoed":"ab"}`)
 	codeCall(t, cs, "execute", map[string]any{"code": `return call("echo_delete");`, "write_operations": []string{"echo_delete"}}, false, `"ok":true`)
+	codeCall(t, cs, "execute", map[string]any{"code": `return call("echo_delete");`, "write_operations": []string{"echo_delete", "echo_delete"}}, true, "duplicate name in write_operations")
 	codeCall(t, cs, "execute", map[string]any{"code": `return call("echo_delete");`}, true, "write_operations")
 	codeCall(t, cs, "execute", map[string]any{"code": `return call("echo_echo",{});`}, true, `required field "name"`)
 	codeCall(t, cs, "execute", map[string]any{"code": `return call("echo_echo",{name:["do-not-echo"]});`}, true, "check")
