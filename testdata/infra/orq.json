@@ -1,0 +1,47 @@
+{
+  "app_name": "orq",
+  "terraform": {},
+  "operator": {
+    "group": "orq.example.com"
+  },
+  "resources": {
+    "agent": {
+      "create": "CreateAgentRequest",
+      "read": "RetrieveAgentRequest",
+      "update": "UpdateAgent",
+      "delete": "DeleteAgent",
+      "id": "key",
+      "input_only": [
+        "model"
+      ]
+    },
+    "dataset": {
+      "create": "CreateDataset",
+      "read": "RetrieveDataset",
+      "update": "UpdateDataset",
+      "delete": "DeleteDataset",
+      "id": "_id"
+    },
+    "identity": {
+      "create": "CreateIdentity",
+      "read": "RetrieveIdentity",
+      "update": "UpdateIdentity",
+      "delete": "DeleteIdentity",
+      "id": "_id"
+    },
+    "memory_store": {
+      "create": "CreateMemoryStore",
+      "read": "RetrieveMemoryStore",
+      "update": "UpdateMemoryStore",
+      "delete": "DeleteMemoryStore",
+      "id": "key"
+    },
+    "prompt": {
+      "create": "CreatePrompt",
+      "read": "GetOnePrompt",
+      "update": "UpdatePrompt",
+      "delete": "DeletePrompt",
+      "id": "_id"
+    }
+  }
+}

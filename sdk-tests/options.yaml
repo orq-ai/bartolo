@@ -1,0 +1,33 @@
+openapi: 3.1.0
+info: {title: Optional authentication, version: "1"}
+security: [{}, {key: []}]
+components:
+  securitySchemes:
+    key: {type: apiKey, in: header, name: X-Key}
+  schemas:
+    Input:
+      type: object
+      required: [meta, list]
+      additionalProperties: false
+      properties:
+        meta: {type: object, additionalProperties: {type: string}}
+        list: {type: array, minItems: 1, maxItems: 2, items: {type: string, pattern: "^[a-z]+$"}}
+        str: {type: string, minLength: 2, maxLength: 5}
+        bool: {type: boolean}
+paths:
+  /forms:
+    post:
+      operationId: submit
+      x-sdk-group: forms
+      x-sdk-name: submit
+      parameters:
+        - name: attempts
+          in: query
+          schema: {type: integer, minimum: 2, exclusiveMaximum: 8, multipleOf: 2}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: "#/components/schemas/Input"}
+      responses:
+        "204": {description: OK}

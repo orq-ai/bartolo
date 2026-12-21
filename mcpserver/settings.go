@@ -26,6 +26,9 @@ type settings struct {
 	protocolVersions []string
 	traceContext     *bool
 	serverCard       *ServerCard
+	mode             string
+	codeEndpoint     string
+	setupPage        bool
 }
 
 // Metadata describes the server to clients beyond its name and version
@@ -141,6 +144,9 @@ func CheckOptions(opts ...Option) error {
 
 // validate reports settings the server could not honor, before it starts.
 func (s settings) validate() error {
+	if err := s.validateEndpoints(); err != nil {
+		return err
+	}
 	if err := s.metadata.validate(); err != nil {
 		return err
 	}

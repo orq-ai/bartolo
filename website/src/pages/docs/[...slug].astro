@@ -1,0 +1,72 @@
+---
+import { render, type CollectionEntry } from "astro:content";
+import { Icon } from "astro-icon/components";
+import Site from "../../layouts/Site.astro";
+import { allDocs, docURL, repo } from "../../lib/site";
+import "../../styles/docs.css";
+
+export async function getStaticPaths() {
+  const docs = await allDocs();
+  return docs.map((page, index) => ({
+    params: { slug: page.id === "overview" ? undefined : page.id },
+    props: { page, index },
+  }));
+}
+
+interface Props { page: CollectionEntry<"docs">; index: number }
+const { page, index } = Astro.props;
+const { Content, headings } = await render(page);
+const docs = await allDocs();
+const groups = [...new Set(docs.map((entry) => entry.data.group))];
+const { title, description, group } = page.data;
+const sections = headings.filter((heading) => heading.depth === 2);
+const prev = docs[index - 1];
+const next = docs[index + 1];
+---
+<Site title={title} description={description} headings={sections}>
+  <Fragment slot="sidebar">
+    {groups.map((category) => (
+      <nav class="doc-group" aria-label={category}>
+        <h2>{category}</h2>
+        {docs.filter((doc) => doc.data.group === category).map((doc) => (
+          <a href={docURL(doc.id)} aria-current={page.id === doc.id ? "page" : undefined}>
+            {doc.data.label ?? doc.data.title}
+          </a>
+        ))}
+      </nav>
+    ))}
+  </Fragment>
+  <article class="doc">
+    <div class="breadcrumbs"><a href="/docs/">Docs</a><Icon name="ph:caret-right" />{group}</div>
+    <h1>{title}</h1>
+    <p class="lead">{description}</p>
+    <details class="section-menu">
+      <summary>On this page <Icon name="ph:caret-down" /></summary>
+      {sections.map(({ slug, text }) => <a href={"#" + slug}>{text}</a>)}
+    </details>
+    <div class="prose"><Content /></div>
+    <a class="source" href={repo + "/blob/main/website/src/docs/" + page.id + ".md"}>
+      <Icon name="simple-icons:github" /> View source on GitHub <Icon name="ph:arrow-up-right" />
+    </a>
+    <nav class="pager" aria-label="More guides">
+      {prev && <a href={docURL(prev.id)} rel="prev">
+        <small><Icon name="ph:arrow-left" /> Previous</small>{prev.data.label ?? prev.data.title}
+      </a>}
+      {next && <a href={docURL(next.id)} rel="next">
+        <small>Next <Icon name="ph:arrow-right" /></small>{next.data.label ?? next.data.title}
+      </a>}
+    </nav>
+  </article>
+</Site>
+<script>
+  // Wide tables stack on small screens. Keep the extra columns identifiable.
+  for (const table of document.querySelectorAll<HTMLTableElement>(".prose table")) {
+    const headings = table.tHead?.rows[0].cells;
+    if (!headings || headings.length < 3) continue;
+    for (const row of table.tBodies[0].rows) {
+      for (const cell of Array.from(row.cells).slice(1)) {
+        cell.dataset.label = headings[cell.cellIndex].textContent;
+      }
+    }
+  }
+</script>

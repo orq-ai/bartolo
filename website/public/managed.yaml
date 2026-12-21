@@ -1,0 +1,107 @@
+openapi: 3.0.3
+info: { title: Shelf, version: 1.0.0 }
+servers:
+  - url: http://127.0.0.1:8080
+x-bartolo-resources:
+  book:
+    create: createBook
+    read: getBook
+    update: updateBook
+    delete: deleteBook
+    replace: [edition]
+paths:
+  /books:
+    post:
+      operationId: createBook
+      tags: [Books]
+      x-bartolo-name: create
+      x-sdk-group: books
+      x-sdk-name: create
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema: { type: string }
+      requestBody: { $ref: "#/components/requestBodies/Book" }
+      responses:
+        "201": { $ref: "#/components/responses/Book" }
+  /books/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getBook
+      tags: [Books]
+      x-bartolo-name: get
+      x-sdk-group: books
+      x-sdk-name: get
+      responses:
+        "200": { $ref: "#/components/responses/Book" }
+    patch:
+      operationId: updateBook
+      tags: [Books]
+      x-bartolo-name: update
+      x-sdk-group: books
+      x-sdk-name: update
+      requestBody: { $ref: "#/components/requestBodies/Book" }
+      responses:
+        "200": { $ref: "#/components/responses/Book" }
+    delete:
+      operationId: deleteBook
+      tags: [Books]
+      x-bartolo-name: delete
+      x-sdk-group: books
+      x-sdk-name: delete
+      responses:
+        "204": { description: The book was removed }
+components:
+  requestBodies:
+    Book:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Book" }
+  responses:
+    Book:
+      description: A book
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Book" }
+  schemas:
+    Book:
+      type: object
+      required: [id, title]
+      properties:
+        id: { type: string, readOnly: true }
+        title: { type: string, minLength: 1 }
+        edition: { type: string, enum: [paperback, hardcover] }
+        tags:
+          type: array
+          items: { type: string }
+        details:
+          type: object
+          required: [pageCount]
+          properties:
+            pageCount: { type: integer, minimum: 1 }
+            illustrated: { type: boolean }
+        access:
+          oneOf:
+            - { $ref: "#/components/schemas/Public" }
+            - { $ref: "#/components/schemas/Member" }
+          discriminator:
+            propertyName: kind
+            mapping:
+              public: "#/components/schemas/Public"
+              member: "#/components/schemas/Member"
+    Public:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [public] }
+    Member:
+      type: object
+      required: [kind, memberId]
+      properties:
+        kind: { type: string, enum: [member] }
+        memberId: { type: string, minLength: 1 }

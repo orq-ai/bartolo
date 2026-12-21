@@ -56,11 +56,13 @@ type ToolDef struct {
 	// OutputSchema is the JSON Schema for the structured result. nil → omitted.
 	OutputSchema json.RawMessage
 
-	// ReadOnly/Destructive/Idempotent map to the MCP tool annotations and are
-	// derived from the HTTP method by the generator.
+	// ReadOnly/Destructive/Idempotent/OpenWorld map to the MCP tool annotations
+	// and default from the HTTP method; x-bartolo-mcp-hints overrides them per
+	// operation.
 	ReadOnly    bool
 	Destructive bool
 	Idempotent  bool
+	OpenWorld   bool
 
 	// Routes maps each top-level input property to its wire destination.
 	Routes []ArgRoute
@@ -76,6 +78,9 @@ type ToolDef struct {
 	// hidden marks a generated tool KeepTools left out: not listed, and only
 	// reachable through DiscoverTools.
 	hidden bool
+	// Discovery calls preserve object results and wrap only unstructured
+	// values in structuredContent. Their text stays compatible with old clients.
+	dynamicResult bool
 }
 
 // ToolHandler is the business-logic callback for one MCP tool. It runs after
@@ -84,10 +89,11 @@ type ToolDef struct {
 type ToolHandler func(ctx context.Context, args map[string]any) (any, error)
 
 // annotations builds the MCP tool annotations for this definition. The API
-// domain is closed, so OpenWorldHint is always false.
+// domain is closed by default (OpenWorld false); an operation can opt in with
+// x-bartolo-mcp-hints when it calls beyond the API.
 func (d ToolDef) annotations() *mcp.ToolAnnotations {
 	destructive := d.Destructive
-	openWorld := false
+	openWorld := d.OpenWorld
 	return &mcp.ToolAnnotations{
 		Title:           d.Title,
 		ReadOnlyHint:    d.ReadOnly,

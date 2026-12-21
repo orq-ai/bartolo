@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Install the released SDKs and their replacements in disjoint directories.
+# Only package installation and the checksum-pinned inputs use the network.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$repo"
+go build -o "$work/bartolo" .
+cd "$work"
+unset PYTHONPATH PYTHONOPTIMIZE NODE_PATH ORQ_API_KEY ORQ_MANAGEMENT_KEY
+export PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+python=${PYTHON:-python3}
+"$python" -m venv published/python
+"$python" -m venv candidate/python
+mkdir -p source/src consumer
+# Use the requested interpreter for the one-time AST import as well.
+export PATH="$work/published/python/bin:$PATH"
+
+release=${1:-stable}
+if [[ "$release" == preview ]]; then
+  python3 "$repo/sdk-tests/rc_test.py"
+fi
+read -r version py_version node_sha python_sha < <(
+  python3 - "$repo/sdk-tests/releases.json" "$release" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+fixture = json.loads(Path(sys.argv[1]).read_text())[sys.argv[2]]
+Path("consumer/release.json").write_text(json.dumps(fixture))
+version, py_version = fixture["node"], fixture["python"]
+Path("checksums").write_text(
+    f"{fixture['openapi_sha256']}  openapi.yaml\n"
+    "ff1bc7df68d13cd04b11c0dc4cb4f4cf22af43edfa24f04fe70aadf4e63e8d6c  source/pyproject.toml\n"
+    f"{fixture['wheel_sha256']}  orq_ai_sdk-{py_version}-py3-none-any.whl\n"
+    f"{fixture['npm_sha256']}  orq-ai-node-{version}.tgz\n"
+)
+print(version, py_version, fixture["node_commit"], fixture["python_commit"])
+PY
+)
+export BARTOLO_COMPAT_RELEASE="$work/consumer/release.json"
+export BARTOLO_COMPAT_NODE_VERSION="$version"
+curl --fail --silent --show-error --location --retry 3 \
+  "https://raw.githubusercontent.com/orq-ai/orq-node/$node_sha/openapi.yaml" -o openapi.yaml
+curl --fail --silent --show-error --location --retry 3 \
+  "https://raw.githubusercontent.com/orq-ai/orq-python/$python_sha/pyproject.toml" -o source/pyproject.toml
+npm pack --silent --ignore-scripts "@orq-ai/node@$version"
+python3 -m pip download -q --no-deps --only-binary=:all: "orq-ai-sdk==$py_version"
+shasum -a 256 -c checksums
+
+# Reuse this verified release schema for both infrastructure targets. These
+# versions wrap identity responses where the checked-in spec returns them directly.
+mkdir infra
+(
+  cd infra
+  python3 - "$repo/testdata/infra/orq.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+config = json.loads(Path(sys.argv[1]).read_text())
+config["resources"]["identity"]["response_path"] = "identity"
+Path(".bartolo.json").write_text(json.dumps(config))
+PY
+  ../bartolo generate ../openapi.yaml
+  ../bartolo sync
+  for resource in agent dataset identity memory_store prompt; do
+    test -s "terraform/docs/resources/$resource.md"
+    test -s "terraform/docs/data-sources/$resource.md"
+  done
+  test "$(grep -c '^kind: CustomResourceDefinition$' operator/deploy/crds.yaml)" = 5
+)
+
+npm_args=(--ignore-scripts --no-audit --no-fund --silent --no-save --no-package-lock)
+node_deps=(typescript@5.9.3 zod@3.25.76 @types/node@22.20.8)
+npm install --prefix published "${npm_args[@]}" "${node_deps[@]}" pyright@1.1.414 "$work/orq-ai-node-$version.tgz"
+wheel="orq_ai_sdk-$py_version-py3-none-any.whl"
+python3 -m pip install -q --only-binary=:all: "$wheel"
+python3 -m pip freeze --exclude orq-ai-sdk > constraints.txt
+python3 -m zipfile -e "$wheel" source/src
+reference="$work/published/node_modules/@orq-ai/node"
+# Exercise the full release document without any imported bindings as well.
+mkdir native
+(
+  cd native
+  ../bartolo init orq-ai --sdk-languages typescript,python
+  ../bartolo generate ../openapi.yaml
+  ../bartolo sync
+  test ! -e go.mod && test ! -e sdk/go
+  ../published/node_modules/.bin/tsc -p sdk/typescript/tsconfig.json --noEmitOnError
+  PYTHONPATH="$PWD/sdk/python/src" python3 -Werror "$repo/sdk-tests/native_types.py"
+)
+NODE_PATH="$work/published/node_modules" ./bartolo sdk lock openapi.yaml \
+  --language typescript --from "$reference" --output locks/typescript
+./bartolo sdk lock openapi.yaml --language python --from source --output locks/python
+cat > .bartolo.json <<'JSON'
+{
+  "app_name": "orq",
+  "sdk": {"languages": {
+    "typescript": {"lock": "locks/typescript"},
+    "python": {"lock": "locks/python"}
+  }}
+}
+JSON
+# Prove the migration files contain names only. A second, empty project has
+# no source checkout, assets directory, interpreters or installed packages.
+test "$(find locks -type f | wc -l | tr -d ' ')" = 2
+if grep -E '"(assets|preamble|constructor|matchers|parameters|returns|schema|decorators)"[[:space:]]*:[[:space:]]*"' locks/*/contract.json; then
+  echo "Found source code in the migration profile" >&2
+  exit 1
+fi
+mkdir isolated
+cp -R locks .bartolo.json openapi.yaml isolated/
+(
+  cd isolated
+  env -i PATH=/nonexistent ../bartolo sdk generate openapi.yaml
+  if grep -ri 'code generated by speakeasy' sdk; then exit 1; fi
+)
+mv isolated/sdk .
+# Orq owns these hooks and optional integrations. Stage only those manually
+# maintained extensions after both standalone packages have been generated.
+mkdir -p sdk/typescript/langchain
+cp "$reference"/langchain/*.mjs sdk/typescript/langchain/
+cp "$reference/src/hooks/global.ts" sdk/typescript/src/hooks/global.ts
+py=src/orq_ai_sdk
+extensions=(function_tools.py traced langchain openai_agents_instrumentation _hooks/globalhook.py)
+if [[ -d source/$py/integrations ]]; then extensions+=(integrations); fi
+for name in "${extensions[@]}"; do
+  cp -R "source/$py/$name" "sdk/python/$py/$name"
+done
+./bartolo sdk generate openapi.yaml
+cmp "$reference/src/hooks/global.ts" sdk/typescript/src/hooks/global.ts
+cmp "source/$py/_hooks/globalhook.py" "sdk/python/$py/_hooks/globalhook.py"
+(
+  cd sdk/typescript
+  npm install "${npm_args[@]}" "${node_deps[@]}"
+  npm run build --silent -- --noEmitOnError --noImplicitOverride --noUnusedLocals --noUnusedParameters \
+    --exactOptionalPropertyTypes --noUncheckedIndexedAccess --noPropertyAccessFromIndexSignature
+  npm pack --ignore-scripts --silent --pack-destination "$work/candidate"
+)
+npm install --prefix consumer "${npm_args[@]}" "${node_deps[@]}" "$work/candidate/orq-ai-node-$version.tgz"
+candidate/python/bin/python -m pip wheel --no-deps --wheel-dir candidate -q sdk/python
+candidate/python/bin/python -m pip install -q --only-binary=:all: -c constraints.txt "candidate/$wheel"
+
+for dir in published consumer; do
+  (
+    cd "$dir"
+    cp "$repo"/sdk-tests/{consumer.ts,consumer.py,loopback.py,node_helpers.ts} .
+    node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmitOnError consumer.ts node_helpers.ts
+    node_modules/.bin/tsc --strict --target ES2022 --module commonjs --moduleResolution node --skipLibCheck --noEmit consumer.ts node_helpers.ts
+    node node_helpers.js
+    if [[ $dir == published ]]; then
+      python/bin/python loopback.py
+    else
+      ../candidate/python/bin/python loopback.py
+    fi
+  )
+done
+
+cp "$repo"/sdk-tests/{typescript.cjs,node_requests.cjs,python_surface.py,python_requests.py} consumer/
+cd consumer
+# Do not let TypeScript merge identically versioned packages by package ID.
+mkdir reference
+(cd "$reference" && find . -name '*.d.ts' -print0 | tar --null -cf - -T -) | tar -xf - -C reference
+target="$PWD/node_modules/@orq-ai/node/dist"
+node typescript.cjs "$PWD/reference" "$target"
+node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmit contract.ts
+node node_requests.cjs "$work/locks/typescript/contract.json" "$reference" "$target"
+python3 python_surface.py --capture
+../candidate/python/bin/python python_surface.py
+python3 "$repo/sdk-tests/python_types.py" "$work/published/node_modules/.bin/pyright" "$work/candidate/python/bin/python"
+for env in published candidate; do
+  "../$env/python/bin/python" "$repo/sdk-tests/python_helpers.py"
+done
+compare_python_requests() {
+  local env
+  for env in published candidate; do
+    "../$env/python/bin/python" python_requests.py reference-python.json "$env.json" "$work/locks/python/contract.json"
+  done
+  diff -u published.json candidate.json
+}
+compare_python_requests
+if [[ "$release" == preview ]]; then
+  # The Python repo must be able to check its RC before npm publishes.
+  python3 "$repo/sdk-tests/python_responses.py" "$work/locks/python/contract.json"
+  compare_python_requests
+fi
+echo "Public declarations and mocked requests match the installed $version packages."
+
+# Keep the release comparison independent of the schema extension. Exercise
+# both direct changes to the published schema and separate SDK-only methods.
+# Update the naming profile from the upstream revisions alone. Generation
+# must pick up the configured extra_spec with both the old and new profiles.
+cd "$work"
+python3 "$repo/sdk-tests/extend_schema.py"
+./bartolo sdk generate extended.yaml
+for lang in typescript python; do
+  env -i PATH=/nonexistent ./bartolo sdk update-lock extended.yaml expanded.yaml \
+    --language "$lang" --lock "locks/$lang" --output "updated/$lang"
+  env -i PATH=/nonexistent ./bartolo sdk generate expanded.yaml \
+    --language "$lang" --lock "updated/$lang"
+done
+cd sdk
+cp "$repo"/sdk-tests/additions.{py,ts} .
+typescript/node_modules/.bin/tsc -p typescript/tsconfig.json --noEmitOnError --noImplicitOverride \
+  --noUnusedLocals --noUnusedParameters --exactOptionalPropertyTypes --noUncheckedIndexedAccess \
+  --noPropertyAccessFromIndexSignature
+typescript/node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmitOnError additions.ts
+node additions.js
+PYTHONPATH="$PWD/python/src" ../candidate/python/bin/python additions.py
+echo "Validated new models, constraints, query parameters, typed errors and four additional operations (two from sdk.extra_spec)."

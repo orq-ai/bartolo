@@ -217,6 +217,46 @@ func ExampleDeleteWidget(paramId string, params *viper.Viper) (*gentleman.Respon
 	return resp, decoded, nil
 }
 
+// ExampleExportWidgets Export widgets (beta)
+func ExampleExportWidgets(params *viper.Viper) (*gentleman.Response, interface{}, error) {
+	handlerPath := "widgets export"
+	server := bartolocli.ResolveServer()
+
+	url := server + "/widgets/export"
+
+	req := bartolocli.Client.Get().URL(url)
+
+	paramParamOutputFile := params.GetString("param-output-file")
+	if bartolocli.FlagPassed(params, "param-output-file") || paramParamOutputFile != "" {
+		req = req.AddQuery("output-file", fmt.Sprintf("%v", paramParamOutputFile))
+	}
+
+	bartolocli.ExpectFile(req, false)
+	bartolocli.HandleBefore(handlerPath, params, req)
+
+	resp, err := req.Do()
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "request failed")
+	}
+
+	var decoded interface{}
+
+	if resp.StatusCode < 400 {
+		if err := bartolocli.UnmarshalFileResponse(resp, params, &decoded); err != nil {
+			return nil, nil, errors.Wrap(err, "unmarshalling response failed")
+		}
+	} else {
+		return nil, nil, bartolocli.ResponseError(resp)
+	}
+
+	after := bartolocli.HandleAfter(handlerPath, params, resp, decoded)
+	if after != nil {
+		decoded = after
+	}
+
+	return resp, decoded, nil
+}
+
 // ExampleQueryWidgets Query widgets (beta)
 func ExampleQueryWidgets(params *viper.Viper) (*gentleman.Response, map[string]interface{}, error) {
 	handlerPath := "widgets query"
@@ -288,6 +328,44 @@ func ExampleSearchWidgets(params *viper.Viper) (*gentleman.Response, map[string]
 			return nil, nil, errors.Errorf("after handler for %q returned %T, expected map[string]interface{}", handlerPath, after)
 		}
 		decoded = replaced
+	}
+
+	return resp, decoded, nil
+}
+
+// ExampleStreamWidgets Stream widgets (beta)
+func ExampleStreamWidgets(params *viper.Viper, body string) (*gentleman.Response, interface{}, error) {
+	handlerPath := "widgets stream"
+	server := bartolocli.ResolveServer()
+
+	url := server + "/widgets/stream"
+
+	req := bartolocli.Client.Post().URL(url)
+
+	if body != "" {
+		req = req.AddHeader("Content-Type", "application/json").BodyString(body)
+	}
+
+	bartolocli.HandleBefore(handlerPath, params, req)
+
+	resp, err := req.Do()
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "request failed")
+	}
+
+	var decoded interface{}
+
+	if resp.StatusCode < 400 {
+		if err := bartolocli.UnmarshalEventResponse(resp, params, &decoded); err != nil {
+			return nil, nil, errors.Wrap(err, "unmarshalling response failed")
+		}
+	} else {
+		return nil, nil, bartolocli.ResponseError(resp)
+	}
+
+	after := bartolocli.HandleAfter(handlerPath, params, resp, decoded)
+	if after != nil {
+		decoded = after
 	}
 
 	return resp, decoded, nil

@@ -27,9 +27,12 @@ import (
 	surveyterminal "github.com/AlecAivazis/survey/v2/terminal"
 	"github.com/getkin/kin-openapi/openapi3"
 	bartolocli "github.com/orq-ai/bartolo/cli"
+	"github.com/orq-ai/bartolo/internal/infra"
+	"github.com/orq-ai/bartolo/internal/sdkgen"
+	"github.com/orq-ai/bartolo/internal/sdkmodel"
+	"github.com/orq-ai/bartolo/internal/spec"
 	"github.com/orq-ai/bartolo/shorthand"
 	"github.com/spf13/cobra"
-	yamlv3 "gopkg.in/yaml.v3"
 )
 
 //go:embed templates/*
@@ -123,14 +126,20 @@ type Operation struct {
 	// PublicPrefix is the API-level Go prefix on this operation's generated
 	// function. It lives here so shared template blocks can name the function
 	// without a file-scoped variable, which a `define` cannot see.
-	PublicPrefix   string
-	Use            string
-	Aliases        []string
-	Short          string
-	Long           string
-	Method         string
-	CanHaveBody    bool
-	ReturnType     string
+	PublicPrefix string
+	Use          string
+	Aliases      []string
+	Short        string
+	Long         string
+	Method       string
+	CanHaveBody  bool
+	ReturnType   string
+	// FileResponse marks an operation that can answer with a file; AlwaysFile,
+	// one whose spec declares nothing else.
+	FileResponse bool
+	AlwaysFile   bool
+	// EventStream marks an operation that can answer with server-sent events.
+	EventStream    bool
 	Path           string
 	AllParams      []*Param
 	RequiredParams []*Param
@@ -187,6 +196,10 @@ type CommandGroup struct {
 	// Beta is set when the group's tag is marked beta. Every operation filed
 	// under the group inherits the marker.
 	Beta bool
+	// Children are the groups nested directly under this one, for a CLIName of
+	// several words such as `insights runs`. Only a group extension written as
+	// a list nests.
+	Children []*CommandGroup
 	// opSection is the section the group's operations set themselves, and
 	// opSectionFrom the operation that set it first, so a disagreeing
 	// operation can be reported against it.
@@ -197,6 +210,25 @@ type CommandGroup struct {
 	// .bartolo.json selection, so a subset build is not blocked by a part of
 	// the spec it leaves out.
 	sectionConflict string
+}
+
+// Leaf is the group's own command name: the last word of CLIName.
+func (g *CommandGroup) Leaf() string {
+	words := strings.Fields(g.CLIName)
+	if len(words) == 0 {
+		return g.CLIName
+	}
+	return words[len(words)-1]
+}
+
+// ParentPath is the command path of the group the group is nested under, empty
+// for a top-level group.
+func (g *CommandGroup) ParentPath() []string {
+	words := strings.Fields(g.CLIName)
+	if len(words) < 2 {
+		return nil
+	}
+	return words[:len(words)-1]
 }
 
 // cliVisibleOperations returns the operations that generate a CLI command,
@@ -231,7 +263,7 @@ func (g *CommandGroup) HasCLICommands() bool {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(g.Children, (*CommandGroup).HasCLICommands)
 }
 
 // allOperations returns every operation in the IR, root ones first.
@@ -314,6 +346,7 @@ type Imports struct {
 
 // ProjectConfig describes local generator metadata written by `init`.
 type ProjectConfig struct {
+	infra.Config
 	AppName             string `json:"app_name"`
 	AppVersion          string `json:"app_version,omitempty"`
 	ModulePath          string `json:"module_path,omitempty"`
@@ -327,10 +360,11 @@ type ProjectConfig struct {
 	LegacyDefaultOutputFormat string `json:"default_output_format,omitempty"`
 	APIKeyEnvVar              string `json:"api_key_env_var,omitempty"`
 	LastSpecPath              string `json:"last_spec_path,omitempty"`
-	// Targets records which surfaces the project generates: "cli" and/or "mcp".
-	// When absent (legacy configs), both surfaces are generated. See
-	// defaultTargets / effectiveTargets.
-	Targets []string `json:"targets,omitempty"`
+	// Targets is read from older projects and --targets. The saved project
+	// uses a block for each enabled surface instead.
+	Targets []string       `json:"targets,omitempty"`
+	CLI     *struct{}      `json:"cli,omitempty"`
+	SDK     *sdkgen.Config `json:"sdk,omitempty"`
 	// MCP holds the generated MCP server's protocol-level options.
 	MCP *MCPConfig `json:"mcp,omitempty"`
 	// Commands selects which operations become commands. See CommandSelection.
@@ -347,13 +381,15 @@ func defaultTargets() []string {
 }
 
 const (
-	targetCLI = "cli"
-	targetMCP = "mcp"
+	targetCLI       = "cli"
+	targetMCP       = "mcp"
+	targetSDK       = "sdk"
+	targetTerraform = "terraform"
+	targetOperator  = "operator"
 )
 
 // normalizeTargets validates and de-duplicates a list of generation targets,
-// preserving order. Members must be "cli" or "mcp" and the result must be
-// non-empty.
+// preserving order. At least one target is required.
 func normalizeTargets(parts []string) ([]string, error) {
 	seen := make(map[string]bool, len(parts))
 	out := make([]string, 0, len(parts))
@@ -362,8 +398,8 @@ func normalizeTargets(parts []string) ([]string, error) {
 		if p == "" {
 			continue
 		}
-		if p != targetCLI && p != targetMCP {
-			return nil, fmt.Errorf("invalid target %q (valid targets: %s, %s)", p, targetCLI, targetMCP)
+		if p != targetCLI && p != targetMCP && p != targetSDK && p != targetTerraform && p != targetOperator {
+			return nil, fmt.Errorf("invalid target %q (valid targets: %s, %s, %s, terraform, operator)", p, targetCLI, targetMCP, targetSDK)
 		}
 		if !seen[p] {
 			seen[p] = true
@@ -371,7 +407,7 @@ func normalizeTargets(parts []string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("targets cannot be empty (valid targets: %s, %s)", targetCLI, targetMCP)
+		return nil, fmt.Errorf("targets cannot be empty (valid targets: %s, %s, %s, terraform, operator)", targetCLI, targetMCP, targetSDK)
 	}
 	return out, nil
 }
@@ -386,13 +422,34 @@ func parseTargetsFlag(raw string) ([]string, error) {
 	return normalizeTargets(strings.Split(raw, ","))
 }
 
-// effectiveTargets returns the recorded targets, defaulting to both surfaces
-// for a nil config or a config without an explicit targets list.
+// effectiveTargets accepts the old list until the next successful write.
 func (c *ProjectConfig) effectiveTargets() []string {
-	if c == nil || len(c.Targets) == 0 {
+	if c == nil {
 		return defaultTargets()
 	}
-	return c.Targets
+	if c.Targets != nil {
+		return c.Targets
+	}
+	var targets []string
+	if c.CLI != nil {
+		targets = append(targets, targetCLI)
+	}
+	if c.MCP != nil {
+		targets = append(targets, targetMCP)
+	}
+	if c.SDK != nil {
+		targets = append(targets, targetSDK)
+	}
+	if c.Terraform != nil {
+		targets = append(targets, targetTerraform)
+	}
+	if c.Operator != nil {
+		targets = append(targets, targetOperator)
+	}
+	if len(targets) == 0 {
+		return defaultTargets()
+	}
+	return targets
 }
 
 // TargetCLI reports whether the CLI command surface should be generated.
@@ -667,7 +724,18 @@ func (b *irBuilder) addOperation(scope pathScope, httpMethod string, operation *
 	optionalParams := getOptionalParams(params)
 
 	reqInfo := getRequestInfo(operation)
-	renamedFlags := reserveGeneratedFlagNames(reqInfo.bodyFields, optionalParams)
+	fileResponse, alwaysFile := fileResponses(operation)
+	var ownFlags []string
+	returnType := operationReturnType(operation)
+	if fileResponse {
+		ownFlags = []string{bartolocli.OutputFileFlag}
+		returnType = "interface{}"
+	}
+	eventStream := !fileResponse && eventStreamResponse(operation)
+	if eventStream {
+		returnType = "interface{}"
+	}
+	renamedFlags := reserveGeneratedFlagNames(reqInfo.bodyFields, optionalParams, ownFlags...)
 	warnRenamedFlags(httpMethod, path, renamedFlags)
 	description, examples := operationDescription(operation, reqInfo, renamedFlags)
 
@@ -720,7 +788,10 @@ func (b *irBuilder) addOperation(scope pathScope, httpMethod string, operation *
 		Long:           escapeString(description),
 		Method:         method,
 		CanHaveBody:    operation.RequestBody != nil && operation.RequestBody.Value != nil,
-		ReturnType:     operationReturnType(operation),
+		ReturnType:     returnType,
+		FileResponse:   fileResponse,
+		AlwaysFile:     alwaysFile,
+		EventStream:    eventStream,
 		Path:           path,
 		AllParams:      params,
 		RequiredParams: requiredParams,
@@ -783,7 +854,7 @@ func (b *irBuilder) resolveGroup(path string, operation *openapi3.Operation, lea
 		mergeOperationSection(group, operation, strings.ToUpper(method)+" "+path)
 	}
 
-	leafName = inferGroupedLeafName(leafName, strings.ToLower(method), path, group.CLIName, explicit)
+	leafName = inferGroupedLeafName(leafName, strings.ToLower(method), path, group.Leaf(), explicit)
 	if leafName == "" {
 		leafName = slug(method)
 	}
@@ -822,12 +893,109 @@ func rootHelpSection(group *CommandGroup, operation *openapi3.Operation) string 
 // collectGroups appends the groups in first-seen order, each with its
 // operations sorted by command path.
 func (b *irBuilder) collectGroups() {
+	b.addParentGroups()
+	b.checkGroupCollisions()
 	for _, key := range b.groupOrder {
 		group := b.groups[key]
 		sort.Slice(group.Operations, func(i, j int) bool {
 			return group.Operations[i].CommandPath < group.Operations[j].CommandPath
 		})
 		b.result.Groups = append(b.result.Groups, group)
+	}
+	// Parents register before the children that look them up. Stable, so
+	// groups of one depth keep their first-seen order.
+	sort.SliceStable(b.result.Groups, func(i, j int) bool {
+		return len(strings.Fields(b.result.Groups[i].CLIName)) < len(strings.Fields(b.result.Groups[j].CLIName))
+	})
+}
+
+// addParentGroups makes sure every group nested under another has that parent
+// in the IR, adding an empty one, described by its tag if it has one, where no
+// operation filed itself under it, and links each parent to its children.
+func (b *irBuilder) addParentGroups() {
+	for _, key := range slices.Clone(b.groupOrder) {
+		for group := b.groups[key]; len(group.ParentPath()) > 0; {
+			words := group.ParentPath()
+			parentName := strings.Join(words, " ")
+			parent := b.groups[parentName]
+			if parent == nil {
+				leaf := words[len(words)-1]
+				parentTag := tagByName(b.tagDefs, leaf)
+				parent = newCommandGroup(leaf, leaf, parentTag, parentTag)
+				// A tag's x-cli-name must not rename it: the children look it up by
+				// the words they were written with.
+				parent.CLIName = parentName
+				parent.GoName = toGoName(parentName, false)
+				b.groups[parentName] = parent
+				b.groupOrder = append(b.groupOrder, parentName)
+			}
+			if !slices.Contains(parent.Children, group) {
+				parent.Children = append(parent.Children, group)
+			}
+			group = parent
+		}
+	}
+}
+
+// checkGroupCollisions fails generation when two groups would generate the same
+// Go function or file, such as ["insights", "runs"] and "insights-runs", or when
+// a nested group has the name of one of its parent's own commands, which cobra
+// would resolve to one of them without saying which.
+func (b *irBuilder) checkGroupCollisions() {
+	goNames := map[string]string{}
+	files := map[string]string{}
+	for _, key := range b.groupOrder {
+		group := b.groups[key]
+		if other, ok := goNames[group.GoName]; ok {
+			panic(fmt.Errorf("command groups %q and %q both generate register%sCommands; rename one of them", other, group.CLIName, group.GoName))
+		}
+		goNames[group.GoName] = group.CLIName
+
+		file := slug(group.CLIName)
+		if other, ok := files[file]; ok {
+			panic(fmt.Errorf("command groups %q and %q both generate %s_commands.go; rename one of them", other, group.CLIName, file))
+		}
+		files[file] = group.CLIName
+	}
+
+	b.checkRenamedTagParents()
+
+	for _, key := range b.groupOrder {
+		group := b.groups[key]
+		for _, child := range group.Children {
+			childNames := append([]string{child.Leaf()}, child.Aliases...)
+			for _, op := range cliVisibleOperations(group.Operations) {
+				for _, name := range append([]string{slug(op.LeafName)}, op.Aliases...) {
+					if slices.Contains(childNames, name) {
+						panic(fmt.Errorf("command group %q has both a command and a nested group named %q (%q); rename one of them", group.CLIName, name, child.CLIName))
+					}
+				}
+			}
+		}
+	}
+}
+
+// checkRenamedTagParents fails generation when a list group nests under a tag
+// by its spec name while that tag's x-cli-name gives it another command name:
+// the parent is looked up by the words written, so the one tag would become two
+// top-level commands.
+func (b *irBuilder) checkRenamedTagParents() {
+	for _, key := range b.groupOrder {
+		group := b.groups[key]
+		if len(group.ParentPath()) > 0 {
+			continue
+		}
+		tag := tagByName(b.tagDefs, group.Name)
+		if tag == nil {
+			continue
+		}
+		renamed := extString(tag.Extensions, extKeyName)
+		if renamed == "" || slug(renamed) == group.CLIName {
+			continue
+		}
+		if b.groups[slug(renamed)] != nil {
+			panic(fmt.Errorf("tag %q is renamed to %q by x-cli-name, but a list group nests under it as %q, so it would generate both commands; write %q in the group path", tag.Name, slug(renamed), group.CLIName, slug(renamed)))
+		}
 	}
 }
 
@@ -1037,6 +1205,11 @@ func bodyFieldsHelp(bodyFields []*BodyField) string {
 	}) {
 		help += " Timestamp fields (`format: date-time`) also accept a bare date or a relative value such as `24h`, `7d` or `now-24h`."
 	}
+	if slices.ContainsFunc(bodyFields, func(f *BodyField) bool {
+		return f != nil && (f.Type == "duration" || f.Type == "duration-nullable")
+	}) {
+		help += " Duration fields also accept `7d`, `24h`, `90m`, `2w`, `1h30m` or a bare number of seconds, and are sent as `<seconds>s`."
+	}
 	return help
 }
 
@@ -1131,15 +1304,16 @@ func (b *irBuilder) buildWaiter(name string, waiter *Waiter) *Waiter {
 }
 
 // attachWaiter adds the follow-up waiter to the operation it runs after.
-// selectors map that operation's parameter names to response selectors: the
-// required ones become the waiter's arguments, the rest its flags.
+// selectors map the waiter operation's parameter names to response selectors on
+// the operation it runs after: the waiter's required parameters become its
+// arguments, the rest its flags.
 func (b *irBuilder) attachWaiter(name string, waiter *Waiter, operationID string, selectors map[string]string) {
 	op := b.operations[operationID]
 	if op == nil {
 		panic(fmt.Errorf("Unknown waiter operation %s", operationID))
 	}
 
-	args := waiterArgs(op, selectors)
+	args := waiterArgs(waiter.Operation, selectors)
 	if len(args) > 0 {
 		b.result.Imports.Fmt = true
 		op.NeedsResponse = true
@@ -1148,34 +1322,37 @@ func (b *irBuilder) attachWaiter(name string, waiter *Waiter, operationID string
 	op.Waiters = append(op.Waiters, &WaiterParams{
 		Waiter: waiter,
 		Args:   args,
-		Params: waiterFlags(name, op, selectors),
+		Params: waiterFlags(name, waiter.Operation, selectors),
 	})
 }
 
-// waiterArgs consumes the selectors for op's required parameters, in order.
-func waiterArgs(op *Operation, selectors map[string]string) []string {
+// waiterArgs picks the selectors for the waiter operation's required
+// parameters, in the order the generated waiter function takes them.
+func waiterArgs(waiterOp *Operation, selectors map[string]string) []string {
 	var args []string
-	for _, p := range op.RequiredParams {
+	for _, p := range waiterOp.RequiredParams {
 		selector := selectors[p.Name]
 		if selector == "" {
 			panic(fmt.Errorf("Missing required parameter %s", p.Name))
 		}
-		delete(selectors, p.Name)
 		args = append(args, selector)
 	}
 	return args
 }
 
-// waiterFlags maps the remaining selectors from OpenAPI parameter names to the
-// CLI names of op's optional parameters.
-func waiterFlags(name string, op *Operation, selectors map[string]string) map[string]string {
+// waiterFlags maps the selectors that are not required parameters of the waiter
+// operation from OpenAPI parameter names to the CLI names of its optional ones.
+func waiterFlags(name string, waiterOp *Operation, selectors map[string]string) map[string]string {
 	flags := make(map[string]string)
 	for param, selector := range selectors {
-		i := slices.IndexFunc(op.OptionalParams, func(optional *Param) bool { return optional.Name == param })
+		if slices.ContainsFunc(waiterOp.RequiredParams, func(required *Param) bool { return required.Name == param }) {
+			continue
+		}
+		i := slices.IndexFunc(waiterOp.OptionalParams, func(optional *Param) bool { return optional.Name == param })
 		if i < 0 {
 			panic(fmt.Errorf("Unknown parameter %s for waiter %s", param, name))
 		}
-		flags[op.OptionalParams[i].CLIName] = selector
+		flags[waiterOp.OptionalParams[i].CLIName] = selector
 	}
 	return flags
 }
@@ -1326,10 +1503,13 @@ func requiredArgsHelp(params []*Param) string {
 	for _, p := range params {
 		desc := strings.TrimSpace(p.Description)
 		if len(p.Enum) > 0 {
-			desc = strings.TrimSpace(desc + " (one of: " + strings.Join(p.Enum, ", ") + ")")
+			desc = strings.TrimSpace(desc + " (one of: " + strings.Join(bartolocli.EnumDisplayValues(p.Enum), ", ") + ")")
 		}
 		if p.Format == "date-time" {
 			desc = bartolocli.WithDateTimeHelp(desc)
+		}
+		if p.Format == durationFormat {
+			desc = bartolocli.WithDurationHelp(desc)
 		}
 
 		b.WriteString("\n- `" + slug(p.Name) + "`")
@@ -1363,17 +1543,21 @@ func normalizeSpecName(filename string) string {
 }
 
 func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map[string]*openapi3.Tag) *CommandGroup {
-	groupName := extString(operation.Extensions, extKeyGroup)
+	words, isList := groupExtension(operation.Extensions)
+	var groupName string
 	var tagDef *openapi3.Tag
 
-	if groupName == "" && len(operation.Tags) > 0 {
+	switch {
+	case isList:
+		groupName = words[len(words)-1]
+		tagDef = tagByName(tagDefs, groupName)
+	case len(words) == 1:
+		groupName = words[0]
+		tagDef = tagDefs[groupName]
+	case len(operation.Tags) > 0:
 		groupName = operation.Tags[0]
 		tagDef = tagDefs[groupName]
-	} else if groupName != "" {
-		tagDef = tagDefs[groupName]
-	}
-
-	if groupName == "" {
+	default:
 		groupName = inferGroupFromPath(path)
 	}
 
@@ -1381,10 +1565,94 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 		return nil
 	}
 
-	cliName := slug(groupName)
-	section := ""
+	// When x-bartolo-group names no declared tag, the operation's own first tag
+	// still sets the group's help section, hidden flag and beta marker, but not
+	// its name, aliases or description: one tag can span several groups (an
+	// Audio tag holding speech, transcriptions and translations).
+	flagTag := tagDef
+	if flagTag == nil && len(operation.Tags) > 0 {
+		flagTag = tagDefs[operation.Tags[0]]
+	}
+	group := newCommandGroup(groupName, slug(groupName), tagDef, flagTag)
+
+	if len(words) > 0 {
+		group.CLIName = groupCLIPath(words)
+		group.GoName = toGoName(group.CLIName, false)
+	}
+
+	return group
+}
+
+// groupExtension reads the group extension: a string names one top-level group,
+// however many words it has ("Human Evals" is `human-evals`), and a list nests
+// one command under the next (["insights", "runs"] is `insights runs`).
+// isList tells the two apart. A missing or empty extension gives no words.
+func groupExtension(ext map[string]interface{}) (words []string, isList bool) {
+	raw, ok := extValue(ext, extKeyGroup)
+	if !ok {
+		return nil, false
+	}
+
+	var decoded interface{}
+	mustDecodeExt(raw, &decoded)
+	switch value := decoded.(type) {
+	case string:
+		if value == "" {
+			return nil, false
+		}
+		return []string{value}, false
+	case []interface{}:
+		for _, item := range value {
+			word, _ := item.(string)
+			if slug(word) == "" {
+				panic(fmt.Errorf("x-bartolo-group list %v must hold only non-empty strings", value))
+			}
+			words = append(words, word)
+		}
+		if len(words) == 0 {
+			panic(fmt.Errorf("x-bartolo-group list must not be empty"))
+		}
+		return words, true
+	}
+	panic(fmt.Errorf("x-bartolo-group must be a string or a list of strings, got %v", decoded))
+}
+
+// groupCLIPath is the command path of a group: each word slugged, and a list of
+// several words joined with spaces, so ["insights", "runs"] nests `runs` under
+// `insights`.
+func groupCLIPath(words []string) string {
+	slugged := make([]string, len(words))
+	for i, word := range words {
+		slugged[i] = slug(word)
+	}
+	return strings.Join(slugged, " ")
+}
+
+// tagByName finds the tag a group is described by: the one with exactly that
+// name, else the one whose name slugs the same, so a tag `Insights` describes
+// the `insights` word of a nested group.
+func tagByName(tagDefs map[string]*openapi3.Tag, name string) *openapi3.Tag {
+	if tag := tagDefs[name]; tag != nil {
+		return tag
+	}
+
+	want := slug(name)
+	for _, key := range slices.Sorted(maps.Keys(tagDefs)) {
+		if slug(key) == want {
+			return tagDefs[key]
+		}
+	}
+	return nil
+}
+
+// newCommandGroup builds a group from its name and, when it has one, the tag
+// that describes it. flagTag sets the help section, hidden flag and beta
+// marker: the describing tag, or when there is none, the operation's own first
+// tag (see resolveCommandGroup).
+func newCommandGroup(groupName, cliName string, tagDef, flagTag *openapi3.Tag) *CommandGroup {
 	short := displayNameFromSlug(cliName)
 	long := ""
+	section := ""
 	beta := false
 	var aliases []string
 	hidden := false
@@ -1409,14 +1677,6 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 		}
 	}
 
-	// When x-bartolo-group names no declared tag, the operation's own first tag
-	// still sets the flags below, but not the group's name, aliases or
-	// description: one tag can span several groups (an Audio tag holding speech,
-	// transcriptions and translations).
-	flagTag := tagDef
-	if flagTag == nil && len(operation.Tags) > 0 {
-		flagTag = tagDefs[operation.Tags[0]]
-	}
 	if flagTag != nil {
 		if h, ok := extValue(flagTag.Extensions, extKeyHidden); ok {
 			mustDecodeExt(h, &hidden)
@@ -1430,10 +1690,6 @@ func resolveCommandGroup(path string, operation *openapi3.Operation, tagDefs map
 		// When long is empty the templates fall back to the already-marked short.
 		long = markFirstLine(long, sfx)
 		section = extString(flagTag.Extensions, extKeyHelpSection)
-	}
-
-	if override := extString(operation.Extensions, extKeyGroup); override != "" {
-		cliName = slug(override)
 	}
 
 	return &CommandGroup{
@@ -1741,6 +1997,38 @@ func forEachSuccessResponseContent(operation *openapi3.Operation, fn func(mediaT
 	return false
 }
 
+// mediaTypeIsDocument reports an object or array schema: the body is a serialized
+// document, as where a spec repeats one schema under text/plain and JSON.
+func mediaTypeIsDocument(content *openapi3.MediaType) bool {
+	if mediaTypeIsObject(content) {
+		return true
+	}
+	schema := content.Schema
+	return schema != nil && schema.Value != nil && (schema.Value.Type.Is("array") || schema.Value.Items != nil)
+}
+
+// fileResponses reports whether a 2xx response can be a file, and whether every
+// declared 2xx response body is one.
+func fileResponses(operation *openapi3.Operation) (file, always bool) {
+	other := false
+	forEachSuccessResponseContent(operation, func(mediaType string, content *openapi3.MediaType) bool {
+		if bartolocli.IsFileMediaType(mediaType) && !mediaTypeIsDocument(content) {
+			file = true
+		} else {
+			other = true
+		}
+		return false
+	})
+	return file, file && !other
+}
+
+// eventStreamResponse reports whether a 2xx response can be server-sent events.
+func eventStreamResponse(operation *openapi3.Operation) bool {
+	return forEachSuccessResponseContent(operation, func(mediaType string, _ *openapi3.MediaType) bool {
+		return bartolocli.IsEventStreamMediaType(mediaType)
+	})
+}
+
 func isCollectionResponse(operation *openapi3.Operation) bool {
 	return forEachSuccessResponseContent(operation, func(_ string, content *openapi3.MediaType) bool {
 		if _, ok := content.Example.([]interface{}); ok {
@@ -1877,10 +2165,19 @@ func getParams(path *openapi3.PathItem, httpMethod string) []*Param {
 					enum = enumStrings(p.Value.Schema.Value)
 				}
 				if effective, _ := effectiveBodySchema(p.Value.Schema.Value); effective != nil {
+					schemaFormat := effective.Format
+					if schemaFormat == isoDurationFormat {
+						// In OpenAPI that means ISO 8601, which is not what the
+						// duration normalization reads.
+						schemaFormat = ""
+					}
+					if !noValidate && isDurationSchema(effective, p.Value.Schema.Value) {
+						schemaFormat = durationFormat
+					}
 					// date-time is not a stricter-than-API constraint — it only
 					// widens input — so it survives the opt-out.
-					if !noValidate || effective.Format == "date-time" {
-						format = effective.Format
+					if !noValidate || schemaFormat == "date-time" {
+						format = schemaFormat
 					}
 				}
 			}
@@ -2048,9 +2345,13 @@ type renamedFlag struct {
 //
 // Only optional params and body fields become flags. Required params are
 // positional arguments and keep their names. Body fields are reserved first
-// because the generated command registers them first.
-func reserveGeneratedFlagNames(bodyFields []*BodyField, optionalParams []*Param) []renamedFlag {
+// because the generated command registers them first. ownFlags are flags this
+// one command gets besides the reserved ones.
+func reserveGeneratedFlagNames(bodyFields []*BodyField, optionalParams []*Param, ownFlags ...string) []renamedFlag {
 	taken := map[string]bool{}
+	for _, name := range ownFlags {
+		taken[name] = true
+	}
 	var renamed []renamedFlag
 
 	claim := func(prefix, name string) string {
@@ -2134,6 +2435,14 @@ func getBodyFields(schema *openapi3.Schema) []*BodyField {
 		if fieldType == "" {
 			continue
 		}
+		noValidate := extBool(extValueOrNil(ref.Value.Extensions, extKeyNoValidate))
+		if noValidate {
+			fieldType = withoutDurationNormalization(fieldType)
+		}
+		var enum []string
+		if !noValidate {
+			enum = bodyFieldEnum(ref.Value, fieldType)
+		}
 
 		cliName := slug(name)
 		if name := extString(ref.Value.Extensions, extKeyName); name != "" {
@@ -2153,7 +2462,7 @@ func getBodyFields(schema *openapi3.Schema) []*BodyField {
 			GoName:      toGoName("body "+cliName, false),
 			Description: description,
 			Type:        fieldType,
-			Enum:        bodyFieldEnum(ref.Value, fieldType),
+			Enum:        enum,
 		})
 	}
 
@@ -2230,10 +2539,28 @@ func bodyFieldType(schema *openapi3.Schema) string {
 		}
 		return "datetime"
 	}
+	if base == "string" && isDurationSchema(effective, schema) {
+		if nullable {
+			return "duration-nullable"
+		}
+		return "duration"
+	}
 	if nullable {
 		return base + "-nullable"
 	}
 	return base
+}
+
+// withoutDurationNormalization is the plain string flag for a duration field
+// that opted out with x-bartolo-no-validate.
+func withoutDurationNormalization(fieldType string) string {
+	switch fieldType {
+	case "duration":
+		return "string"
+	case "duration-nullable":
+		return "string-nullable"
+	}
+	return fieldType
 }
 
 // isDateTimeSchema takes the original too: effectiveBodySchema returns the
@@ -2241,6 +2568,28 @@ func bodyFieldType(schema *openapi3.Schema) string {
 func isDateTimeSchema(effective, original *openapi3.Schema) bool {
 	for _, schema := range []*openapi3.Schema{effective, original} {
 		if schema != nil && schema.Format == "date-time" {
+			return true
+		}
+	}
+	return false
+}
+
+// durationFormat marks a duration in the generated code. It is not read from
+// the spec: `format: duration` in OpenAPI means ISO 8601, which is not accepted.
+const durationFormat = bartolocli.ProtoDurationFormat
+
+// isoDurationFormat is OpenAPI's `format: duration`.
+const isoDurationFormat = "duration"
+
+// protoDurationPattern is what protobuf's JSON mapping publishes for a
+// google.protobuf.Duration, which carries no `format`.
+const protoDurationPattern = `^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$`
+
+// isDurationSchema takes the original too, for the same reason as
+// isDateTimeSchema.
+func isDurationSchema(effective, original *openapi3.Schema) bool {
+	for _, schema := range []*openapi3.Schema{effective, original} {
+		if schema != nil && schema.Pattern == protoDurationPattern {
 			return true
 		}
 	}
@@ -2497,7 +2846,7 @@ func uniqueEnumValues(values []interface{}) []interface{} {
 }
 
 func bodyFieldEnum(schema *openapi3.Schema, fieldType string) []string {
-	if fieldType != "enum-string" {
+	if fieldType != "enum-string" && fieldType != "string-nullable" {
 		return nil
 	}
 
@@ -3043,120 +3392,7 @@ func writeProjectConfig(config *ProjectConfig) {
 }
 
 func loadOpenAPIDocument(data []byte) (*openapi3.T, error) {
-	loader := openapi3.NewLoader()
-
-	// kin-openapi keeps OpenAPI 3.1 numeric exclusive bounds out of Schema.Min/Max,
-	// so rewrite them to the 3.0 boolean form before loading.
-	if normalized, changed, err := normalizeOpenAPI31Data(data); err == nil && changed {
-		if swagger, err := loader.LoadFromData(normalized); err == nil {
-			return swagger, nil
-		}
-	}
-
-	return loader.LoadFromData(data)
-}
-
-func normalizeOpenAPI31Data(data []byte) ([]byte, bool, error) {
-	var decoded interface{}
-	if err := yamlv3.Unmarshal(data, &decoded); err != nil {
-		return nil, false, err
-	}
-
-	normalized, changed := normalizeOpenAPI31Value(decoded)
-	if !changed {
-		return data, false, nil
-	}
-
-	encoded, err := json.Marshal(normalized)
-	if err != nil {
-		return nil, false, err
-	}
-
-	return encoded, true, nil
-}
-
-func normalizeOpenAPI31Value(value interface{}) (interface{}, bool) {
-	switch typed := value.(type) {
-	case map[string]interface{}:
-		changed := false
-		normalized := make(map[string]interface{}, len(typed))
-		for key, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[key] = next
-			changed = changed || nextChanged
-		}
-
-		if numeric, ok := numericJSONValue(normalized["exclusiveMinimum"]); ok {
-			if _, exists := normalized["minimum"]; !exists {
-				normalized["minimum"] = numeric
-			}
-			normalized["exclusiveMinimum"] = true
-			changed = true
-		}
-
-		if numeric, ok := numericJSONValue(normalized["exclusiveMaximum"]); ok {
-			if _, exists := normalized["maximum"]; !exists {
-				normalized["maximum"] = numeric
-			}
-			normalized["exclusiveMaximum"] = true
-			changed = true
-		}
-
-		return normalized, changed
-	case map[interface{}]interface{}:
-		normalized := make(map[string]interface{}, len(typed))
-		changed := false
-		for key, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[fmt.Sprint(key)] = next
-			changed = changed || nextChanged
-		}
-
-		next, nextChanged := normalizeOpenAPI31Value(normalized)
-		return next, changed || nextChanged
-	case []interface{}:
-		changed := false
-		normalized := make([]interface{}, len(typed))
-		for i, raw := range typed {
-			next, nextChanged := normalizeOpenAPI31Value(raw)
-			normalized[i] = next
-			changed = changed || nextChanged
-		}
-		return normalized, changed
-	default:
-		return value, false
-	}
-}
-
-func numericJSONValue(value interface{}) (interface{}, bool) {
-	switch typed := value.(type) {
-	case int:
-		return typed, true
-	case int8:
-		return typed, true
-	case int16:
-		return typed, true
-	case int32:
-		return typed, true
-	case int64:
-		return typed, true
-	case uint:
-		return typed, true
-	case uint8:
-		return typed, true
-	case uint16:
-		return typed, true
-	case uint32:
-		return typed, true
-	case uint64:
-		return typed, true
-	case float32:
-		return typed, true
-	case float64:
-		return typed, true
-	default:
-		return nil, false
-	}
+	return spec.Load(data, false)
 }
 
 // loadProjectConfig reads .bartolo.json, or returns nil when there is none. A
@@ -3183,6 +3419,16 @@ func loadProjectConfig() (*ProjectConfig, error) {
 		return nil, fmt.Errorf("%s: unexpected data after the JSON object", projectConfigFilename)
 	}
 
+	// A null surface must not silently activate the legacy CLI + MCP default.
+	var blocks map[string]json.RawMessage
+	if err := json.Unmarshal(data, &blocks); err != nil || blocks == nil {
+		return nil, fmt.Errorf("%s: expected a JSON object", projectConfigFilename)
+	}
+	for _, key := range []string{"cli", "mcp", "sdk", "terraform", "operator", "resources", "targets"} {
+		if string(blocks[key]) == "null" {
+			return nil, fmt.Errorf("%s: %s cannot be null", projectConfigFilename, key)
+		}
+	}
 	if config.SerializationFormat == "" {
 		config.SerializationFormat = config.LegacyDefaultOutputFormat
 	}
@@ -3378,13 +3624,16 @@ func promptSelect(question string, options []selectOption, defaultValue string, 
 	return value, nil
 }
 
-// targetSelectOptions are the surface choices offered by the wizard and the
-// legacy-config migration prompt. Values map to normalized target lists.
+// targetSelectOptions are the surface choices offered by the init wizard.
 func targetSelectOptions() []selectOption {
 	return []selectOption{
 		{Value: "cli+mcp", Label: "CLI + MCP server (recommended)", Description: "Generate both the command-line surface and the MCP server."},
 		{Value: "cli", Label: "CLI only", Description: "Generate only the command-line surface."},
 		{Value: "mcp", Label: "MCP server only", Description: "Generate an MCP-first binary (bare invocation serves stdio)."},
+		{Value: "sdk", Label: "SDK only", Description: "Generate client libraries. Go is the default language."},
+		{Value: "all", Label: "CLI, MCP and SDK", Description: "Generate all three from the same API."},
+		{Value: targetTerraform, Label: "Terraform provider", Description: "Generate a Terraform and OpenTofu provider from explicit resource mappings."},
+		{Value: targetOperator, Label: "Kubernetes operator", Description: "Generate CRDs and controllers for managed API resources."},
 	}
 }
 
@@ -3395,6 +3644,10 @@ func targetsFromSelection(value string) []string {
 		return []string{targetCLI}
 	case targetMCP:
 		return []string{targetMCP}
+	case targetSDK, targetTerraform, targetOperator:
+		return []string{value}
+	case "all":
+		return []string{targetCLI, targetMCP, targetSDK}
 	default:
 		return []string{targetCLI, targetMCP}
 	}
@@ -3410,33 +3663,64 @@ func promptTargets(color bool) ([]string, error) {
 	return targetsFromSelection(value), nil
 }
 
-// ensureConfigTargets resolves the generation targets for an existing project
-// config that predates the targets field. It NEVER prompts during generate/sync
-// when the config already records targets. For a legacy config (no targets):
-// interactive stdin asks the surface question once and persists it; otherwise it
-// defaults to both surfaces and emits a single stderr warning.
+// ensureConfigTargets migrates only in memory. Persist the blocks once
+// validation and generation succeed. Never guess which of two conflicting
+// declarations should win.
 func ensureConfigTargets(config *ProjectConfig) error {
-	if config == nil || len(config.Targets) > 0 {
+	if config == nil {
 		return nil
 	}
-
-	if isInteractiveInput() {
-		color := shouldColorizeWizard()
-		previousDisableColor := surveycore.DisableColor
-		surveycore.DisableColor = !color
-		defer func() { surveycore.DisableColor = previousDisableColor }()
-
-		targets, err := promptTargets(color)
-		if err != nil {
-			return err
+	targets, err := normalizeTargets(config.effectiveTargets())
+	if err != nil {
+		return err
+	}
+	for _, block := range []struct {
+		name    string
+		present bool
+	}{
+		{name: targetCLI, present: config.CLI != nil},
+		{name: targetMCP, present: config.MCP != nil},
+		{name: targetSDK, present: config.SDK != nil},
+		{name: targetTerraform, present: config.Terraform != nil},
+		{name: targetOperator, present: config.Operator != nil},
+	} {
+		if block.present && !slices.Contains(targets, block.name) {
+			return fmt.Errorf(".bartolo.json: add %q to targets or remove the %s block", block.name, block.name)
 		}
-		config.Targets = targets
-		return nil
 	}
-
-	config.Targets = defaultTargets()
-	fmt.Fprintln(os.Stderr, "warning: .bartolo.json has no \"targets\"; defaulting to CLI + MCP. Set \"targets\" (or run `bartolo init --targets ...`) to choose surfaces.")
-	return nil
+	for _, target := range targets {
+		switch target {
+		case targetCLI:
+			config.CLI = &struct{}{}
+		case targetMCP:
+			if config.MCP == nil {
+				config.MCP = &MCPConfig{}
+			}
+		case targetTerraform:
+			if config.Terraform == nil {
+				config.Terraform = &infra.Terraform{}
+			}
+		case targetOperator:
+			if config.Operator == nil {
+				config.Operator = &infra.Operator{}
+			}
+		case targetSDK:
+			if config.SDK == nil {
+				config.SDK = sdkgen.DefaultConfig(config.AppName)
+			}
+		}
+	}
+	config.Targets = nil
+	if err := config.MCP.check(); err != nil {
+		return err
+	}
+	if err := config.Commands.check(); err != nil {
+		return err
+	}
+	if err := config.Config.Check(); err != nil {
+		return err
+	}
+	return config.SDK.Check()
 }
 
 func printWizardHeader(color bool) {
@@ -3542,6 +3826,7 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 	}
 
 	targetsFlag, _ := cmd.Flags().GetString("targets")
+	languages, _ := cmd.Flags().GetStringSlice("sdk-languages")
 	var targets []string
 
 	interactive, _ := cmd.Flags().GetBool("interactive")
@@ -3642,6 +3927,9 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 	}
 
 	if targets == nil {
+		if len(languages) > 0 && targetsFlag == "" {
+			targetsFlag = targetSDK
+		}
 		var err error
 		targets, err = parseTargetsFlag(targetsFlag)
 		if err != nil {
@@ -3664,7 +3952,7 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 		return nil, fmt.Errorf("invalid api key env var %q", apiKeyEnvVar)
 	}
 
-	return &ProjectConfig{
+	config := &ProjectConfig{
 		AppName:             name,
 		AppVersion:          "0.1.0",
 		ModulePath:          modulePath,
@@ -3674,7 +3962,24 @@ func resolveInitConfig(cmd *cobra.Command, args []string) (*ProjectConfig, error
 		SerializationFormat: serializationFormat,
 		APIKeyEnvVar:        apiKeyEnvVar,
 		Targets:             targets,
-	}, nil
+	}
+	if len(languages) > 0 && !slices.Contains(targets, targetSDK) {
+		return nil, fmt.Errorf("--sdk-languages requires sdk in --targets")
+	}
+	if slices.Contains(targets, targetSDK) {
+		sdk, err := sdkgen.InitConfig(name, languages)
+		if err != nil {
+			return nil, err
+		}
+		if len(targets) == 1 && cmd.Flags().Changed("module-path") {
+			if sdk.Languages.Go == nil {
+				return nil, fmt.Errorf("--module-path requires a Go SDK, CLI or MCP target")
+			}
+			sdk.Languages.Go.Module = modulePath
+		}
+		config.SDK = sdk
+	}
+	return config, nil
 }
 
 func enrichOpenAPIForREADME(api *OpenAPI, project *ProjectConfig) {
@@ -4070,11 +4375,13 @@ func renderCommandTemplate(name string, data interface{}) string {
 
 func commandTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"escapeStr": escapeString,
-		"slug":      slug,
-		"title":     strings.Title,
-		"rawJSON":   rawJSONLiteral,
-		"joinComma": func(values []string) string { return strings.Join(values, ", ") },
+		"escapeStr":   escapeString,
+		"slug":        slug,
+		"title":       strings.Title,
+		"rawJSON":     rawJSONLiteral,
+		"joinComma":   func(values []string) string { return strings.Join(values, ", ") },
+		"enumDisplay": bartolocli.EnumDisplayValues,
+		"enumHelp":    func(values []string) string { return strings.Join(bartolocli.EnumDisplayValues(values), ", ") },
 	}
 }
 
@@ -4136,7 +4443,7 @@ func writeGeneratedCLICommandFiles(api *OpenAPI) {
 
 	for _, group := range api.Groups {
 		groupOps := cliVisibleOperations(group.Operations)
-		if len(groupOps) == 0 {
+		if len(groupOps) == 0 && !group.HasCLICommands() {
 			// Every operation in this group is CLI-excluded; skip the group
 			// command file entirely so we don't emit an empty group command.
 			// The register template guards the matching register call.
@@ -4165,17 +4472,39 @@ func initCmd(cmd *cobra.Command, args []string) {
 	if err := writeProjectScaffold(config, false); err != nil {
 		log.Fatal(err)
 	}
-	runGoModTidy()
+	if config.TargetCLI() || config.TargetMCP() {
+		runGoModTidy()
+	}
 }
 
 func generate(cmd *cobra.Command, args []string) {
-	if err := generateFromSpec(args[0]); err != nil {
+	config, err := loadProjectConfig()
+	if err != nil {
 		log.Fatal(err)
 	}
-	runGoModTidy()
+	if err := generateProject(args[0], config, false); err != nil {
+		log.Fatal(err)
+	}
+	if config.TargetCLI() || config.TargetMCP() {
+		runGoModTidy()
+	}
 }
 
 func writeProjectScaffold(config *ProjectConfig, overwrite bool) error {
+	if err := ensureConfigTargets(config); err != nil {
+		return err
+	}
+	if !overwrite {
+		if _, err := os.Lstat(projectConfigFilename); err == nil {
+			return fmt.Errorf("refusing to overwrite existing %s", projectConfigFilename)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if !config.TargetCLI() && !config.TargetMCP() {
+		writeProjectConfig(config)
+		return nil
+	}
 	mainPath := filepath.Join("cmd", config.AppName, "main.go")
 	if !overwrite {
 		if _, err := os.Stat(mainPath); err == nil {
@@ -4204,42 +4533,90 @@ func writeProjectScaffold(config *ProjectConfig, overwrite bool) error {
 }
 
 func generateFromSpec(specPath string) error {
-	data, err := ioutil.ReadFile(specPath)
-	if err != nil {
-		return err
-	}
-
-	// Load the OpenAPI document.
-	swagger, err := loadOpenAPIDocument(data)
-	if err != nil {
-		return err
-	}
-
-	shortName := normalizeSpecName(specPath)
-
 	config, err := loadProjectConfig()
 	if err != nil {
 		return err
 	}
-	templateData, err := ProcessAPI(shortName, swagger, config)
+	return generateProject(specPath, config, false)
+}
+
+// generateProject prepares all enabled targets before writing any of them.
+// SDK-only projects never enter the CLI parser, scaffolding or go mod tidy.
+func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) error {
+	// A lone mcp block previously configured server metadata while keeping
+	// the CLI enabled. Remember this before normalizing the legacy targets.
+	implicitMCP := config != nil && config.Targets == nil && config.CLI == nil && config.SDK == nil && !config.Config.Enabled() && config.MCP != nil
+	if err := ensureConfigTargets(config); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return err
 	}
-	if config != nil {
-		if err := ensureConfigTargets(config); err != nil {
+	withSDK := config != nil && config.SDK != nil
+	withInfra := config != nil && config.Config.Enabled()
+	doc, err := spec.Load(data, withSDK || withInfra)
+	if err != nil {
+		return err
+	}
+	shortName := normalizeSpecName(specPath)
+	var templateData *OpenAPI
+	if config.TargetCLI() || config.TargetMCP() {
+		templateData, err = ProcessAPI(shortName, doc, config)
+		if err != nil {
 			return err
 		}
 		templateData.TargetCLI = config.TargetCLI()
 		templateData.TargetMCP = config.TargetMCP()
-		if err := config.MCP.check(); err != nil {
+		if config != nil {
+			templateData.MCPConfig = config.MCP
+		}
+		enrichOpenAPIForREADME(templateData, config)
+	}
+	var plans []*sdkgen.Plan
+	if withSDK {
+		sdkDoc := doc
+		if config.SDK.ExtraSpec != "" {
+			sdkDoc, err = spec.LoadSDK(data, config.SDK.ExtraSpec)
+			if err != nil {
+				return err
+			}
+		}
+		plans, err = config.SDK.Prepare(config.AppName, sdkDoc)
+		if err != nil {
 			return err
 		}
-		templateData.MCPConfig = config.MCP
 	}
-	enrichOpenAPIForREADME(templateData, config)
-	writeGeneratedCommandFiles(templateData, shortName)
-	writeGeneratedREADME(templateData)
-	writeGeneratedExamples(templateData)
+	if withInfra {
+		modules, err := config.Config.Render(doc, config.AppName, config.EnvPrefix, config.APIKeyEnvVar)
+		if err != nil {
+			return err
+		}
+		for _, m := range modules {
+			plans = append(plans, sdkgen.ModulePlan(m))
+		}
+	}
+	if len(plans) > 0 {
+		if err := writeSDKs(plans, templateData != nil); err != nil {
+			return err
+		}
+	}
+	if implicitMCP {
+		// Avoid repeating the warning on every generation of an MCP-only project.
+		if _, err := os.Stat(filepath.Join("cli", "generated", "root_commands.go")); err == nil {
+			fmt.Fprintln(os.Stderr, `warning: .bartolo.json has an "mcp" block without "targets" or "cli". Generating MCP only removes the previous CLI commands. Add "cli": {} and regenerate to keep both.`)
+		}
+	}
+	if syncScaffold {
+		if err := writeProjectScaffold(config, true); err != nil {
+			return err
+		}
+	}
+	if templateData != nil {
+		writeGeneratedCommandFiles(templateData, shortName)
+		writeGeneratedREADME(templateData)
+		writeGeneratedExamples(templateData)
+	}
 	if config != nil {
 		config.LastSpecPath = specPath
 		config.BartoloVersion = bartoloVersion
@@ -4260,32 +4637,27 @@ func syncCmd(cmd *cobra.Command, args []string) {
 	if config.AppVersion == "" {
 		config.AppVersion = "0.1.0"
 	}
-	// Resolve targets once here (prompting/warning for legacy configs) and
-	// persist them via writeProjectScaffold, so the generateFromSpec call below
-	// reloads a config that already records targets and never re-prompts.
-	if err := ensureConfigTargets(config); err != nil {
-		log.Fatal(err)
-	}
-	if err := writeProjectScaffold(config, true); err != nil {
-		log.Fatal(err)
-	}
-
 	specPath := config.LastSpecPath
 	if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
 		specPath = args[0]
 	}
-	if specPath != "" {
-		if err := generateFromSpec(specPath); err != nil {
-			log.Fatal(err)
-		}
+	if specPath == "" {
+		err = writeProjectScaffold(config, true)
+	} else {
+		err = generateProject(specPath, config, true)
 	}
-	runGoModTidy()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if config.TargetCLI() || config.TargetMCP() {
+		runGoModTidy()
+	}
 }
 
 func main() {
 	root := &cobra.Command{
 		Use:     "bartolo",
-		Short:   "Generate publishable CLIs from OpenAPI specs",
+		Short:   "Generate CLIs, MCP servers, SDKs, Terraform providers and Kubernetes operators from OpenAPI",
 		Version: bartoloVersion,
 	}
 	root.SetVersionTemplate("bartolo {{.Version}}\n")
@@ -4301,7 +4673,7 @@ func main() {
 
 	initCommand := &cobra.Command{
 		Use:   "init [app-name]",
-		Short: "Initialize a new CLI entrypoint for your project",
+		Short: "Initialize a Bartolo project",
 		Args:  cobra.MaximumNArgs(1),
 		Run:   initCmd,
 	}
@@ -4310,12 +4682,13 @@ func main() {
 	initCommand.Flags().String("bartolo-path", "", "Local path to the bartolo repo to use via go.mod replace during development")
 	initCommand.Flags().String("api-key-env-var", "", "Custom API key environment variable for generated CLIs")
 	initCommand.Flags().String("serialization-format", "json", fmt.Sprintf("What generated CLIs serialize to when not rendering a table [%s]", strings.Join(serializationFormats, ", ")))
-	initCommand.Flags().String("targets", "", "Comma-separated generation targets [cli, mcp] (default: both)")
+	initCommand.Flags().String("targets", "", "Comma-separated generation targets [cli, mcp, sdk, terraform, operator] (default cli,mcp)")
+	initCommand.Flags().StringSlice("sdk-languages", nil, "SDK languages ["+strings.Join(sdkmodel.Languages, ", ")+"] (implies --targets sdk unless targets are specified)")
 	root.AddCommand(initCommand)
 
 	root.AddCommand(&cobra.Command{
 		Use:   "generate <api-spec>",
-		Short: "Generate API commands from an OpenAPI spec",
+		Short: "Generate the configured targets from an OpenAPI spec",
 		Args:  cobra.ExactArgs(1),
 		Run:   generate,
 	})
@@ -4326,6 +4699,9 @@ func main() {
 		Args:    cobra.MaximumNArgs(1),
 		Run:     syncCmd,
 	})
+	root.AddCommand(sdkCommand(), infraCommand(targetTerraform), infraCommand(targetOperator))
 
-	root.Execute()
+	if err := root.Execute(); err != nil {
+		os.Exit(1)
+	}
 }

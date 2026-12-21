@@ -161,6 +161,53 @@ func registerwidgetsCommands(root *cobra.Command) {
 		var examples string
 
 		cmd := &cobra.Command{
+			Use:     "export",
+			Short:   "Export widgets (beta)",
+			Long:    bartolocli.Markdown("Export widgets (beta)\n\nRenamed flags (the original names belong to global flags):\n- `output-file` is `--param-output-file` (not `--output-file`)\n"),
+			Example: examples,
+			Args:    cobra.MinimumNArgs(0),
+			RunE: func(cmd *cobra.Command, args []string) error {
+
+				bartolocli.MarkPassedFlags(cmd, params)
+
+				if err := bartolocli.CheckOutputFile(cmd); err != nil {
+					return err
+				}
+				bartolocli.StreamFiles(params)
+				_, decoded, err := ExampleExportWidgets(params)
+				if err != nil {
+					return bartolocli.OperationError(err)
+				}
+
+				if err := bartolocli.WriteResult(cmd, decoded, func() error { return bartolocli.FormatList(decoded) }); err != nil {
+					return errors.Wrap(err, "writing the result failed")
+				}
+
+				return nil
+
+			},
+		}
+		parent.AddCommand(cmd)
+		bartolocli.AddOutputFileFlag(cmd)
+
+		cmd.Flags().String("param-output-file", "", " (parameter \"output-file\", renamed to avoid a duplicate --output-file flag)")
+
+		bartolocli.SetCustomFlags(cmd)
+
+		if cmd.Flags().HasFlags() {
+			params.BindPFlags(cmd.Flags())
+		}
+
+	}()
+
+	func() {
+		parent := widgetsCmd
+
+		params := viper.New()
+
+		var examples string
+
+		cmd := &cobra.Command{
 			Use:     "query",
 			Short:   "Query widgets (beta)",
 			Long:    bartolocli.Markdown(""),
@@ -224,6 +271,77 @@ func registerwidgetsCommands(root *cobra.Command) {
 			},
 		}
 		parent.AddCommand(cmd)
+
+		bartolocli.SetCustomFlags(cmd)
+
+		if cmd.Flags().HasFlags() {
+			params.BindPFlags(cmd.Flags())
+		}
+
+	}()
+
+	func() {
+		parent := widgetsCmd
+
+		params := viper.New()
+
+		var examples string
+
+		examples += "  " + parent.CommandPath() + " stream --example\n"
+
+		cmd := &cobra.Command{
+			Use:     "stream",
+			Short:   "Stream widgets (beta)",
+			Long:    bartolocli.Markdown("Stream widgets (beta)\n\nRequest body: `application/json`. Provide it via stdin or CLI shorthand.\nRun `help-input` for body syntax details.\n\nTop-level fields:\n- `stream` (boolean)\n\nAll top-level body fields are exposed as flags for this command. Scalar, nullable scalar (pass `null` for JSON null), enum, repeatable list (`--field a --field b`), and string map (`--field key=value`) fields use typed flags. Nested objects, arrays of objects, and polymorphic unions accept a JSON string (e.g. `--field '{\"k\":1}'`)."),
+			Example: examples,
+			Args:    cobra.MinimumNArgs(0),
+			RunE: func(cmd *cobra.Command, args []string) error {
+
+				bartolocli.MarkPassedFlags(cmd, params)
+				if bartolocli.PrintBodyExample(params, "{\n  \"stream\": false\n}") {
+					return nil
+				}
+				body, err := bartolocli.GetBodyWithFlags(cmd, "application/json", args[0:], params,
+					[]bartolocli.BodyField{
+						{
+							Name:        "stream",
+							FlagName:    "stream",
+							Type:        "bool",
+							Description: "",
+						},
+					},
+				)
+				if err != nil {
+					return errors.Wrap(err, "unable to get body")
+				}
+
+				bartolocli.StreamEvents(params)
+				_, decoded, err := ExampleStreamWidgets(params, body)
+				if err != nil {
+					return bartolocli.OperationError(err)
+				}
+
+				if err := bartolocli.WriteEvents(cmd, decoded, func() error { return bartolocli.Formatter.Format(decoded) }); err != nil {
+					return errors.Wrap(err, "reading the stream failed")
+				}
+
+				return nil
+
+			},
+		}
+		parent.AddCommand(cmd)
+		bartolocli.AddBodyFlags(cmd)
+		bartolocli.AddExampleFlag(cmd)
+		bartolocli.AddBodyFieldFlags(cmd,
+			[]bartolocli.BodyField{
+				{
+					Name:        "stream",
+					FlagName:    "stream",
+					Type:        "bool",
+					Description: "",
+				},
+			},
+		)
 
 		bartolocli.SetCustomFlags(cmd)
 

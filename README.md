@@ -1,8 +1,10 @@
 # Bartolo
 
-Bartolo turns an OpenAPI schema into a production-ready Go CLI.
+Bartolo generates a Go CLI, an MCP server and [13 SDK targets](https://withbartolo.dev/docs/sdks/) from one OpenAPI schema. Map resource operations to generate a [Terraform and OpenTofu provider or a Kubernetes operator](docs/infrastructure.md). Ship them together or separately.
 
 It is designed for teams that want more than a thin REST wrapper. The generated CLIs are readable for humans, stable for agents, and practical to ship inside real product workflows.
+
+Follow the [Shelf quickstart](website/src/docs/quickstart.md) to try a sample API, or [run the documentation website locally](website/README.md).
 
 ## Why Bartolo
 
@@ -85,23 +87,26 @@ Every generated CLI starts with a useful operator surface:
 - `default-format` shows or persists the preferred default output format.
 - `-o table` (the default) renders list commands as a table on a terminal, and falls back to the CLI's serialization format elsewhere; `-o json|yaml|toon` picks a serialization for one run, and `--columns id,name` picks the table's columns.
 - `-o`/`--output-format` and `-j`/`--jmespath` make automation and projection straightforward. `--raw` is not a format: it unwraps a scalar result, printing a string unquoted and a list of scalars one per line, which is what a shell wants back from a projection — and it suppresses the table, falling back to the serialized form.
+- An operation whose spec declares a non-JSON success type (CSV, JSON Lines, binary) answers with a file. The command streams it to stdout, copying binary files byte for byte and ending text types (`text/*`, JSON Lines, NDJSON) with a newline, and gets `--output-file`, which leaves no partial file if the download fails. `--jmespath` is an error on a file. The generated Go function and the MCP tool return the body as a string.
+- An operation whose spec declares `text/event-stream` among its success types prints server-sent events as they arrive when the server answers with a stream: the data of each event as one line of JSON, compacted, or as a JSON string when it is not JSON, until the stream ends or sends `[DONE]`. Pipe it to `jq` to pick fields. The command exits 1 after the stream if an event that ends a run in failure came through (named or typed `error`, `response.failed`, `agents.error`, `agents.timeout` or `event.agents.errored`, or carrying a non-empty `error` field). `--jmespath` is an error on a stream. A JSON answer from the same operation is formatted as usual. The MCP tool cannot hold a stream open, so it returns an error that asks for the request without streaming.
 - Generated flags never shadow a global: a body field or parameter named after one (`raw`, `profile`, `output-format`, ...) is exposed as `--body-<name>` or `--param-<name>`.
 - Grouped nouns like `prompts`, `files`, or `human-evals` feel closer to a product CLI than a path translator.
-- String parameters with an `enum` list their values in `--help` and complete them in the shell.
+- String parameters and body fields with an `enum` list their values in `--help` and complete them in the shell. A value is matched exactly first. When every value is upper-case `SCREAMING_SNAKE_CASE` and there are at least two, the `_`-delimited prefix they all share is left off in help and completion, shown lowercase, and matched next, case-insensitively: `--status completed` sends `INSIGHT_RUN_STATUS_COMPLETED`. Only then is the whole value matched case-insensitively, so every name help lists sends the value it was listed for. A `<PREFIX>UNSPECIFIED` value is left out of help and completion but is still accepted. A value that matches more than one enum value is an error, and so is one that matches none. Other enums (lowercase, mixed case, or a single value) are listed as written and only matched case-insensitively. The same rules apply to shorthand bodies (`status: completed`) and nullable enum flags, not to `--from-file` or stdin bodies. `x-bartolo-no-validate` on a parameter or body field drops its enum list and check.
+- Duration fields accept `7d`, `24h`, `90m`, `2w`, `1h30m`, `604800s` or a bare number of seconds (`604800`, `1.5`, at most nine decimals), and send `<seconds>s`: `007` is sent as `7s`. Every form reaches the full protobuf range of about 10000 years. A field is a duration only when its schema carries the pattern protobuf publishes for `google.protobuf.Duration`, `^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$`. `format: duration` is not enough, since in OpenAPI it means ISO 8601, which is not accepted. `x-bartolo-no-validate` turns the normalization off. This applies to generated flags and shorthand, not to `--from-file` or stdin bodies.
 
 ## MCP
 
-Every generated CLI is also a [Model Context Protocol](https://modelcontextprotocol.io) server. Running `generate` emits an `mcp` subcommand that exposes the API's operations as MCP tools for clients such as Claude Code, Claude Desktop, and Cursor. Generated servers speak MCP **2026-07-28** (stdio and stateless Streamable HTTP) through the official Go SDK. Older clients still connect via SDK protocol negotiation.
+By default, the generated CLI is also a [Model Context Protocol](https://modelcontextprotocol.io) server. Running `generate` emits an `mcp` subcommand that exposes the API's operations as MCP tools for clients such as Claude Code, Claude Desktop, and Cursor. Generated servers speak MCP **2026-07-28** (stdio and stateless Streamable HTTP) through the official Go SDK. Older clients still connect via SDK protocol negotiation.
 
 What gets generated:
 
 - An `mcp` subcommand on the CLI (`my-cli mcp`) that serves over stdio by default.
 - One tool per eligible operation, named `<group>_<leaf>` (or just the leaf for ungrouped ops).
 - A JSON Schema (2020-12) input schema per tool, derived from the operation's path/query/header params and JSON request body. Arguments are validated against it before any request is sent. `oneOf` is emitted as `anyOf`: OpenAPI unions rarely make their branches mutually exclusive, and several model providers accept only `anyOf`.
-- Schemas are budgeted for the model's context: a top-level argument keeps up to 600 characters of description, nested ones their first sentence, and structures deeper than six levels keep only their type.
-- An output schema from the first 2xx JSON response. Clients fail a tool call whose result does not match its output schema, after the API call has already happened, so the output schema describes shape only: no `required`, `enum`, `format`, bounds, or descriptions, four levels deep, and nested values may be `null`.
+- Top-level arguments keep up to 600 characters of guidance. Nested fields keep their first sentence. After six levels the generator keeps the type and a short description. OpenAPI `int32` inputs get explicit bounds, including any tighter limits from the API.
+- The first successful JSON response supplies the output schema. It keeps short field descriptions and four levels of structure, shares identical fields across alternatives and allows nested nulls. The generator omits strict response constraints so a small upstream change does not invalidate a completed operation. Operations that only return HTTP 204 or 205 report success with an empty object.
 - Results returned as `structuredContent` (plus a JSON text block). A non-object response is wrapped as `{"result": ...}`. Upstream API errors surface as `isError` tool results with a structured `{status, body}` payload (body redacted like the CLI's) rather than protocol errors.
-- Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE. `x-bartolo-mcp-hints` can set `destructiveHint` per operation (see [Schema Shaping](#schema-shaping)).
+- Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE, and `openWorldHint` false (closed API domain). `x-bartolo-mcp-hints` overrides any of them per operation (see [Schema Shaping](#schema-shaping)).
 - Cancelling a tool call (or dropping its HTTP request) aborts the upstream API request.
 - Outbound auth reuses the CLI's existing runtime, so the same env vars and profiles authenticate MCP tool calls.
 
@@ -110,6 +115,41 @@ Inspect the tool manifest without a client:
 ```sh
 my-cli mcp list
 ```
+
+### Code mode for large APIs
+
+Set `mcp.mode` in `.bartolo.json`, run `bartolo generate openapi.yaml` and rebuild.
+Use `normal` for individual tools, `code` for `search` and `execute` or `both`
+for two HTTP paths on one listener. With `both`, the default paths are
+`/mcp` and `/mcp/code`. Both use the same credentials and operation filters.
+Clients with their own code execution can use the normal path.
+
+Choosing `code` or `both` includes the JavaScript interpreter. Setting
+`"code_mode": true` also includes it while keeping `normal` as the default.
+Override the selection at launch with `--mode`. The original `--code-mode`
+flag remains an alias for `--mode code`.
+
+```sh
+my-cli mcp list --code-mode
+my-cli mcp --code-mode --read-only
+my-cli mcp --code-mode --groups books --http 127.0.0.1:8484 --http-auth forward
+my-cli mcp --mode both --http 127.0.0.1:8484 --http-auth forward
+```
+
+Call `search` with `{}` for groups, `{"query":"books"}` for operations, or
+`{"name":"books_get"}` for a schema. Pass `execute` an async JavaScript
+function body such as `{"code":"return await call('books_get', {id:'42'})"}`.
+The returned JSON is under `result`. The interpreter has no host filesystem,
+network or module loader. Each call goes through the selected operation's
+input validation, wrappers and credentials. `--tools`, `--groups` and
+`--read-only` restrict both discovery and execution.
+
+Review the whole script before approving it. List each approved operation
+name once in `write_operations`. Duplicate names stop the script before any
+API calls. The upstream API still checks permissions. A script can issue up to
+eight calls in 15 seconds. Earlier writes persist if a later call fails.
+See the [code mode guide](website/src/docs/mcp.md#code-mode-for-large-apis)
+for limits and an example.
 
 ### stdio quickstart
 
@@ -160,13 +200,13 @@ Cross-origin browser requests are refused with 403 unless their origin is listed
 
 ### Filtering tools
 
-Large APIs produce many tools. Narrow the exposed set with:
+Large APIs produce many tools. Narrow the set the server offers with:
 
-- `--tools a,b,c` — expose only these tools by exact name.
-- `--groups g1,g2` — expose only tools in these command groups.
-- `--read-only` — expose only tools annotated `readOnlyHint`.
+- `--tools a,b,c`: offer only these tools by exact name.
+- `--groups g1,g2`: offer only tools in these command groups.
+- `--read-only`: offer only tools annotated `readOnlyHint` (GET and HEAD operations by default, plus any operation `x-bartolo-mcp-hints` marks read-only).
 
-The flags compose, so `--groups files --read-only` exposes the read-only tools within the `files` group. They apply to both `mcp` and `mcp list`.
+The flags compose, so `--groups files --read-only` offers the read-only tools within the `files` group. They apply to both `mcp` and `mcp list`. The API credential decides what each call may do.
 
 ### Protocol options and conformance
 
@@ -211,36 +251,111 @@ Some operations are not bridged as tools and are reported (with reasons) in the 
 - `deprecated: true` operations.
 - Operations marked `x-bartolo-mcp-ignore` (or the legacy `x-mcp-ignore`).
 
-Cookie parameters are not exposed as tool arguments, since generated clients cannot send them.
+Cookie parameters are not exposed as MCP tool arguments. Native SDKs support cookie parameters.
+
+## Go SDK
+
+Generate a standalone Go module in one command. The generated library uses only the Go standard library and requires Go 1.24 or newer.
+
+```sh
+bartolo sdk generate openapi.yaml --language go --module example.com/acme-go --package acme --output sdk/go
+(cd sdk/go && go test ./...)
+```
+
+The client includes typed requests and responses, nested services, authentication, retries, pagination, streaming, multipart uploads and typed API errors. Add your own methods alongside generated files. See the [Go SDK guide](docs/go-sdk.md) for a working example and [the SDK plan](docs/sdk-generation.md) for model inspection and compatibility checks.
+
+## TypeScript and Python SDKs
+
+Generate both packages together or use `bartolo sdk generate openapi.yaml --language typescript` or `--language python` for a single target.
+
+```sh
+bartolo init acme --sdk-languages typescript,python
+bartolo generate openapi.yaml
+(cd sdk/typescript && npm install && npm run build)
+python3 -m pip wheel --no-deps --wheel-dir dist ./sdk/python
+```
+
+The [package guide](docs/sdk-packages.md) covers typed clients, sync and async Python methods, streaming, pagination and customization. Bartolo generates models, runtime validators and HTTP transports from OpenAPI. To preserve published Orq SDK names and call signatures, [import a naming profile](docs/sdk-packages.md#migrate-a-published-sdk) once with `bartolo sdk lock`.
+
+## Rust and Ruby SDKs
+
+Generate an async Rust crate and a Ruby gem from the same API. These targets were added after v0.29.0. If `bartolo sdk generate --help` omits them, install this checkout with `go install .`.
+
+```sh
+bartolo init acme --sdk-languages rust,ruby
+bartolo generate openapi.yaml
+cargo check --manifest-path sdk/rust/Cargo.toml
+(cd sdk/ruby && gem build acme-sdk.gemspec)
+```
+
+The [Rust guide](docs/rust-sdk.md) covers Serde models, request builders and async streams. The [Ruby guide](docs/ruby-sdk.md) covers keyword arguments, model validation and RBS signatures. Use `--language rust` or `--language ruby` with `bartolo sdk generate` to generate just one. Neither toolchain is required to run the generator.
+
+## PHP, Java, Kotlin, C#, Unity, Swift, Dart and Elixir
+
+Generate one client with `bartolo sdk generate openapi.yaml --language swift --package acme-sdk`. To maintain several, start a project with the targets you need.
+
+```sh
+bartolo init acme --sdk-languages php,java,kotlin,csharp,unity,swift,dart,elixir
+bartolo generate openapi.yaml
+```
+
+| Guide | Output |
+| --- | --- |
+| [PHP](https://withbartolo.dev/docs/php/) | Composer package with readonly models and cURL |
+| [Java](https://withbartolo.dev/docs/java/) | Maven project with Java 17 records |
+| [Kotlin](https://withbartolo.dev/docs/kotlin/) | Separate JVM artifact with data classes and suspend functions |
+| [C#](https://withbartolo.dev/docs/csharp/) | .NET Standard 2.1 library for NuGet |
+| [Unity](https://withbartolo.dev/docs/unity/) | UPM package with an assembly definition and stable GUIDs |
+| [Swift](https://withbartolo.dev/docs/swift/) | SwiftPM library with Codable models and async methods |
+| [Dart](https://withbartolo.dev/docs/dart/) | Pub package with typed models and asynchronous HTTP calls |
+| [Elixir](https://withbartolo.dev/docs/elixir/) | Mix library with structs, typespecs, Req and lazy streams |
+
+Except for Dart, these targets accept `--namespace` to choose the import name independently of `--package`. See [package settings, test commands, and platform limits](docs/sdk-targets.md). All targets share the [union fixture](internal/sdkgen/testdata/unions.yaml). Inspect the tags with `bartolo sdk model` and see [unions and discriminators](https://withbartolo.dev/docs/unions/) for language-specific examples.
+
+## Custom SDK methods
+
+Use a local OpenAPI fragment to add a typed API method across all selected SDKs. The [example fragment](website/public/extra.yaml) adds `GET /featured` to the [Shelf API](website/public/openapi.yaml) and reuses its `Book` model.
+
+```sh
+bartolo sdk generate website/public/openapi.yaml --language dart \
+  --package shelf_sdk --extra-spec website/public/extra.yaml
+```
+
+Save the fragment path in `sdk.extra_spec` for `bartolo sync`. The CLI, MCP server and resource mappings keep using the original schema. Put handwritten business logic in separate source files. See [SDK extensions](https://withbartolo.dev/docs/custom-code/#extend-sdks).
+
+## Infrastructure generators (preview)
+
+Map operation IDs in `x-bartolo-resources` or `.bartolo.json`. Try the [managed Shelf example](website/public/managed.yaml) in a new directory.
+
+```sh
+curl -fsSLo managed.yaml https://withbartolo.dev/managed.yaml
+bartolo init shelf --targets terraform,operator
+bartolo generate managed.yaml
+```
+
+The [Terraform and OpenTofu provider](https://withbartolo.dev/docs/terraform/) includes resources, data sources and import. The [Kubernetes operator](https://withbartolo.dev/docs/operator/) includes namespaced CRDs, a reconciler, RBAC and deployment manifests. Both are independent Go modules. Generation leaves your infrastructure untouched.
 
 ## Generation Targets
 
-A Bartolo project generates two surfaces from one schema: the **CLI** command tree and the **MCP** server. You choose which surfaces to generate at `init`, and the choice is recorded in `.bartolo.json` under `targets`. Later `generate` / `sync` runs honor that choice and never re-prompt.
-
-The interactive wizard asks:
-
-```
-What should this project generate?
-> CLI + MCP server (recommended)
-  CLI only
-  MCP server only
-```
-
-Or select targets non-interactively with `--targets` (comma-separated `cli` and/or `mcp`):
+Choose targets in the interactive wizard or pass a comma-separated list to `init`. The default is CLI and MCP.
 
 ```sh
-bartolo init my-cli --targets cli        # CLI only
-bartolo init my-mcp --targets mcp        # MCP server only
-bartolo init my-app --targets cli,mcp    # both (the default when --targets is omitted)
+bartolo init my-cli --targets cli
+bartolo init my-mcp --targets mcp
+bartolo init my-sdk --targets sdk --module-path example.com/my-sdk
+bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift,dart,elixir
 ```
 
-Behavior per target set:
+The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}`, `"sdk": {}`, `"terraform": {}` or `"operator": {}` to use the corresponding defaults. Omit a block to disable that target.
 
-- **cli + mcp** (default) — the full surface: CLI commands plus an `mcp` subcommand.
-- **cli only** — no MCP server. `mcp_tools.go` is not emitted, the register wiring drops the `mcp` command, and `go mod tidy` prunes the MCP SDK dependency.
-- **mcp only** — an MCP-first binary. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential bootstrap; no per-operation CLI commands are generated.
+- **cli + mcp** (default) generates CLI commands and an `mcp` subcommand.
+- **cli only** omits `mcp_tools.go` and the `mcp` command. `go mod tidy` prunes the MCP SDK dependency.
+- **mcp only** generates a standalone MCP server. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential setup.
+- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of the [supported targets](docs/sdk-generation.md#configuration). SDK-only projects skip CLI scaffolding.
+- **terraform** generates a provider under `terraform/`. A read-only mapping generates just a data source.
+- **operator** generates a controller and manifests under `operator/` for managed resources. Both infrastructure targets require [resource mappings](docs/infrastructure.md).
 
-Legacy projects created before this feature have no `targets` in `.bartolo.json`. The next interactive `generate` / `sync` asks the question once and persists the answer; a non-interactive run defaults to both surfaces and prints a one-line warning.
+The next successful `generate` or `sync` migrates a legacy `targets` list to blocks. If a block is present but its target is absent from the list, add the target or remove the block. Projects with neither a list nor any blocks get both CLI and MCP. A project with only an `mcp` block generates only MCP. Add `"cli": {}` to keep both.
 
 ### Separate CLI and MCP repos from one schema
 
@@ -281,6 +396,8 @@ Each repo owns its own `.bartolo.json`, so re-running `bartolo sync` in either k
 - A dropped operation keeps its client function, like `x-bartolo-cli-ignore`, so hand-written code that calls it still compiles. Its waiters keep their client function and `--wait-*` flags too, but lose their `wait` command, and README examples no longer point at it. The same holds for `x-bartolo-cli-ignore`.
 - `mcp` is `selected` (the default) to give the MCP server the same operations as the CLI, or `all` to keep it on the full spec.
 
+The SDK has its own optional `sdk.operations` list of operation IDs. Changes to `commands` leave SDK methods intact.
+
 ## Schema Shaping
 
 Bartolo will synthesize a decent CLI from a plain schema, but it gets significantly better when the schema carries product intent.
@@ -294,14 +411,14 @@ Bartolo's canonical extension namespace is `x-bartolo-*`. Shared extensions affe
 | `x-bartolo-aliases` | Add command aliases for operations (rendered in the CLI). |
 | `x-bartolo-beta` | Set to `true` on a group, operation, or flag to append a `(beta)` marker to its help text, so an unstable surface is discoverable but clearly flagged (CLI only). Every operation under a beta group is marked too, unless it sets `x-bartolo-beta: false` itself. Running a beta command prints no notice, so scripted output stays clean; the generated README's example says when its command is beta. |
 | `x-bartolo-description` | Override generated help/description text. |
-| `x-bartolo-group` | Force an operation into a higher-level noun. |
+| `x-bartolo-group` | Force an operation into a higher-level noun. A string names one top-level group, however many words it has: `Human Evals` is `human-evals`. A list nests: `[insights, runs]` puts the operation under `runs`, itself under `insights`, as in `orq insights runs list`. The parent can also hold operations of its own (`x-bartolo-group: insights` gives `orq insights list`) and is created when nothing else defines it. A tag named like the parent or the child (compared by slug) supplies its description and help section. Generation fails when two groups would generate the same code (`[insights, runs]` and `insights-runs`) or when a nested group has the name of one of its parent's commands. |
 | `x-bartolo-help-section` | Put a top-level command, or an operation's whole group, under a titled section in `--help` (CLI only). |
 | `x-bartolo-hidden` | Hide a path or operation from normal CLI help. |
-| `x-bartolo-ignore` | Exclude a path, operation, or parameter entirely (from CLI **and** MCP). |
+| `x-bartolo-ignore` | Exclude a path, operation, or parameter from the CLI, MCP server and SDK. |
 | `x-bartolo-list` | Set to `true` to mark an operation as a collection, or `false` to suppress automatic collection detection (CLI only). |
 | `x-bartolo-list-fields` | Set and order the default columns for an interactive collection response; an entry can be `{path, label}` to name its header. A non-empty list also marks the operation as a collection (CLI only). |
 | `x-bartolo-name` | Override a generated name for an API, operation, or parameter. |
-| `x-bartolo-no-validate` | Set to `true` to skip the client-side `enum`/`format` check for a parameter, for a schema that is stricter than the API it describes. Applies to CLI flags and MCP tool arguments alike. |
+| `x-bartolo-no-validate` | Set to `true` to skip the client-side `enum`/`format` check for a parameter or body field, for a schema that is stricter than the API it describes. Applies to CLI flags and MCP tool arguments alike. |
 | `x-bartolo-waiters` | Add polling-based waiter commands and follow-up flags. |
 
 **Surface-scoped:**
@@ -310,7 +427,7 @@ Bartolo's canonical extension namespace is `x-bartolo-*`. Shared extensions affe
 | --- | --- |
 | `x-bartolo-cli-ignore` | Exclude an operation from the CLI only. The operation still becomes an MCP tool (and its client func is still generated). |
 | `x-bartolo-mcp-ignore` | Exclude an operation from the generated MCP tool surface only. It still generates a CLI command. |
-| `x-bartolo-mcp-hints` | Mark an operation's MCP tool destructive when its HTTP method does not (only PUT, PATCH and DELETE are destructive by default). The only accepted value is `{destructive: true}`. Use it on a delete exposed as POST, so MCP clients ask before calling it: `x-bartolo-mcp-hints: {destructive: true}`. A destructive operation is never read-only, so on a GET it also clears `readOnlyHint`. The hint can only add the flag: `destructive: false` fails generation, so a spec cannot silence the prompt a DELETE or PUT gets. A missing or null `destructive`, any other key, or a non-boolean value also fails generation. |
+| `x-bartolo-mcp-hints` | Override an operation's MCP tool annotations. Accepts `readOnly`, `destructive`, `idempotent`, and `openWorld` booleans; omitted keys keep the method default. Use `{readOnly: true}` on a read-style POST so clients can auto-approve it, `{destructive: false}` on a PUT/PATCH that is safe to repeat or undo, `{destructive: true}` on a delete exposed as POST, and `{openWorld: true}` when the operation reaches beyond the API. `readOnly: true` and `destructive: true` contradict each other, and a DELETE cannot be marked `readOnly: true` or `destructive: false`. Unknown keys, nulls, and non-boolean values fail generation. |
 
 **Legacy aliases:** the earlier `x-cli-*` names (`x-cli-aliases`, `x-cli-beta`, `x-cli-description`, `x-cli-group`, `x-cli-help-section`, `x-cli-hidden`, `x-cli-ignore`, `x-cli-list`, `x-cli-list-fields`, `x-cli-name`, `x-cli-no-validate`, `x-cli-waiters`) and `x-mcp-ignore` and `x-mcp-hints` keep working with no runtime warning. Each maps to the matching shared `x-bartolo-*` key (`x-mcp-ignore` → `x-bartolo-mcp-ignore`, `x-mcp-hints` → `x-bartolo-mcp-hints`). When both a canonical `x-bartolo-*` key and its legacy alias appear on the same element, the canonical value wins. `x-bartolo-ignore` always excludes everywhere, regardless of any surface-scoped flag also present.
 
@@ -507,7 +624,14 @@ make verify
 ```
 
 - `make smoke` builds Bartolo, scaffolds a fresh temporary CLI, generates commands, and confirms the result builds.
-- `make verify` runs smoke plus the full Go test suite.
+- `make test-sdk` regenerates, tests and vets isolated Go SDK modules, including the checked-in orq.ai schema.
+- `make test-sdk-packages` exercises native TypeScript and Python clients with mock transports.
+- `make test-sdk-rust-ruby` compiles Rust crates, validates RBS, builds Ruby gems and exercises both clients against a local HTTP server. Requires stable Rust with rustfmt and Clippy, Ruby 3.2+ and the `rbs` gem.
+- `make test-sdk-consumers SDK_LANGUAGES=java` builds an SDK and runs its consumer programs. Omit the selector for PHP, Java, Kotlin, C#, Unity, Swift, Dart and Elixir together. See [toolchain requirements](docs/sdk-targets.md#run-the-consumers).
+- `make test-sdk-compatibility` compares packed candidates against the pinned npm and PyPI releases using isolated consumers and a local HTTP server.
+- `make test-terraform` builds the provider and runs the same local resource lifecycle in Terraform and OpenTofu.
+- `make test-operator` runs the controller against an isolated Kubernetes API server. Set [`KUBEBUILDER_ASSETS`](docs/infrastructure.md#test-locally) first.
+- `make verify` runs smoke, the full Go test suite and `make test-sdk`.
 
 ## Releasing
 
@@ -584,4 +708,4 @@ decision come from one binary.
 
 ## Positioning
 
-Bartolo is not trying to be a generic SDK generator. It is focused on one thing: turning an OpenAPI document into a CLI that feels intentional enough to publish for real users and structured enough to be driven by tools like Codex and Claude.
+Use the CLI for interactive work and scripts, the MCP server for tools, and SDKs for typed application code. Each target has its own naming and selection rules so they can evolve independently against the same API.

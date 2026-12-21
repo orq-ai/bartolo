@@ -1,0 +1,296 @@
+# Every schema shape and annotation the model handles, in one small API.
+# internal/sdkmodel/testdata/fixture.model is the model built from it.
+openapi: 3.1.0
+info:
+  title: Fixture
+  version: 1.2.3
+servers:
+  - url: https://api.example.com
+security:
+  - ApiKey: []
+x-sdk-timeout: 30000
+paths:
+  /widgets:
+    get:
+      operationId: ListWidgets
+      x-sdk-group: widgets
+      x-sdk-name: list
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, format: int32, default: 20 }
+        - name: starting_after
+          in: query
+          schema: { type: string }
+        - name: ending_before
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, archived] }
+        - name: tags
+          in: query
+          explode: false
+          schema: { type: array, items: { type: string } }
+      responses:
+        "200":
+          description: A page of widgets.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, has_more]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Widget" } }
+                  has_more: { type: boolean }
+        default:
+          description: An error.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      operationId: CreateWidget
+      # Speakeasy annotations are read when the x-sdk-* ones are absent.
+      x-speakeasy-group: widgets
+      x-speakeasy-name-override: create
+      x-sdk-python: { name: create_one }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WidgetInput" }
+      responses:
+        "201":
+          description: The widget.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Widget" }
+        "422":
+          description: Invalid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fields: { type: object, additionalProperties: { type: string } }
+  /widgets/{widget_id}:
+    parameters:
+      - name: widget_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: verbose
+        in: query
+        schema: { type: boolean }
+    get:
+      operationId: GetWidget
+      x-sdk-group: widgets
+      x-sdk-name: get
+      security: []
+      parameters:
+        # Replaces the path-level `verbose`.
+        - name: verbose
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The widget.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Widget" }
+    delete:
+      # No operationId, group, or name: all three are derived.
+      tags: [Widget admin]
+      deprecated: true
+      responses:
+        "204":
+          description: Deleted.
+  /widgets/{widget_id}/events:
+    post:
+      operationId: StreamWidgetEvents
+      x-sdk-group: widgets.events
+      x-sdk-name: stream
+      x-sdk-timeout: 120000
+      parameters:
+        - name: widget_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Events, as JSON or as a stream.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events: { type: array, items: { $ref: "#/components/schemas/Event" } }
+            text/event-stream:
+              x-sdk-sse-sentinel: "[DONE]"
+              schema: { $ref: "#/components/schemas/Event" }
+  /files:
+    post:
+      operationId: UploadFile
+      x-sdk-group: files
+      x-sdk-name: upload
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                purpose: { type: string, const: attachment }
+      responses:
+        "200":
+          description: The stored file.
+          content:
+            application/octet-stream: {}
+            application/jsonl:
+              schema: { $ref: "#/components/schemas/Event" }
+  /internal/debug:
+    get:
+      operationId: Debug
+      x-sdk-ignore: true
+      responses:
+        "200": { description: Not in the SDK. }
+  /internal/metrics:
+    get:
+      operationId: Metrics
+      # A flag is read by value: false keeps the operation.
+      x-speakeasy-ignore: false
+      responses:
+        "200": { description: Kept. }
+components:
+  securitySchemes:
+    ApiKey: { type: http, scheme: bearer }
+  schemas:
+    Widget:
+      type: object
+      required: [id, kind, shape]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        kind: { $ref: "#/components/schemas/Kind" }
+        # 3.1 nullability, and 3.0's.
+        label: { type: [string, "null"] }
+        note: { type: string, nullable: true }
+        # A null enum member makes the field nullable, not the enum.
+        color: { type: [string, "null"], enum: [red, green, null], default: red }
+        # `anyOf: [X, null]` is a nullable X.
+        parent: { anyOf: [{ $ref: "#/components/schemas/Widget" }, { type: "null" }] }
+        shape: { $ref: "#/components/schemas/Shape" }
+        size: { $ref: "#/components/schemas/Size" }
+        # An enum that also accepts any other string.
+        material: { anyOf: [{ type: string, enum: [wood, steel] }, { type: string }] }
+        count: { type: [integer, string] }
+        attributes: { type: object, additionalProperties: true }
+        scores: { type: object, additionalProperties: { type: number, format: double } }
+        secret: { type: string, writeOnly: true, deprecated: true }
+        internal: { type: string, x-sdk-ignore: true }
+        raw: { type: object, properties: { a: { type: string } }, x-sdk-type: any }
+        from: { type: string, x-sdk-name: source }
+        extra: {}
+      additionalProperties: { type: string }
+    # An object whose branches only constrain it stays one object.
+    WidgetInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        email: { type: string, format: email }
+        webhook_url: { type: string, format: uri }
+      oneOf:
+        - required: [email]
+        - required: [webhook_url]
+      additionalProperties: false
+    Kind: { type: string, enum: [gadget, gizmo] }
+    # A primitive component is used as it is, without a declaration.
+    Id: { type: string, format: ulid }
+    Shape:
+      oneOf:
+        - $ref: "#/components/schemas/Circle"
+        # A reference wrapped to add a description is still that reference.
+        - allOf: [{ $ref: "#/components/schemas/Square" }, { description: A square. }]
+      discriminator:
+        propertyName: type
+        mapping:
+          circle: "#/components/schemas/Circle"
+          round: "#/components/schemas/Circle"
+          square: "#/components/schemas/Square"
+    Circle:
+      type: object
+      required: [type, radius]
+      properties:
+        type: { type: string, enum: [circle] }
+        radius: { type: number }
+    Square:
+      # allOf flattens into one object.
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - type: object
+          required: [type, side]
+          properties:
+            type: { const: square }
+            side: { type: number }
+    Base:
+      type: object
+      required: [id]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        created: { type: string, format: date-time }
+    # No discriminator is declared; `unit` is found.
+    Size:
+      anyOf:
+        - type: object
+          required: [unit, value]
+          properties:
+            unit: { type: string, enum: [px] }
+            value: { type: integer }
+        - title: Relative size
+          type: object
+          required: [unit, ratio]
+          properties:
+            unit: { type: string, enum: [percent] }
+            ratio: { type: number }
+    Event:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string }
+        # Recursion through an array and through a wrapper.
+        children: { type: array, items: { $ref: "#/components/schemas/Event" } }
+        cause: { $ref: "#/components/schemas/Cause" }
+    Cause:
+      allOf: [{ $ref: "#/components/schemas/Event" }]
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+        code: { type: integer }
+    # Not used by any operation.
+    Orphan:
+      type: object
+      properties:
+        name: { type: string }
+    # Structural types need a declaration when they refer to themselves.
+    Tree:
+      type: object
+      additionalProperties: { $ref: "#/components/schemas/Tree" }
+    NestedList:
+      type: array
+      items: { $ref: "#/components/schemas/NestedList" }
+    # The inline child inherits its own definition through the parent.
+    Parent:
+      type: object
+      properties:
+        id: { type: string }
+        child:
+          allOf:
+            - $ref: "#/components/schemas/Parent"
+            - type: object
+              properties:
+                depth: { type: integer }

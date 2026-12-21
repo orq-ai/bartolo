@@ -9,17 +9,26 @@ import (
 	{{- end }}
 
 	bartolocli "github.com/orq-ai/bartolo/cli"
+	{{- if .Operations }}
 	"github.com/pkg/errors"
+	{{- end }}
 	"github.com/spf13/cobra"
+	{{- if .Operations }}
 	"github.com/spf13/viper"
+	{{- end }}
 )
 
 {{ $apiPublic := .API.PublicGoName }}
 {{ $group := .Group }}
+{{ $container := "root" }}
+{{ if $group.ParentPath }}{{ $container = "parentCmd" }}{{ end }}
 
 func register{{ $group.GoName }}Commands(root *cobra.Command) {
+	{{- if $group.ParentPath }}
+	parentCmd := bartolocli.GroupCommand(root{{ range $group.ParentPath }}, "{{ . | escapeStr }}"{{ end }})
+	{{- end }}
 	{{ $group.GoName }}Cmd := &cobra.Command{
-		Use: "{{ $group.CLIName | escapeStr }}",
+		Use: "{{ $group.Leaf | escapeStr }}",
 		{{- if $group.Aliases }}
 			Aliases: []string{
 				{{- range $group.Aliases }}
@@ -34,9 +43,9 @@ func register{{ $group.GoName }}Commands(root *cobra.Command) {
 		{{- end }}
 	}
 	{{- if $group.HelpSection }}
-	bartolocli.HelpSection(root, {{ $group.GoName }}Cmd, "{{ $group.HelpSection | escapeStr }}")
+	bartolocli.HelpSection({{ $container }}, {{ $group.GoName }}Cmd, "{{ $group.HelpSection | escapeStr }}")
 	{{- end }}
-	root.AddCommand({{ $group.GoName }}Cmd)
+	{{ $container }}.AddCommand({{ $group.GoName }}Cmd)
 
 	{{ range .Operations }}
 		func() {

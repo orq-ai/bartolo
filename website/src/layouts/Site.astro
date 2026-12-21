@@ -1,0 +1,120 @@
+---
+import { Icon } from "astro-icon/components";
+import Search from "../components/Search.astro";
+import { repo, generators, releases } from "../lib/site";
+import "../styles/site.css";
+
+interface Props {
+  title: string;
+  description: string;
+  headings: { slug: string; text: string }[];
+  notFound?: boolean;
+}
+
+const { title, description, headings, notFound } = Astro.props;
+const path = Astro.url.pathname;
+const home = path === "/";
+const current = (url: string) => path === url ? "page" : undefined;
+const canonical = new URL(path, Astro.site);
+const links = [
+  { title: "Documentation", href: "/docs/" },
+  { title: "Configuration", href: "/docs/configuration/" },
+  { title: "Changelog", href: repo + "/releases" },
+];
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>{title} · Bartolo</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#191917" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#eeede7" />
+    {notFound ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
+    <link rel="icon" href="/icons/orq.svg" type="image/svg+xml" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:site_name" content="Bartolo" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content={home ? "website" : "article"} />
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <a class="announcement" href="/#infrastructure">
+      <span>New in Bartolo</span> Dart, Elixir, Terraform and Kubernetes <Icon name="ph:arrow-right" />
+    </a>
+    <header class="frame header">
+      <a class="brand" href="/" aria-label="Bartolo by Orq.ai, home">
+        <i class="brand-mark" aria-hidden="true"></i>
+        <span>bartolo<small>by Orq.ai</small></span>
+      </a>
+      <nav class="top-nav" aria-label="Main">
+        <a class="version" href={repo + "/releases/tag/" + releases[0].version}>
+          <Icon name="ph:git-branch" />{releases[0].version}
+        </a>
+        <a href="/" aria-current={current("/")}>Overview</a>
+        <details class="dropdown">
+          <summary>Generators <Icon name="ph:caret-down" /></summary>
+          <div class="flyout">
+            {generators.map(({ title, href, icon }) =>
+              <a href={href} aria-current={current(href)}><Icon name={icon} />{title}</a>
+            )}
+          </div>
+        </details>
+        {links.map(({ title, href }) => <a href={href} aria-current={current(href)}>{title}</a>)}
+      </nav>
+      <div class="header-actions">
+        <button class="button search-button" data-search aria-label="Search documentation" aria-keyshortcuts="Control+k Meta+k /">
+          <Icon name="ph:magnifying-glass" /><span>Search</span><kbd>/</kbd>
+        </button>
+        <a class="button dark github" aria-label="Bartolo on GitHub" href={repo}>
+          <Icon name="simple-icons:github" /><span>GitHub</span>
+        </a>
+        <button class="mobile-menu" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">
+          <Icon name="ph:list" size={23} /><Icon name="ph:x" size={23} />
+        </button>
+      </div>
+    </header>
+    <div class="frame layout" class:list={[{ "is-home": home }]}>
+      <aside class="sidebar" id="sidebar" aria-label={home ? "Project" : "Documentation"}>
+        <nav class="mobile-nav" aria-label="Site">
+          <a href="/">Overview</a>
+          {links.map(({ href, title }) => <a href={href}>{title}</a>)}
+        </nav>
+        <slot name="sidebar" />
+      </aside>
+      <main id="content">
+        <slot />
+        <footer class="main-footer">
+          <a href="https://orq.ai/">Made by Orq.ai <Icon name="ph:arrow-up-right" /></a>
+          <a href={repo + "/blob/main/LICENSE"}>MIT License</a>
+          <a href={repo + "/issues"}>Report an issue <Icon name="ph:arrow-up-right" /></a>
+        </footer>
+      </main>
+      <aside class="outline">
+        <nav aria-label="On this page">
+          <h2>On this page</h2>
+          {headings.map(({ text, slug }, i) => <a href={"#" + slug} aria-current={i === 0 ? "location" : undefined}>{text}</a>)}
+        </nav>
+        <div class="outline-actions">
+          <a href={repo} aria-label="View on GitHub"><Icon name="simple-icons:github" size={19} /></a>
+          <a href={repo + "/issues/new"} aria-label="Open an issue"><Icon name="ph:git-pull-request" size={20} /></a>
+          <a class="button dark" href="/docs/quickstart/">Get started <Icon name="ph:arrow-right" /></a>
+        </div>
+      </aside>
+    </div>
+    <Search />
+    <template id="copy-template">
+      <button type="button" class="copy-code" aria-label="Copy code">
+        <Icon name="ph:copy" size={17} /><Icon name="ph:check-bold" size={17} />
+      </button>
+    </template>
+    <div id="copy-status" class="sr-only" aria-live="polite"></div>
+    <script>
+      import "../lib/interactions";
+    </script>
+  </body>
+</html>

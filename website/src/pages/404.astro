@@ -1,0 +1,21 @@
+---
+import Site from "../layouts/Site.astro";
+import ProjectNav from "../components/ProjectNav.astro";
+---
+<Site title="Page not found" description="Find a Bartolo guide or go back to the home page." headings={[{ slug: "missing", text: "Page not found" }]} notFound>
+  <ProjectNav slot="sidebar" />
+  <section id="missing">
+    <code>404</code>
+    <h1>Page not found</h1>
+    <p>Search for the command or setting you need, or browse the guides.</p>
+    <button class="button dark" data-search>Search docs</button>
+    <a class="button" href="/docs/">Documentation</a>
+  </section>
+</Site>
+<style>
+  section { width: 86%; margin: 100px auto; }
+  code { color: var(--rust); font-size: 17px; }
+  h1 { font: 560 clamp(36px, 4vw, 64px)/1.1 var(--display); letter-spacing: -.045em; margin: 12px 0; }
+  p { color: var(--muted); margin-bottom: 24px; }
+  a { margin-left: 10px; }
+</style>

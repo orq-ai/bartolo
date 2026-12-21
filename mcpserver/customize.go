@@ -96,7 +96,8 @@ func PatchTool(name string, fn func(*ToolDef)) Option {
 }
 
 // WrapAll wraps every remaining tool handler after add/remove/patch. Wrappers
-// run after JSON Schema validation.
+// run after JSON Schema validation. In code mode they apply both to the
+// outer request and to each operation invoked by the script.
 func WrapAll(wrap func(ToolHandler) ToolHandler) Option {
 	return func(c *config) {
 		c.wraps = append(c.wraps, wrap)
@@ -118,6 +119,7 @@ func mergeConfig(cmdCfg *config) *config {
 		extra:               slices.Clone(cmdCfg.extra),
 		keep:                slices.Clone(cmdCfg.keep),
 		discover:            cmdCfg.discover,
+		executor:            cmdCfg.executor,
 		remove:              slices.Clone(cmdCfg.remove),
 		routes:              slices.Clone(cmdCfg.routes),
 		resources:           slices.Clone(cmdCfg.resources),
@@ -248,33 +250,49 @@ func indexTool(defs []ToolDef, name string) int {
 	return slices.IndexFunc(defs, func(d ToolDef) bool { return d.Name == name })
 }
 
-// prepareTools materializes generated tools, applies Use() customizations, then
-// runtime filters, and returns the tools to list. With DiscoverTools the list
-// ends with the meta-tools, whose catalog is every tool the --groups and
-// --read-only filters allow, hidden or not. The returned config includes any
-// Use() overrides of instructions / env prefix.
-func prepareTools(tools func() []ToolDef, cmdCfg *config, f filterOptions) (*config, []ToolDef, error) {
-	runtime := mergeConfig(cmdCfg)
+// loadTools runs custom patches and wraps each operation once, even when both
+// HTTP views use the same operations.
+func (runtime *config) loadTools(tools func() []ToolDef) ([]ToolDef, error) {
 	if err := validateResources(runtime.resources); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := validateMiddleware(runtime.httpMiddleware, runtime.receivingMiddleware); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	defs, err := applyCustomizations(tools(), runtime)
-	if err != nil {
-		return nil, nil, err
+	return applyCustomizations(tools(), runtime)
+}
+
+// selectTools builds one view over the customized operations. Callers pass a
+// separate config for each view so code guidance stays off the normal route.
+func (runtime *config) selectTools(defs []ToolDef, f filterOptions) ([]ToolDef, error) {
+	if f.codeMode {
+		if !runtime.discover {
+			defs = listedTools(defs)
+		}
+		// In code mode all filters apply to the underlying operations. The
+		// discovery and code-mode tools themselves are never callable from JS.
+		defs = filterTools(defs, f)
+		mode, err := codeTools(defs, runtime.executor)
+		if err != nil {
+			return nil, err
+		}
+		runtime.instructions = strings.TrimSpace(runtime.instructions + " " + codeInstructions)
+		if slices.ContainsFunc(mode, func(d ToolDef) bool { return !d.ReadOnly }) {
+			runtime.instructions += " Confirm each write with the user before including it in write_operations."
+		}
+		return wrapTools(mode, runtime.wraps), nil
 	}
 
 	listed := filterTools(listedTools(defs), f)
 	if !runtime.discover {
-		return runtime, listed, nil
+		return listed, nil
 	}
 	reachable := filterTools(defs, filterOptions{groups: f.groups, readOnly: f.readOnly})
-	meta := filterTools(discoveryTools(reachable), filterOptions{tools: f.tools, readOnly: f.readOnly})
-	listed, err = addTools(listed, meta)
-	if err != nil {
-		return nil, nil, err
+	if runtime.settings.mode == "both" {
+		// Apply explicit operation allowlists to both endpoints, even if a
+		// caller also selected a discovery tool by name.
+		reachable = filterTools(reachable, f)
 	}
-	return runtime, listed, nil
+	meta := filterTools(discoveryTools(reachable), filterOptions{tools: f.tools, readOnly: f.readOnly})
+	return addTools(listed, meta)
 }

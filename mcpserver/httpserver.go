@@ -39,17 +39,27 @@ type httpServeOptions struct {
 	oauth          oauthConfig
 	routes         []httpRoute // extra unauthenticated routes (HTTPRoute)
 	middleware     []func(http.Handler) http.Handler
+	dual           *codeRoute
+}
+
+// codeRoute is a second view of the same operations. Both transports sit
+// behind one middleware stack, including auth, origin checks and tracing.
+type codeRoute struct {
+	endpoint     string
+	instructions string
+	defs         []ToolDef
+	server       *mcp.Server
+	primary      string
 }
 
 // serveHTTP builds the shared MCP server and serves it over Streamable HTTP with
 // the configured inbound auth, until the context is cancelled by SIGINT/SIGTERM.
 //
-// A single *mcp.Server is shared across all requests: generated tools are
+// Each tool surface shares one *mcp.Server across requests: generated tools are
 // stateless closures, and Streamable HTTP is served stateless (MCP 2026-07-28:
 // no sessions, every request self-describing), so any number of replicas can
-// sit behind a plain load balancer. The inbound bearer/JWT is used only to
-// authorize the request and is never forwarded to the upstream API
-// (confused-deputy prevention; see httpauth.go).
+// sit behind a plain load balancer. Only forward mode sends the caller's
+// credentials to the upstream API.
 func serveHTTP(ctx context.Context, info serverInfo, defs []ToolDef, opts httpServeOptions) error {
 	// Keep stdout clean in HTTP mode too: some formatter paths still target
 	// cli.Stdout.
@@ -59,17 +69,7 @@ func serveHTTP(ctx context.Context, info serverInfo, defs []ToolDef, opts httpSe
 		return err
 	}
 
-	server, err := buildServer(info, defs)
-	if err != nil {
-		return err
-	}
-	if info.settings.serverCard != nil {
-		opts.routes = append(opts.routes, httpRoute{
-			pattern: "GET " + info.settings.serverCard.endpoint() + "/server-card",
-			handler: serverCardHandler(info, opts.authMode),
-		})
-	}
-	handler, err := buildHTTPHandler(ctx, server, opts)
+	handler, err := transportHandler(ctx, info, defs, opts)
 	if err != nil {
 		return err
 	}
@@ -103,6 +103,39 @@ func serveHTTP(ctx context.Context, info serverInfo, defs []ToolDef, opts httpSe
 	}
 }
 
+func transportHandler(ctx context.Context, info serverInfo, defs []ToolDef, opts httpServeOptions) (http.Handler, error) {
+	server, err := buildServer(info, defs)
+	if err != nil {
+		return nil, err
+	}
+	opts.publish(info)
+	if route := opts.dual; route != nil {
+		route.primary = info.settings.endpoint()
+		code := info
+		code.instructions = route.instructions
+		code.settings = info.settings.codeSettings()
+		route.server, err = buildServer(code, route.defs)
+		if err != nil {
+			return nil, err
+		}
+		opts.publish(code)
+	}
+	return buildHTTPHandler(ctx, server, opts)
+}
+
+func (opts *httpServeOptions) publish(info serverInfo) {
+	if info.settings.serverCard != nil {
+		opts.routes = append(opts.routes, httpRoute{
+			pattern: "GET " + info.settings.endpoint() + "/server-card",
+			handler: serverCardHandler(info, opts.authMode),
+		})
+	}
+	if info.settings.setupPage {
+		// Browser setup has to run before custom auth middleware, including OAuth discovery.
+		opts.middleware = append([]func(http.Handler) http.Handler{setupPage(info, opts.authMode)}, opts.middleware...)
+	}
+}
+
 // buildHTTPHandler assembles the http.Handler for the Streamable HTTP transport:
 // the go-sdk streamable handler wrapped with the configured inbound auth and
 // cross-origin protection, plus (in oauth mode) the RFC 9728 metadata endpoint.
@@ -117,7 +150,12 @@ func serveHTTP(ctx context.Context, info serverInfo, defs []ToolDef, opts httpSe
 // is the DNS-rebinding guard.
 func buildHTTPHandler(ctx context.Context, server *mcp.Server, opts httpServeOptions) (http.Handler, error) {
 	streamable := mcp.NewStreamableHTTPHandler(
-		func(*http.Request) *mcp.Server { return server },
+		func(r *http.Request) *mcp.Server {
+			if route := opts.dual; route != nil && r.URL.Path == route.endpoint {
+				return route.server
+			}
+			return server
+		},
 		&mcp.StreamableHTTPOptions{
 			Stateless:                    true,
 			PropagateRequestCancellation: true,
@@ -144,7 +182,25 @@ func buildHTTPHandler(ctx context.Context, server *mcp.Server, opts httpServeOpt
 	if err != nil {
 		return nil, err
 	}
-	mux.Handle("/", protection.Handler(mcpHandler))
+	protected := protection.Handler(mcpHandler)
+	if route := opts.dual; route != nil {
+		for _, endpoint := range []string{route.primary, route.endpoint} {
+			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+				req, err := http.NewRequest(method, endpoint, nil)
+				if err != nil {
+					return nil, err
+				}
+				if _, pattern := mux.Handler(req); pattern != "" {
+					return nil, fmt.Errorf("MCP endpoint %q conflicts with HTTP route %q", endpoint, pattern)
+				}
+			}
+			if err := mountRoutes(mux, []httpRoute{{pattern: endpoint, handler: protected}}); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		mux.Handle("/", protected)
+	}
 	return mux, nil
 }
 

@@ -1,0 +1,240 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"net/url"
+	"strings"
+	"time"
+
+	"MODULE/internal/remote"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+)
+
+type managed struct {
+	def remote.Resource
+	api *remote.Client
+}
+type lookup struct {
+	def remote.Resource
+	api *remote.Client
+}
+
+func (m *managed) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_" + m.def.Name
+}
+func (m *managed) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = resourceSchema(m.def)
+}
+func (m *managed) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData != nil {
+		m.api = req.ProviderData.(*remote.Client)
+	}
+}
+
+func (m *managed) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	input(m.def, attrs(ctx, req.Config, &resp.Diagnostics), true, &resp.Diagnostics)
+}
+
+func (m *managed) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+		return
+	}
+	old := attrs(ctx, req.State, &resp.Diagnostics)
+	next := attrs(ctx, req.Plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	for _, f := range m.def.Fields {
+		if f.Mutable && !f.Replace && !f.Required && m.def.Update.Method == "PATCH" && !old[f.Name].IsNull() && next[f.Name].IsNull() && !f.UpdateShape.Nullable {
+			resp.Diagnostics.AddAttributeError(path.Root(f.Name), "Cannot clear "+f.Name, "The API's PATCH schema does not allow null. Set an explicit value or review replacement.")
+		}
+		if f.Replace && !old[f.Name].Equal(next[f.Name]) {
+			resp.RequiresReplace = append(resp.RequiresReplace, path.Root(f.Name))
+		}
+	}
+}
+
+func (m *managed) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	planned := attrs(ctx, req.Plan, &resp.Diagnostics)
+	values := input(m.def, planned, true, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	id, err := m.api.Create(ctx, m.def, values, rand.Text())
+	if err != nil {
+		resp.Diagnostics.AddError("Create failed", err.Error())
+		return
+	}
+	// Keep the ID even if the follow-up read fails. Terraform can then
+	// reconcile or clean up the object instead of losing ownership.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+	for _, f := range m.def.Fields {
+		if f.Input {
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(f.Name), planned[f.Name])...)
+		}
+	}
+	m.observe(ctx, id, planned, &resp.State, &resp.Diagnostics, false)
+}
+
+func (m *managed) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	prev := attrs(ctx, req.State, &resp.Diagnostics)
+	m.observe(ctx, idFrom(prev), prev, &resp.State, &resp.Diagnostics, true)
+}
+
+func (m *managed) observe(ctx context.Context, id string, prior map[string]attr.Value, state *tfsdk.State, d *diag.Diagnostics, refreshOnly bool) {
+	values := input(m.def, prior, false, d)
+	if d.HasError() {
+		return
+	}
+	var actual map[string]any
+	var err error
+	for n := 0; n < 5; n++ {
+		actual, err = m.api.Read(ctx, m.def, id, values)
+		if !remote.Missing(err) {
+			break
+		}
+		if refreshOnly {
+			state.RemoveResource(ctx)
+			return
+		}
+		if n < 4 {
+			select {
+			case <-ctx.Done():
+				d.AddError("Read cancelled", ctx.Err().Error())
+				return
+			case <-time.After(time.Second / 4 << n):
+			}
+		}
+	}
+	if err != nil {
+		d.AddError("Read failed", err.Error())
+		return
+	}
+	refresh(ctx, m.def, state, id, prior, actual, false, d)
+}
+
+func (m *managed) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	old := attrs(ctx, req.State, &resp.Diagnostics)
+	next := attrs(ctx, req.Plan, &resp.Diagnostics)
+	id := idFrom(old)
+	values := input(m.def, next, true, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if m.def.Update.Method == "PATCH" {
+		for _, f := range m.def.Fields {
+			if f.Mutable && !f.Required && !old[f.Name].IsNull() && next[f.Name].IsNull() {
+				values[f.Wire] = nil
+			}
+		}
+	}
+	if err := m.api.Update(ctx, m.def, id, values); err != nil {
+		resp.Diagnostics.AddError("Update failed", err.Error())
+		return
+	}
+	m.observe(ctx, id, next, &resp.State, &resp.Diagnostics, false)
+}
+
+func (m *managed) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	old := attrs(ctx, req.State, &resp.Diagnostics)
+	values := input(m.def, old, false, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	id := idFrom(old)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := m.api.Delete(ctx, m.def, id, values); err != nil {
+		resp.Diagnostics.AddError("Delete failed", err.Error())
+		return
+	}
+	for {
+		_, err := m.api.Read(ctx, m.def, id, values)
+		if remote.Missing(err) {
+			return
+		}
+		if err != nil {
+			resp.Diagnostics.AddError("Could not confirm deletion", err.Error())
+			return
+		}
+		select {
+		case <-ctx.Done():
+			resp.Diagnostics.AddError("Timed out waiting for deletion", ctx.Err().Error())
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (m *managed) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	keys := append(m.def.Parents(), "id")
+	parts := strings.Split(req.ID, "/")
+	if len(parts) != len(keys) {
+		resp.Diagnostics.AddError("Invalid import ID", "Expected "+strings.Join(keys, "/")+" with each segment URL-escaped.")
+		return
+	}
+	values := map[string]any{}
+	var id string
+	for i, key := range keys {
+		value, err := url.PathUnescape(parts[i])
+		if err != nil || value == "" || value == "." || value == ".." {
+			resp.Diagnostics.AddError("Invalid import ID", "Expected nonempty URL-escaped segments.")
+			return
+		}
+		if i == len(keys)-1 {
+			id = value
+		} else {
+			values[key] = value
+		}
+		for _, f := range m.def.Fields {
+			if f.Parent && f.Wire == key {
+				key = f.Name
+				break
+			}
+		}
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(key), value)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	actual, err := m.api.Read(ctx, m.def, id, values)
+	if err != nil {
+		resp.Diagnostics.AddError("Import failed", err.Error())
+		return
+	}
+	// Import has no prior configuration. Seed optional attributes, especially
+	// immutable ones, before the first normal refresh and plan.
+	refresh(ctx, m.def, &resp.State, id, nil, actual, false, &resp.Diagnostics)
+}
+
+func (l *lookup) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_" + l.def.Name
+}
+func (l *lookup) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = datasourceSchema(l.def)
+}
+func (l *lookup) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+	if req.ProviderData != nil {
+		l.api = req.ProviderData.(*remote.Client)
+	}
+}
+func (l *lookup) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	prev := attrs(ctx, req.Config, &resp.Diagnostics)
+	values := input(l.def, prev, false, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	id := idFrom(prev)
+	actual, err := l.api.Read(ctx, l.def, id, values)
+	if err != nil {
+		resp.Diagnostics.AddError("Lookup failed", err.Error())
+		return
+	}
+	refresh(ctx, l.def, &resp.State, id, prev, actual, true, &resp.Diagnostics)
+}

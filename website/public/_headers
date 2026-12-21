@@ -1,0 +1,23 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/openapi.yaml
+  Content-Disposition: attachment; filename="openapi.yaml"
+
+/extra.yaml
+  Content-Disposition: attachment; filename="extra.yaml"
+
+/managed.yaml
+  Content-Disposition: attachment; filename="managed.yaml"
+
+/unions.yaml
+  Content-Disposition: attachment; filename="unions.yaml"
+
+/shelf.mjs
+  Content-Disposition: attachment; filename="shelf.mjs"
