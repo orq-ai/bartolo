@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/orq-ai/bartolo/cli"
 )
@@ -37,6 +36,7 @@ type httpServeOptions struct {
 	insecure       bool     // override the non-loopback + auth-none safety rail
 	token          string   // static bearer token (authModeBearer)
 	oauth          oauthConfig
+	forwardOAuth   *oauthProvider
 	routes         []httpRoute // extra unauthenticated routes (HTTPRoute)
 	middleware     []func(http.Handler) http.Handler
 	dual           *codeRoute
@@ -50,6 +50,7 @@ type codeRoute struct {
 	defs         []ToolDef
 	server       *mcp.Server
 	primary      string
+	override     string
 }
 
 // serveHTTP builds the shared MCP server and serves it over Streamable HTTP with
@@ -111,6 +112,7 @@ func transportHandler(ctx context.Context, info serverInfo, defs []ToolDef, opts
 	opts.publish(info)
 	if route := opts.dual; route != nil {
 		route.primary = info.settings.endpoint()
+		route.override = info.settings.codeEndpoint
 		code := info
 		code.instructions = route.instructions
 		code.settings = info.settings.codeSettings()
@@ -233,6 +235,9 @@ func mountRoutes(mux *http.ServeMux, routes []httpRoute) (err error) {
 // also mounts the RFC 9728 metadata endpoint on mux: public discovery data,
 // served without auth or an origin restriction.
 func withInboundAuth(ctx context.Context, mux *http.ServeMux, next http.Handler, opts httpServeOptions) (http.Handler, error) {
+	if opts.forwardOAuth != nil && opts.authMode != authModeForward {
+		return nil, errors.New("ForwardOAuth requires --http-auth forward")
+	}
 	switch opts.authMode {
 	case authModeNone:
 		return next, nil
@@ -242,14 +247,17 @@ func withInboundAuth(ctx context.Context, mux *http.ServeMux, next http.Handler,
 		}
 		return bearerAuthMiddleware(opts.token)(next), nil
 	case authModeForward:
-		return forwardAuthMiddleware(next), nil
+		handler := forwardAuthMiddleware(next)
+		if opts.forwardOAuth != nil {
+			return opts.forwardOAuth.mount(mux, handler, opts.dual)
+		}
+		return handler, nil
 	case authModeOAuth:
-		mw, meta, err := newOAuthMiddleware(ctx, opts.oauth)
+		provider, err := newOAuthProvider(ctx, opts.oauth)
 		if err != nil {
 			return nil, err
 		}
-		mux.Handle(resourceMetadataPath, auth.ProtectedResourceMetadataHandler(meta))
-		return mw(next), nil
+		return provider.mount(mux, next, opts.dual)
 	}
 	return nil, fmt.Errorf("invalid --http-auth %q (want none|bearer|oauth|forward)", opts.authMode)
 }

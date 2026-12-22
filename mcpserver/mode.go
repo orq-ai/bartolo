@@ -164,15 +164,20 @@ func (s settings) codeSettings() settings {
 	card := *s.serverCard
 	card.Endpoint = s.codePath()
 	if card.PublicURL != "" {
-		if s.codeEndpoint == "" {
-			card.PublicURL = strings.TrimSuffix(card.PublicURL, "/") + "/code"
-		} else {
-			u, _ := url.Parse(card.PublicURL) // validated before building the second server
-			u.Path, u.RawPath = card.Endpoint, ""
-			card.PublicURL = u.String()
-		}
+		card.PublicURL = codePublicURL(card.PublicURL, s.codeEndpoint)
 	}
 	s.serverCard = &card
 	s.codeEndpoint = ""
 	return s
+}
+
+// Default code routes retain any public reverse-proxy prefix. An explicit
+// endpoint replaces the path on the same origin for both cards and OAuth.
+func codePublicURL(primary, override string) string {
+	if override == "" {
+		return strings.TrimSuffix(primary, "/") + "/code"
+	}
+	u, _ := url.Parse(primary) // validated by the caller
+	u.Path, u.RawPath = override, ""
+	return u.String()
 }
