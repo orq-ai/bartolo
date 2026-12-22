@@ -124,6 +124,7 @@ func mergeConfig(cmdCfg *config) *config {
 		routes:              slices.Clone(cmdCfg.routes),
 		resources:           slices.Clone(cmdCfg.resources),
 		httpMiddleware:      slices.Clone(cmdCfg.httpMiddleware),
+		forwardOAuth:        cmdCfg.forwardOAuth,
 		receivingMiddleware: slices.Clone(cmdCfg.receivingMiddleware),
 		patches:             slices.Clone(cmdCfg.patches),
 		wraps:               slices.Clone(cmdCfg.wraps),
