@@ -545,17 +545,47 @@ paths:
       operationId: Canonical
       x-bartolo-mcp-hints: {destructive: true}
       responses: {"200": {description: ok}}
+  /soft-update:
+    put:
+      operationId: SoftUpdate
+      x-mcp-hints: {destructive: false}
+      responses: {"200": {description: ok}}
+  /soft-patch:
+    patch:
+      operationId: SoftPatch
+      x-mcp-hints: {destructive: false}
+      responses: {"200": {description: ok}}
+  /search:
+    post:
+      operationId: Search
+      x-mcp-hints: {readOnly: true}
+      responses: {"200": {description: ok}}
+  /manual:
+    put:
+      operationId: Manual
+      x-mcp-hints: {idempotent: false}
+      responses: {"200": {description: ok}}
+  /external:
+    get:
+      operationId: External
+      x-mcp-hints: {openWorld: true}
+      responses: {"200": {description: ok}}
 `))
 
 	cases := []struct {
-		path, method, why                 string
-		readOnly, destructive, idempotent bool
+		path, method, why                            string
+		readOnly, destructive, idempotent, openWorld bool
 	}{
-		{"/bulk-delete", "post", "x-mcp-hints destructive on POST", false, true, false},
-		{"/both", "post", "x-bartolo-mcp-hints wins over a malformed x-mcp-hints", false, true, false},
-		{"/canonical", "post", "x-bartolo-mcp-hints alone", false, true, false},
-		{"/plain", "get", "GET without hints keeps the method default", true, false, true},
-		{"/purge", "get", "destructive clears the GET readOnly default", false, true, true},
+		{"/bulk-delete", "post", "x-mcp-hints destructive on POST", false, true, false, false},
+		{"/both", "post", "x-bartolo-mcp-hints wins over a malformed x-mcp-hints", false, true, false, false},
+		{"/canonical", "post", "x-bartolo-mcp-hints alone", false, true, false, false},
+		{"/plain", "get", "GET without hints keeps the method default", true, false, true, false},
+		{"/purge", "get", "destructive clears the GET readOnly default", false, true, true, false},
+		{"/soft-update", "put", "destructive: false corrects the PUT default", false, false, true, false},
+		{"/soft-patch", "patch", "destructive: false corrects the PATCH default", false, false, false, false},
+		{"/search", "post", "readOnly: true on a read-style POST", true, false, true, false},
+		{"/manual", "put", "idempotent: false overrides the PUT default", false, true, false, false},
+		{"/external", "get", "openWorld: true opts out of the closed-domain default", true, false, true, true},
 	}
 	for _, tc := range cases {
 		op := findOp(api, tc.path, tc.method)
@@ -563,23 +593,44 @@ paths:
 			t.Fatalf("%s %s missing", tc.method, tc.path)
 		}
 		m := op.MCP
-		if m.ReadOnly != tc.readOnly || m.Destructive != tc.destructive || m.Idempotent != tc.idempotent {
-			t.Errorf("%s: ro=%v dest=%v idem=%v, want %v/%v/%v",
-				tc.why, m.ReadOnly, m.Destructive, m.Idempotent,
-				tc.readOnly, tc.destructive, tc.idempotent)
+		if m.ReadOnly != tc.readOnly || m.Destructive != tc.destructive || m.Idempotent != tc.idempotent || m.OpenWorld != tc.openWorld {
+			t.Errorf("%s: ro=%v dest=%v idem=%v open=%v, want %v/%v/%v/%v",
+				tc.why, m.ReadOnly, m.Destructive, m.Idempotent, m.OpenWorld,
+				tc.readOnly, tc.destructive, tc.idempotent, tc.openWorld)
 		}
 	}
 }
 
+func TestMCPHintsRejectDeleteNonDestructive(t *testing.T) {
+	spec := loadTestSpec(t, `
+openapi: 3.1.0
+info: {title: t, version: "1"}
+paths:
+  /resource:
+    delete:
+      operationId: DeleteResource
+      x-mcp-hints: {destructive: false}
+      responses: {"200": {description: ok}}
+`)
+	defer func() {
+		err, _ := recover().(error)
+		if err == nil || !strings.Contains(err.Error(), "DELETE cannot be destructive: false") {
+			t.Fatalf("a DELETE marked destructive: false should fail generation, got %v", err)
+		}
+	}()
+	ProcessAPI("example", spec, nil)
+}
+
 func TestMCPHintsMalformedFailsGeneration(t *testing.T) {
 	cases := []struct{ name, hints, want string }{
-		{"non-boolean value", `{destructive: "yes"}`, "cannot unmarshal string"},
-		{"unknown key", `{dangerous: true}`, `unknown field "dangerous"`},
-		{"other annotation", `{readOnly: true}`, `unknown field "readOnly"`},
-		{"not an object", `true`, "cannot unmarshal bool"},
-		{"empty object", `{}`, "destructive is missing or null"},
-		{"null value", `{destructive: null}`, "destructive is missing or null"},
-		{"false", `{destructive: false}`, "destructive: false is not supported"},
+		{"non-boolean value", `{destructive: "yes"}`, "destructive must be a boolean"},
+		{"unknown key", `{dangerous: true}`, `unknown hint "dangerous"`},
+		{"not an object", `true`, "must be an object of boolean hints"},
+		{"empty object", `{}`, "is empty; set at least one of"},
+		{"null value", `{destructive: null}`, "destructive is null"},
+		{"contradiction", `{readOnly: true, destructive: true}`, "contradict each other"},
+		{"non-boolean idempotent", `{idempotent: 1}`, "idempotent must be a boolean"},
+		{"null openWorld", `{openWorld: null}`, "openWorld is null"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -598,7 +649,7 @@ paths:
 				if err == nil {
 					t.Fatalf("x-mcp-hints: %s should fail generation", tc.hints)
 				}
-				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints accepts only {destructive: true}") || !strings.Contains(err.Error(), tc.want) {
+				if !strings.Contains(err.Error(), "POST /bulk-delete: x-mcp-hints") || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("error should name the operation and say %q, got %q", tc.want, err)
 				}
 			}()
@@ -970,6 +1021,11 @@ func TestConvertSchemaInputConstraints(t *testing.T) {
         "slug": {"type": "string", "pattern": "^(?!admin).*$"},
         "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5, "uniqueItems": true},
         "score": {"type": "number", "minimum": 0, "exclusiveMinimum": true, "maximum": 1},
+        "page": {"type": "integer", "format": "int32", "minimum": 1},
+        "limit": {"type": "integer", "format": "int32", "maximum": 100},
+        "weight": {"type": "number", "format": "double", "minimum": 0},
+        "mask": {"type": "string", "format": "field-mask", "description": "Fields to replace."},
+        "date": {"type": "string", "format": "date-time"},
         "mode": {"type": "string", "enum": ["fast"], "nullable": true},
         "labels": {"type": "object", "additionalProperties": {"type": "string"}}
       }
@@ -990,6 +1046,24 @@ func TestConvertSchemaInputConstraints(t *testing.T) {
 		t.Errorf("array constraints = %v", tags)
 	}
 	score := propOf(t, out, "score")
+	page, limit := propOf(t, out, "page"), propOf(t, out, "limit")
+	if page["minimum"] != float64(1) || page["maximum"] != float64(2147483647) || page["format"] != nil {
+		t.Errorf("page bounds = %v", page)
+	}
+	if limit["minimum"] != float64(-2147483648) || limit["maximum"] != float64(100) {
+		t.Errorf("limit bounds = %v", limit)
+	}
+	weight := propOf(t, out, "weight")
+	if weight["type"] != "number" || weight["format"] != nil || weight["minimum"] != float64(0) {
+		t.Errorf("weight = %v", weight)
+	}
+	mask := propOf(t, out, "mask")
+	if mask["format"] != nil || mask["description"] != "Comma-separated field paths. Fields to replace." {
+		t.Errorf("mask = %v", mask)
+	}
+	if propOf(t, out, "date")["format"] != "date-time" {
+		t.Error("standard date-time format was lost")
+	}
 	if _, ok := score["minimum"]; ok || score["exclusiveMinimum"] != float64(0) || score["maximum"] != float64(1) {
 		t.Errorf("OpenAPI 3.0 exclusiveMinimum should become numeric: %v", score)
 	}
@@ -1108,7 +1182,7 @@ paths:
 }
 
 // Tool schemas reach the model on every turn, so prose and nesting are budgeted:
-// nested descriptions keep their first sentence, output schemas keep none, and
+// nested and output descriptions keep their first sentence, and
 // deep structures are cut to their type.
 func TestConvertSchemaBudget(t *testing.T) {
 	ref := bodySchemaRef(t, `{
@@ -1150,8 +1224,73 @@ func TestConvertSchemaBudget(t *testing.T) {
 	}
 
 	out := convertSchema(ref, schemaOutput)
-	if _, ok := out["description"]; ok {
-		t.Errorf("output schemas carry no descriptions: %v", out["description"])
+	if out["description"] != "The body." || propOf(t, out, "config")["description"] != "Nested config." {
+		t.Errorf("output schemas should preserve short descriptions: %v", out)
 	}
 	resolveSchema(t, "budgeted input", mustCompactJSON(in))
+}
+
+func TestMCPResponseDocumentation(t *testing.T) {
+	t.Parallel()
+	doc := loadTestSpec(t, `
+openapi: 3.1.0
+info: {title: library, version: "1"}
+paths:
+  /books:
+    post:
+      operationId: AddBooks
+      requestBody:
+        description: Books to add to the library.
+        content:
+          application/json:
+            schema: {type: array, items: {type: string}}
+      responses:
+        "200":
+          description: The records that were created.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      id: {type: string, description: New record identifier.}
+                      title: {type: string}
+                  - type: object
+                    properties:
+                      id: {type: string, description: New record identifier.}
+                      pages: {type: integer}
+                  - type: object
+                    properties:
+                      id: {type: string, description: New record identifier.}
+                      pages: {type: integer}
+    delete:
+      operationId: RemoveBooks
+      responses:
+        "204": {description: No content}
+    get:
+      operationId: ReadBooks
+      responses:
+        "204": {description: No content}
+        "200": {description: Undocumented body}
+`)
+	api := mustProcessAPI(t, "books", doc)
+	tool := findOp(api, "/books", "post").MCP
+	input := propOf(t, schemaOf(t, tool.InputSchema), "body")
+	if input["description"] != "Books to add to the library." {
+		t.Errorf("request body: %v", input)
+	}
+	result := propOf(t, schemaOf(t, tool.OutputSchema), "result")
+	if result["description"] != "The records that were created." || propOf(t, result, "id")["description"] != "New record identifier." {
+		t.Fatalf("missing output guidance: %v", result)
+	}
+	if len(result["anyOf"].([]any)) != 2 || strings.Count(tool.OutputSchema, `"id"`) != 1 {
+		t.Errorf("expected two variants and one shared id field, got %s", tool.OutputSchema)
+	}
+	resolveSchema(t, "shared result", tool.OutputSchema)
+	if out := findOp(api, "/books", "delete").MCP.OutputSchema; !strings.Contains(out, "empty object") {
+		t.Errorf("204 should describe empty success, got %s", out)
+	}
+	if out := findOp(api, "/books", "get").MCP.OutputSchema; out != "" {
+		t.Errorf("unspecified successful response body must stay open, got %s", out)
+	}
 }

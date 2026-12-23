@@ -49,6 +49,29 @@ npm pack --silent --ignore-scripts "@orq-ai/node@$version"
 python3 -m pip download -q --no-deps --only-binary=:all: "orq-ai-sdk==$py_version"
 shasum -a 256 -c checksums
 
+# Reuse this verified release schema for both infrastructure targets. These
+# versions wrap identity responses where the checked-in spec returns them directly.
+mkdir infra
+(
+  cd infra
+  python3 - "$repo/testdata/infra/orq.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+config = json.loads(Path(sys.argv[1]).read_text())
+config["resources"]["identity"]["response_path"] = "identity"
+Path(".bartolo.json").write_text(json.dumps(config))
+PY
+  ../bartolo generate ../openapi.yaml
+  ../bartolo sync
+  for resource in agent dataset identity memory_store prompt; do
+    test -s "terraform/docs/resources/$resource.md"
+    test -s "terraform/docs/data-sources/$resource.md"
+  done
+  test "$(grep -c '^kind: CustomResourceDefinition$' operator/deploy/crds.yaml)" = 5
+)
+
 npm_args=(--ignore-scripts --no-audit --no-fund --silent --no-save --no-package-lock)
 node_deps=(typescript@5.9.3 zod@3.25.76 @types/node@22.20.8)
 npm install --prefix published "${npm_args[@]}" "${node_deps[@]}" pyright@1.1.414 "$work/orq-ai-node-$version.tgz"
@@ -166,7 +189,9 @@ fi
 echo "Public declarations and mocked requests match the installed $version packages."
 
 # Keep the release comparison independent of the schema extension. Exercise
-# new methods on existing classes, a nested group and a new root group.
+# both direct changes to the published schema and separate SDK-only methods.
+# Update the naming profile from the upstream revisions alone. Generation
+# must pick up the configured extra_spec with both the old and new profiles.
 cd "$work"
 python3 "$repo/sdk-tests/extend_schema.py"
 ./bartolo sdk generate extended.yaml
@@ -184,4 +209,4 @@ typescript/node_modules/.bin/tsc -p typescript/tsconfig.json --noEmitOnError --n
 typescript/node_modules/.bin/tsc --strict --target ES2022 --module Node16 --noEmitOnError additions.ts
 node additions.js
 PYTHONPATH="$PWD/python/src" ../candidate/python/bin/python additions.py
-echo "Validated new models, constraints, query parameters, typed errors and four additional operations."
+echo "Validated new models, constraints, query parameters, typed errors and four additional operations (two from sdk.extra_spec)."

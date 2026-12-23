@@ -29,8 +29,11 @@ interface Codec {
   extra?: Rule;
   enum?: unknown[];
   variants?: Rule[];
+  tagged?: boolean;
+  oneOf?: boolean;
   property?: string;
   tags?: Record<string, Rule>;
+  tagPatterns?: { pattern: string; rule: Rule }[];
   collection?: Rule;
 }
 
@@ -85,12 +88,19 @@ function alternatives(codecs: Codecs, codec: Codec, value: unknown, outbound: bo
     if (codec.property && codec.tags) {
       const field = fields.find((f) => f.wire === codec.property);
       const key = field?.[input] ?? codec.property;
-      if (Object.hasOwn(value, key) && Object.hasOwn(codec.tags, String(value[key])))
-        return [codec.tags[String(value[key])]!];
+      if (Object.hasOwn(value, key)) {
+        const tag = value[key];
+        if (tag != null && typeof tag !== "object" && Object.hasOwn(codec.tags, String(tag)))
+          return [codec.tags[String(tag)]!];
+        if (typeof tag === "string")
+          for (const match of codec.tagPatterns ?? [])
+            if (new RegExp(match.pattern).test(tag)) return [match.rule];
+      }
     }
     const score = fields.reduce((n, field) => n + Number(Object.hasOwn(value, field[input])), 0);
     ranked.push({ rule, score });
   }
+  if (codec.tagged) return [];
   return ranked.sort((a, b) => b.score - a.score).map((v) => v.rule);
 }
 
@@ -141,14 +151,23 @@ export function convert(
     if (parents.includes(rule.kind)) throw new SDKValidationError(path, "cyclic union");
     const next = [...parents, rule.kind];
     const variants = alternatives(codecs, codec, value, outbound);
+    if (codec.tagged && !variants.length && record(value)) {
+      if (!outbound) return { $unknown: true, $value: value };
+      throw new SDKValidationError(path, "missing or unknown discriminator");
+    }
     if (variants.length === 1) return convert(codecs, variants[0], value, outbound, path, next);
+    const matches: unknown[] = [];
     for (const variant of variants) {
       try {
-        return convert(codecs, variant, value, outbound, path, next);
+        const result = convert(codecs, variant, value, outbound, path, next);
+        if (!codec.oneOf) return result;
+        matches.push(result);
       } catch (error) {
         if (!(error instanceof SDKValidationError)) throw error;
       }
     }
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) throw new SDKValidationError(path, "ambiguous oneOf " + rule.kind);
     throw new SDKValidationError(path, "no matching variant of " + rule.kind);
   }
   if (codec?.fields && record(value)) return object(codecs, codec, value, outbound, path);

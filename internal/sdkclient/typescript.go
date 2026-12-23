@@ -59,6 +59,9 @@ export { APIError, SDKValidationError, type ClientOptions, type RequestOptions }
 	models.WriteString(TSHeader)
 	// APIs returning only primitives still need an importable module.
 	models.line("export {};")
+	if slices.ContainsFunc(g.model.Types, func(t *sdkmodel.Type) bool { return discriminatorFields(t) != nil }) {
+		models.line("export interface UnknownVariant { readonly $unknown: true; readonly $value: Record<string, unknown> }\n")
+	}
 	client.WriteString(TSHeader)
 	client.line(`import type * as models from "./models.js";`)
 	client.line(`import { Runtime, type ClientOptions, type RequestOptions, type Codecs } from "./runtime.js";`)
@@ -109,6 +112,7 @@ func optional(required bool) string {
 }
 
 func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string]any) {
+	codecs[g.types[t]] = g.typeCodec(t)
 	name := g.types[t]
 	if t.Deprecated {
 		b.line("/** @deprecated */")
@@ -116,48 +120,39 @@ func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string
 	switch t.Kind {
 	case sdkmodel.KindObject:
 		b.line("export interface %s {", name)
-		fields := make([]fieldRule, 0, len(t.Fields))
 		for _, f := range t.Fields {
 			prefix := ""
 			if f.ReadOnly {
 				prefix = "readonly "
 			}
 			b.line("  %s%s%s: %s;", prefix, g.fields[f], optional(f.Required && !f.ReadOnly), g.tsRef(f.Type, ""))
-			fields = append(fields, fieldRule{
-				Name: g.fields[f], Wire: f.Name, Type: g.codec(f.Type), Required: f.Required,
-				ReadOnly: f.ReadOnly, WriteOnly: f.WriteOnly,
-			})
 		}
 		if t.Additional != nil {
 			b.line("  [key: string]: unknown;")
 		}
 		b.line("}\n")
-		obj := map[string]any{"fields": fields, "closed": t.Closed}
-		if t.Additional != nil {
-			obj["extra"] = g.codec(*t.Additional)
-		}
-		codecs[name] = obj
 	case sdkmodel.KindUnion:
 		var types []string
-		var variants []*rule
-		tags := map[string]*rule{}
-		for _, v := range t.Variants {
-			types = append(types, g.tsRef(v.Type, ""))
-			ref := g.codec(v.Type)
-			variants = append(variants, ref)
-			for _, tag := range v.Tags {
-				tags[tag] = ref
+		fields := discriminatorFields(t)
+		var unknown []string
+		for i, v := range t.Variants {
+			typ := g.tsRef(v.Type, "")
+			if fields != nil {
+				tag := g.fields[fields[i]]
+				if len(v.Tags) > 0 && fields[i].Type.Type.Kind == sdkmodel.KindString {
+					typ = "(" + typ + " & { " + tag + ": " + strings.Join(quoted(v.Tags), " | ") + " })"
+				}
+				if !slices.Contains(unknown, tag+"?: never") {
+					unknown = append(unknown, tag+"?: never")
+				}
 			}
+			types = append(types, typ)
 		}
-		union := map[string]any{"variants": variants}
-		if t.Discriminator != nil {
-			union["property"] = t.Discriminator.Property
-			union["tags"] = tags
+		if fields != nil {
+			types = append(types, "(UnknownVariant & { "+strings.Join(unknown, "; ")+" })")
 		}
-		codecs[name] = union
 		b.line("export type %s = %s;\n", name, tsUnion(types))
 	case sdkmodel.KindEnum:
-		codecs[name] = map[string]any{"enum": t.Values}
 		var values []string
 		for _, v := range t.Values {
 			values = append(values, literal(v))
@@ -169,7 +164,6 @@ func (g *generator) tsDeclaration(b *source, t *sdkmodel.Type, codecs map[string
 			wrapper, end = "{ [key: string]: ", " }"
 		}
 		b.line("export type %s = %s%s%s;\n", name, wrapper, g.tsRef(t.Elem, ""), end)
-		codecs[name] = map[string]any{"collection": g.inlineRule(t)}
 	}
 }
 

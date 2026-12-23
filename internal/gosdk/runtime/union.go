@@ -5,15 +5,29 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"regexp"
 	"slices"
 )
 
 type unionCase struct {
 	target   any
 	tags     []string
+	pattern  string
 	values   []string
 	required []string
 	fields   []string
+}
+
+func discriminatorTag(fields map[string]json.RawMessage, property string) (string, bool) {
+	raw, found := fields[property]
+	if property == "" || !found || string(raw) == "null" {
+		return "", false
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return string(raw), true
+	}
+	return value, true
 }
 
 // decodeUnion prefers a discriminator, then literal values and object shape.
@@ -29,16 +43,14 @@ func decodeUnion(data []byte, raw *json.RawMessage, discriminator string, cases 
 			return err
 		}
 	}
-	var tag string
-	if v, ok := fields[discriminator]; ok && discriminator != "" {
-		if json.Unmarshal(v, &tag) != nil {
-			tag = string(v)
-		}
-	}
+	tag, tagged := discriminatorTag(fields, discriminator)
 	var best reflect.Value
 	bestScore := -1
 	for _, c := range cases {
-		score := c.score(tag, fields, data)
+		if c.pattern != "" && exactMatch(cases, tag) {
+			continue
+		}
+		score := c.score(tag, tagged, fields, data)
 		if score <= bestScore {
 			continue
 		}
@@ -58,9 +70,31 @@ func decodeUnion(data []byte, raw *json.RawMessage, discriminator string, cases 
 	return nil
 }
 
-func (c unionCase) score(tag string, fields map[string]json.RawMessage, data []byte) int {
-	if tag != "" && len(c.tags) > 0 {
+func exactMatch(cases []unionCase, tag string) bool {
+	for _, c := range cases {
 		if slices.Contains(c.tags, tag) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c unionCase) accepts(tag string) bool {
+	if c.pattern != "" {
+		ok, _ := regexp.MatchString(c.pattern, tag)
+		return ok
+	}
+	return slices.Contains(c.tags, tag)
+}
+
+func (c unionCase) score(tag string, tagged bool, fields map[string]json.RawMessage, data []byte) int {
+	for _, name := range c.required {
+		if _, ok := fields[name]; !ok {
+			return -1
+		}
+	}
+	if len(c.tags) > 0 || c.pattern != "" {
+		if tagged && c.accepts(tag) {
 			return 1 << 30
 		}
 		return -1
@@ -71,11 +105,6 @@ func (c unionCase) score(tag string, fields map[string]json.RawMessage, data []b
 		}
 		return -1
 	}
-	for _, name := range c.required {
-		if _, ok := fields[name]; !ok {
-			return -1
-		}
-	}
 	score := len(c.required)
 	for _, name := range c.fields {
 		if _, ok := fields[name]; ok {
@@ -85,19 +114,31 @@ func (c unionCase) score(tag string, fields map[string]json.RawMessage, data []b
 	return score
 }
 
-func encodeUnion(raw json.RawMessage, variants ...any) ([]byte, error) {
-	var selected any
+func encodeUnion(raw json.RawMessage, discriminator string, variants []unionCase) ([]byte, error) {
+	var selected unionCase
 	for _, v := range variants {
-		if reflect.ValueOf(v).IsNil() {
+		if reflect.ValueOf(v.target).IsNil() {
 			continue
 		}
-		if selected != nil || len(raw) > 0 {
+		if selected.target != nil || len(raw) > 0 {
 			return nil, errors.New("set only one union variant")
 		}
 		selected = v
 	}
-	if selected != nil {
-		return json.Marshal(selected)
+	if selected.target != nil {
+		data, err := json.Marshal(selected.target)
+		if err != nil || len(selected.tags) == 0 && selected.pattern == "" {
+			return data, err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return nil, err
+		}
+		tag, ok := discriminatorTag(fields, discriminator)
+		if !ok || !selected.accepts(tag) || selected.pattern != "" && exactMatch(variants, tag) {
+			return nil, errors.New("wrong discriminator for selected union variant")
+		}
+		return data, nil
 	}
 	if len(raw) == 0 {
 		return nil, errors.New("missing union variant")

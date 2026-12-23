@@ -10,6 +10,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func prepareTools(tools func() []ToolDef, cmdCfg *config, f filterOptions) (*config, []ToolDef, error) {
+	runtime := mergeConfig(cmdCfg)
+	defs, err := runtime.loadTools(tools)
+	if err != nil {
+		return nil, nil, err
+	}
+	listed, err := runtime.selectTools(defs, f)
+	return runtime, listed, err
+}
+
 func generatedEchoTools() []ToolDef {
 	return []ToolDef{
 		{

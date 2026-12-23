@@ -37,12 +37,14 @@ type config struct {
 	extra               []ToolDef
 	keep                []string
 	discover            bool
+	executor            CodeExecutor
 	remove              []string
 	patches             []toolPatch
 	wraps               []func(ToolHandler) ToolHandler
 	routes              []httpRoute
 	resources           []resourceDefinition
 	httpMiddleware      []func(http.Handler) http.Handler
+	forwardOAuth        *oauthProvider
 	receivingMiddleware []mcp.Middleware
 
 	settings settings
@@ -68,6 +70,7 @@ type filterOptions struct {
 	tools    []string
 	groups   []string
 	readOnly bool
+	codeMode bool
 }
 
 // httpFlags capture the --http* flags.
@@ -85,6 +88,7 @@ type httpFlags struct {
 // httpOnlyFlags are the flags that are only meaningful with --http.
 var httpOnlyFlags = []string{
 	"http-auth", "http-allowed-origins", "http-insecure",
+	"code-mode-endpoint",
 	"http-oauth-issuer", "http-oauth-audience", "http-oauth-jwks", "http-oauth-scopes",
 }
 
@@ -160,7 +164,8 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 		Short: "Run an MCP (Model Context Protocol) server for this API",
 		Long:  commandLong(appName, cfg.envPrefix),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, selected, err := prepareTools(tools, cfg, filters)
+			runtime := mergeConfig(cfg)
+			selected, dual, err := runtime.prepareViews(tools, filters, cmd.Flags(), http.addr != "")
 			if err != nil {
 				return err
 			}
@@ -187,15 +192,22 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 			}
 			opts.routes = runtime.routes
 			opts.middleware = runtime.httpMiddleware
+			opts.forwardOAuth = runtime.forwardOAuth
 			if opts.authMode != authModeNone {
 				info.cacheScope = "private"
 			}
 			info.forwardCredentials = opts.authMode == authModeForward
+			opts.dual = dual
 			return serveHTTP(cmd.Context(), info, selected, opts)
 		},
 	}
 
 	bindFilterFlags(cmd.PersistentFlags(), &filters)
+	if cfg.executor != nil {
+		cmd.PersistentFlags().String("mode", cfg.settings.defaultMode(), "MCP tool surface: normal, code or both (two HTTP endpoints)")
+		cmd.PersistentFlags().Bool("code-mode", false, "Alias for --mode code. Offer search and execute only")
+		cmd.Flags().String("code-mode-endpoint", "", "Code path for --mode both (default: append /code to the MCP path)")
+	}
 	bindHTTPFlags(cmd.Flags(), &http)
 	cmd.AddCommand(listCommand(tools, cfg, &filters))
 	return cmd
@@ -264,7 +276,8 @@ func listCommand(tools func() []ToolDef, cfg *config, filters *filterOptions) *c
 		Use:   "list",
 		Short: "Print the MCP tool manifest as JSON",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, selected, err := prepareTools(tools, cfg, *filters)
+			runtime := mergeConfig(cfg)
+			selected, _, err := runtime.prepareViews(tools, *filters, cmd.Flags(), false)
 			if err != nil {
 				return err
 			}
@@ -517,11 +530,15 @@ func makeHandler(def ToolDef, resolved *jsonschema.Resolved, info serverInfo) mc
 		args := map[string]any{}
 		if raw := req.Params.Arguments; len(raw) > 0 {
 			if err := json.Unmarshal(raw, &args); err != nil {
-				return errorResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+				return errorResult("invalid arguments: provide a JSON object of named arguments"), nil
+			}
+			// Some clients encode omitted arguments as null.
+			if args == nil {
+				args = map[string]any{}
 			}
 		}
-		if err := resolved.Validate(args); err != nil {
-			return errorResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+		if err := validateArguments(def.Name, resolved, args); err != nil {
+			return errorResult(err.Error()), nil
 		}
 
 		out, err := def.Handler(ctx, args)
@@ -561,6 +578,11 @@ func successResult(def ToolDef, out any) *mcp.CallToolResult {
 	switch {
 	case hasSchema && string(data) == "null":
 		res.StructuredContent = map[string]any{}
+	case def.dynamicResult && !bytes.HasPrefix(data, []byte("{")):
+		res.StructuredContent = map[string]any{"result": json.RawMessage(data)}
+		if text, ok := out.(string); ok {
+			res.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+		}
 	case hasSchema || bytes.HasPrefix(data, []byte("{")):
 		res.StructuredContent = json.RawMessage(data)
 	}

@@ -102,6 +102,15 @@ func TestListToolsExposesSchema(t *testing.T) {
 	}
 }
 
+func TestAnnotationsOpenWorld(t *testing.T) {
+	if a := (ToolDef{}).annotations(); a.OpenWorldHint == nil || *a.OpenWorldHint {
+		t.Errorf("expected OpenWorldHint false by default, got %v", a.OpenWorldHint)
+	}
+	if a := (ToolDef{OpenWorld: true}).annotations(); a.OpenWorldHint == nil || !*a.OpenWorldHint {
+		t.Errorf("expected OpenWorldHint true after opt-in, got %v", a.OpenWorldHint)
+	}
+}
+
 func TestHappyCallStructuredContentAndTextAgree(t *testing.T) {
 	defs := []ToolDef{{
 		Name:        "echo",
@@ -199,8 +208,8 @@ func TestHTTPErrorMappedToStructuredContent(t *testing.T) {
 	if !ok {
 		t.Fatalf("StructuredContent type = %T", res.StructuredContent)
 	}
-	// JSON round-trips numbers as float64.
-	if status, _ := sc["status"].(float64); status != 404 {
+	// The client decodes structured numbers as json.Number.
+	if sc["status"] != json.Number("404") {
 		t.Errorf("status = %v, want 404", sc["status"])
 	}
 	body, ok := sc["body"].(map[string]any)

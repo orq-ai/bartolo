@@ -62,6 +62,24 @@ func edit(t *testing.T, replacements ...string) string {
 	return out
 }
 
+func TestUnionChanges(t *testing.T) {
+	m := func(tag string, exclusive bool) *Model {
+		v := &Variant{Type: Ref{Type: &Type{Name: "Cat", Kind: KindObject}}, Tags: []string{tag}}
+		return &Model{Types: []*Type{{Name: "Pet", Kind: KindUnion, OneOf: exclusive, Variants: []*Variant{v}, Discriminator: &Discriminator{Property: "kind"}}}}
+	}
+	old := m("cat", true)
+	for _, next := range []*Model{m("kitten", true), m("cat", false)} {
+		if got := Bump(Diff(old, next)); got != "major" {
+			t.Errorf("expected a breaking union change, got %q", got)
+		}
+	}
+	next := m("cat", true)
+	next.Types[0].Variants[0].Tags = append(next.Types[0].Variants[0].Tags, "kitten")
+	if got := Bump(Diff(old, next)); got != "minor" {
+		t.Errorf("new alias should be additive, got %q", got)
+	}
+}
+
 func TestDiff(t *testing.T) {
 	tests := []struct {
 		name string
@@ -103,6 +121,15 @@ func TestDiff(t *testing.T) {
 			name: "a description is not part of the surface",
 			edit: []string{"description: ok", "description: fine"},
 			bump: "none",
+		},
+		{
+			name: "Rust and Ruby overrides change only their own public methods",
+			edit: []string{"x-sdk-name: list", "x-sdk-name: list\n      x-sdk-rust: {name: fetch}\n      x-sdk-ruby: {ignore: true}"},
+			want: []string{
+				"breaking: operation things.list: ruby method things.list removed",
+				"breaking: operation things.list: rust method is things.fetch, was things.list",
+			},
+			bump: "major",
 		},
 		{
 			name: "operation removed",

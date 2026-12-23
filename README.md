@@ -1,8 +1,10 @@
 # Bartolo
 
-Bartolo generates a Go CLI, an MCP server and SDKs for [Go](docs/go-sdk.md), [TypeScript and Python](docs/sdk-packages.md) from one OpenAPI schema. You can ship them together or separately.
+Bartolo generates a Go CLI, an MCP server and [13 SDK targets](https://withbartolo.dev/docs/sdks/) from one OpenAPI schema. Map resource operations to generate a [Terraform and OpenTofu provider or a Kubernetes operator](docs/infrastructure.md). Ship them together or separately.
 
 It is designed for teams that want more than a thin REST wrapper. The generated CLIs are readable for humans, stable for agents, and practical to ship inside real product workflows.
+
+Follow the [Shelf quickstart](website/src/docs/quickstart.md) to try a sample API, or [run the documentation website locally](website/README.md).
 
 ## Why Bartolo
 
@@ -101,10 +103,10 @@ What gets generated:
 - An `mcp` subcommand on the CLI (`my-cli mcp`) that serves over stdio by default.
 - One tool per eligible operation, named `<group>_<leaf>` (or just the leaf for ungrouped ops).
 - A JSON Schema (2020-12) input schema per tool, derived from the operation's path/query/header params and JSON request body. Arguments are validated against it before any request is sent. `oneOf` is emitted as `anyOf`: OpenAPI unions rarely make their branches mutually exclusive, and several model providers accept only `anyOf`.
-- Schemas are budgeted for the model's context: a top-level argument keeps up to 600 characters of description, nested ones their first sentence, and structures deeper than six levels keep only their type.
-- An output schema from the first 2xx JSON response. Clients fail a tool call whose result does not match its output schema, after the API call has already happened, so the output schema describes shape only: no `required`, `enum`, `format`, bounds, or descriptions, four levels deep, and nested values may be `null`.
+- Top-level arguments keep up to 600 characters of guidance. Nested fields keep their first sentence. After six levels the generator keeps the type and a short description. OpenAPI `int32` inputs get explicit bounds, including any tighter limits from the API.
+- The first successful JSON response supplies the output schema. It keeps short field descriptions and four levels of structure, shares identical fields across alternatives and allows nested nulls. The generator omits strict response constraints so a small upstream change does not invalidate a completed operation. Operations that only return HTTP 204 or 205 report success with an empty object.
 - Results returned as `structuredContent` (plus a JSON text block). A non-object response is wrapped as `{"result": ...}`. Upstream API errors surface as `isError` tool results with a structured `{status, body}` payload (body redacted like the CLI's) rather than protocol errors.
-- Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE. `x-bartolo-mcp-hints` can set `destructiveHint` per operation (see [Schema Shaping](#schema-shaping)).
+- Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE, and `openWorldHint` false (closed API domain). `x-bartolo-mcp-hints` overrides any of them per operation (see [Schema Shaping](#schema-shaping)).
 - Cancelling a tool call (or dropping its HTTP request) aborts the upstream API request.
 - Outbound auth reuses the CLI's existing runtime, so the same env vars and profiles authenticate MCP tool calls.
 
@@ -113,6 +115,41 @@ Inspect the tool manifest without a client:
 ```sh
 my-cli mcp list
 ```
+
+### Code mode for large APIs
+
+Set `mcp.mode` in `.bartolo.json`, run `bartolo generate openapi.yaml` and rebuild.
+Use `normal` for individual tools, `code` for `search` and `execute` or `both`
+for two HTTP paths on one listener. With `both`, the default paths are
+`/mcp` and `/mcp/code`. Both use the same credentials and operation filters.
+Clients with their own code execution can use the normal path.
+
+Choosing `code` or `both` includes the JavaScript interpreter. Setting
+`"code_mode": true` also includes it while keeping `normal` as the default.
+Override the selection at launch with `--mode`. The original `--code-mode`
+flag remains an alias for `--mode code`.
+
+```sh
+my-cli mcp list --code-mode
+my-cli mcp --code-mode --read-only
+my-cli mcp --code-mode --groups books --http 127.0.0.1:8484 --http-auth forward
+my-cli mcp --mode both --http 127.0.0.1:8484 --http-auth forward
+```
+
+Call `search` with `{}` for groups, `{"query":"books"}` for operations, or
+`{"name":"books_get"}` for a schema. Pass `execute` an async JavaScript
+function body such as `{"code":"return await call('books_get', {id:'42'})"}`.
+The returned JSON is under `result`. The interpreter has no host filesystem,
+network or module loader. Each call goes through the selected operation's
+input validation, wrappers and credentials. `--tools`, `--groups` and
+`--read-only` restrict both discovery and execution.
+
+Review the whole script before approving it. List each approved operation
+name once in `write_operations`. Duplicate names stop the script before any
+API calls. The upstream API still checks permissions. A script can issue up to
+eight calls in 15 seconds. Earlier writes persist if a later call fails.
+See the [code mode guide](website/src/docs/mcp.md#code-mode-for-large-apis)
+for limits and an example.
 
 ### stdio quickstart
 
@@ -152,10 +189,14 @@ Inbound auth for HTTP is selected with `--http-auth`:
 
 - `none` (default) — allowed only on a loopback address unless `--http-insecure` is set.
 - `bearer` — a static token read from the `<PREFIX>_MCP_TOKEN` env var, compared in constant time.
-- `oauth` — an OAuth 2.1 resource server that validates JWTs against the authorization server's JWKS (`--http-oauth-issuer`, `--http-oauth-audience`, and optional `--http-oauth-jwks`/`--http-oauth-scopes`) and serves RFC 9728 protected-resource metadata at `/.well-known/oauth-protected-resource`.
+- `oauth` — an OAuth 2.1 resource server that validates JWTs against the authorization server's JWKS (`--http-oauth-issuer`, `--http-oauth-audience`, and optional `--http-oauth-jwks`/`--http-oauth-scopes`).
 - `forward` — for a hosted server that fronts its own API. Every request must carry the caller's API key (`Authorization: Bearer <key>`), and each tool call reaches the API with that key instead of the server's configured credentials, so the API applies the caller's own permissions, workspace scoping, and rate limits. The server needs no API credential of its own. Use it only when the inbound token is a credential for the upstream API itself, never for tokens issued to the MCP server.
 
 Except under `forward`, the inbound HTTP credential only authorizes the request; it is never forwarded to the upstream API.
+
+For OAuth in dual mode, set the audience to the full public primary URL. Register both endpoint URLs with your authorization server. For example, `https://api.example.com/mcp` and `https://api.example.com/mcp/code` each have their own audience, bearer challenge and RFC 9728 metadata at `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource/mcp/code`. A custom `--code-mode-endpoint` replaces the second path. The built-in JWT handler also serves the primary metadata at the origin-level URL for existing clients.
+
+Hosted servers that exchange MCP OAuth tokens for API keys can use `mcpserver.ForwardOAuth` with `--http-auth forward`. Its callback receives each active endpoint's public resource and metadata URLs at startup. Bind the token exchange and any credential cache to that resource.
 
 `GET /healthz` and `GET /readyz` answer `200 ok` without auth, for load balancers and orchestrator probes.
 
@@ -167,7 +208,7 @@ Large APIs produce many tools. Narrow the set the server offers with:
 
 - `--tools a,b,c`: offer only these tools by exact name.
 - `--groups g1,g2`: offer only tools in these command groups.
-- `--read-only`: offer only tools annotated `readOnlyHint` (GET and HEAD operations, unless a hint marks one destructive).
+- `--read-only`: offer only tools annotated `readOnlyHint` (GET and HEAD operations by default, plus any operation `x-bartolo-mcp-hints` marks read-only).
 
 The flags compose, so `--groups files --read-only` offers the read-only tools within the `files` group. They apply to both `mcp` and `mcp list`. The API credential decides what each call may do.
 
@@ -240,6 +281,64 @@ python3 -m pip wheel --no-deps --wheel-dir dist ./sdk/python
 
 The [package guide](docs/sdk-packages.md) covers typed clients, sync and async Python methods, streaming, pagination and customization. Bartolo generates models, runtime validators and HTTP transports from OpenAPI. To preserve published Orq SDK names and call signatures, [import a naming profile](docs/sdk-packages.md#migrate-a-published-sdk) once with `bartolo sdk lock`.
 
+## Rust and Ruby SDKs
+
+Generate an async Rust crate and a Ruby gem from the same API. These targets were added after v0.29.0. If `bartolo sdk generate --help` omits them, install this checkout with `go install .`.
+
+```sh
+bartolo init acme --sdk-languages rust,ruby
+bartolo generate openapi.yaml
+cargo check --manifest-path sdk/rust/Cargo.toml
+(cd sdk/ruby && gem build acme-sdk.gemspec)
+```
+
+The [Rust guide](docs/rust-sdk.md) covers Serde models, request builders and async streams. The [Ruby guide](docs/ruby-sdk.md) covers keyword arguments, model validation and RBS signatures. Use `--language rust` or `--language ruby` with `bartolo sdk generate` to generate just one. Neither toolchain is required to run the generator.
+
+## PHP, Java, Kotlin, C#, Unity, Swift, Dart and Elixir
+
+Generate one client with `bartolo sdk generate openapi.yaml --language swift --package acme-sdk`. To maintain several, start a project with the targets you need.
+
+```sh
+bartolo init acme --sdk-languages php,java,kotlin,csharp,unity,swift,dart,elixir
+bartolo generate openapi.yaml
+```
+
+| Guide | Output |
+| --- | --- |
+| [PHP](https://withbartolo.dev/docs/php/) | Composer package with readonly models and cURL |
+| [Java](https://withbartolo.dev/docs/java/) | Maven project with Java 17 records |
+| [Kotlin](https://withbartolo.dev/docs/kotlin/) | Separate JVM artifact with data classes and suspend functions |
+| [C#](https://withbartolo.dev/docs/csharp/) | .NET Standard 2.1 library for NuGet |
+| [Unity](https://withbartolo.dev/docs/unity/) | UPM package with an assembly definition and stable GUIDs |
+| [Swift](https://withbartolo.dev/docs/swift/) | SwiftPM library with Codable models and async methods |
+| [Dart](https://withbartolo.dev/docs/dart/) | Pub package with typed models and asynchronous HTTP calls |
+| [Elixir](https://withbartolo.dev/docs/elixir/) | Mix library with structs, typespecs, Req and lazy streams |
+
+Except for Dart, these targets accept `--namespace` to choose the import name independently of `--package`. See [package settings, test commands, and platform limits](docs/sdk-targets.md). All targets share the [union fixture](internal/sdkgen/testdata/unions.yaml). Inspect the tags with `bartolo sdk model` and see [unions and discriminators](https://withbartolo.dev/docs/unions/) for language-specific examples.
+
+## Custom SDK methods
+
+Use a local OpenAPI fragment to add a typed API method across all selected SDKs. The [example fragment](website/public/extra.yaml) adds `GET /featured` to the [Shelf API](website/public/openapi.yaml) and reuses its `Book` model.
+
+```sh
+bartolo sdk generate website/public/openapi.yaml --language dart \
+  --package shelf_sdk --extra-spec website/public/extra.yaml
+```
+
+Save the fragment path in `sdk.extra_spec` for `bartolo sync`. The CLI, MCP server and resource mappings keep using the original schema. Put handwritten business logic in separate source files. See [SDK extensions](https://withbartolo.dev/docs/custom-code/#extend-sdks).
+
+## Infrastructure generators (preview)
+
+Map operation IDs in `x-bartolo-resources` or `.bartolo.json`. Try the [managed Shelf example](website/public/managed.yaml) in a new directory.
+
+```sh
+curl -fsSLo managed.yaml https://withbartolo.dev/managed.yaml
+bartolo init shelf --targets terraform,operator
+bartolo generate managed.yaml
+```
+
+The [Terraform and OpenTofu provider](https://withbartolo.dev/docs/terraform/) includes resources, data sources and import. The [Kubernetes operator](https://withbartolo.dev/docs/operator/) includes namespaced CRDs, a reconciler, RBAC and deployment manifests. Both are independent Go modules. Generation leaves your infrastructure untouched.
+
 ## Generation Targets
 
 Choose targets in the interactive wizard or pass a comma-separated list to `init`. The default is CLI and MCP.
@@ -248,15 +347,17 @@ Choose targets in the interactive wizard or pass a comma-separated list to `init
 bartolo init my-cli --targets cli
 bartolo init my-mcp --targets mcp
 bartolo init my-sdk --targets sdk --module-path example.com/my-sdk
-bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python
+bartolo init my-app --targets cli,mcp,sdk --sdk-languages go,typescript,python,rust,ruby,php,java,kotlin,csharp,unity,swift,dart,elixir
 ```
 
-The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}` or `"sdk": {}` to use the corresponding defaults. Omit a block to disable that target.
+The project records each enabled target as a block in `.bartolo.json`. Set `"cli": {}`, `"mcp": {}`, `"sdk": {}`, `"terraform": {}` or `"operator": {}` to use the corresponding defaults. Omit a block to disable that target.
 
 - **cli + mcp** (default) generates CLI commands and an `mcp` subcommand.
 - **cli only** omits `mcp_tools.go` and the `mcp` command. `go mod tidy` prunes the MCP SDK dependency.
 - **mcp only** generates a standalone MCP server. Running the bare binary (`./my-mcp`, no arguments) serves the stdio transport directly, so it drops into an MCP client with no wrapper command. The `mcp`, `mcp list`, `doctor`, and `auth setup` subcommands stay available for inspection and credential setup.
-- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of `go`, `typescript` and `python`. SDK-only projects skip CLI scaffolding.
+- **sdk** generates a Go module under `sdk/go` by default. Set `--sdk-languages` or configure `sdk.languages` to select any combination of the [supported targets](docs/sdk-generation.md#configuration). SDK-only projects skip CLI scaffolding.
+- **terraform** generates a provider under `terraform/`. A read-only mapping generates just a data source.
+- **operator** generates a controller and manifests under `operator/` for managed resources. Both infrastructure targets require [resource mappings](docs/infrastructure.md).
 
 The next successful `generate` or `sync` migrates a legacy `targets` list to blocks. If a block is present but its target is absent from the list, add the target or remove the block. Projects with neither a list nor any blocks get both CLI and MCP. A project with only an `mcp` block generates only MCP. Add `"cli": {}` to keep both.
 
@@ -330,7 +431,7 @@ Bartolo's canonical extension namespace is `x-bartolo-*`. Shared extensions affe
 | --- | --- |
 | `x-bartolo-cli-ignore` | Exclude an operation from the CLI only. The operation still becomes an MCP tool (and its client func is still generated). |
 | `x-bartolo-mcp-ignore` | Exclude an operation from the generated MCP tool surface only. It still generates a CLI command. |
-| `x-bartolo-mcp-hints` | Mark an operation's MCP tool destructive when its HTTP method does not (only PUT, PATCH and DELETE are destructive by default). The only accepted value is `{destructive: true}`. Use it on a delete exposed as POST, so MCP clients ask before calling it: `x-bartolo-mcp-hints: {destructive: true}`. A destructive operation is never read-only, so on a GET it also clears `readOnlyHint`. The hint can only add the flag: `destructive: false` fails generation, so a spec cannot silence the prompt a DELETE or PUT gets. A missing or null `destructive`, any other key, or a non-boolean value also fails generation. |
+| `x-bartolo-mcp-hints` | Override an operation's MCP tool annotations. Accepts `readOnly`, `destructive`, `idempotent`, and `openWorld` booleans; omitted keys keep the method default. Use `{readOnly: true}` on a read-style POST so clients can auto-approve it, `{destructive: false}` on a PUT/PATCH that is safe to repeat or undo, `{destructive: true}` on a delete exposed as POST, and `{openWorld: true}` when the operation reaches beyond the API. `readOnly: true` and `destructive: true` contradict each other, and a DELETE cannot be marked `readOnly: true` or `destructive: false`. Unknown keys, nulls, and non-boolean values fail generation. |
 
 **Legacy aliases:** the earlier `x-cli-*` names (`x-cli-aliases`, `x-cli-beta`, `x-cli-description`, `x-cli-group`, `x-cli-help-section`, `x-cli-hidden`, `x-cli-ignore`, `x-cli-list`, `x-cli-list-fields`, `x-cli-name`, `x-cli-no-validate`, `x-cli-waiters`) and `x-mcp-ignore` and `x-mcp-hints` keep working with no runtime warning. Each maps to the matching shared `x-bartolo-*` key (`x-mcp-ignore` → `x-bartolo-mcp-ignore`, `x-mcp-hints` → `x-bartolo-mcp-hints`). When both a canonical `x-bartolo-*` key and its legacy alias appear on the same element, the canonical value wins. `x-bartolo-ignore` always excludes everywhere, regardless of any surface-scoped flag also present.
 
@@ -529,7 +630,11 @@ make verify
 - `make smoke` builds Bartolo, scaffolds a fresh temporary CLI, generates commands, and confirms the result builds.
 - `make test-sdk` regenerates, tests and vets isolated Go SDK modules, including the checked-in orq.ai schema.
 - `make test-sdk-packages` exercises native TypeScript and Python clients with mock transports.
+- `make test-sdk-rust-ruby` compiles Rust crates, validates RBS, builds Ruby gems and exercises both clients against a local HTTP server. Requires stable Rust with rustfmt and Clippy, Ruby 3.2+ and the `rbs` gem.
+- `make test-sdk-consumers SDK_LANGUAGES=java` builds an SDK and runs its consumer programs. Omit the selector for PHP, Java, Kotlin, C#, Unity, Swift, Dart and Elixir together. See [toolchain requirements](docs/sdk-targets.md#run-the-consumers).
 - `make test-sdk-compatibility` compares packed candidates against the pinned npm and PyPI releases using isolated consumers and a local HTTP server.
+- `make test-terraform` builds the provider and runs the same local resource lifecycle in Terraform and OpenTofu.
+- `make test-operator` runs the controller against an isolated Kubernetes API server. Set [`KUBEBUILDER_ASSETS`](docs/infrastructure.md#test-locally) first.
 - `make verify` runs smoke, the full Go test suite and `make test-sdk`.
 
 ## Releasing

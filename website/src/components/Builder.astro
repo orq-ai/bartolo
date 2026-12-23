@@ -1,0 +1,108 @@
+---
+import { Icon } from "astro-icon/components";
+import { infrastructure, outputs, sdkLanguages } from "../lib/site";
+const init = "bartolo init shelf --targets cli,mcp,sdk --sdk-languages " + sdkLanguages.map(({ path }) => path).join(",");
+---
+<div class="builder">
+  <fieldset>
+    <legend>Generate for Shelf</legend>
+    {[...outputs, ...infrastructure].map(({path, label, icon}) => (
+      <label>
+        <input type="checkbox" value={path} checked={path !== "terraform" && path !== "operator"} data-sdk={sdkLanguages.some((sdk) => sdk.path === path) ? "" : undefined} />
+        <Icon name={icon} size={17} /> {label}
+      </label>
+    ))}
+  </fieldset>
+  <p class="builder-schema">Download <a href="/openapi.yaml" download>openapi.yaml</a> to run this example.</p>
+  <div class="builder-formats" role="group" aria-label="Preview as">
+    <button type="button" aria-pressed="true" data-output="command">Terminal</button>
+    <button type="button" aria-pressed="false" data-output="json">.bartolo.json</button>
+  </div>
+  <p class="builder-warning" hidden>Choose at least one target to generate.</p>
+  <div class="builder-source" aria-live="polite">
+    <pre><code>{init + "\nbartolo generate openapi.yaml"}</code></pre>
+  </div>
+</div>
+<script>
+  for (const builder of document.querySelectorAll(".builder")) {
+    const choices = Array.from(builder.querySelectorAll<HTMLInputElement>("input"));
+    const buttons = builder.querySelectorAll<HTMLButtonElement>("[data-output]");
+    const warning = builder.querySelector<HTMLElement>(".builder-warning")!;
+    const source = builder.querySelector<HTMLElement>(".builder-source")!;
+    const code = source.querySelector("code")!;
+    const schema = builder.querySelector<HTMLAnchorElement>(".builder-schema a")!;
+    let mode = "command";
+
+    function update() {
+      const selected = choices.filter((input) => input.checked).map((input) => input.value);
+      source.hidden = !selected.length;
+      warning.hidden = !!selected.length;
+      const languages = choices.filter((input) => input.checked && input.hasAttribute("data-sdk")).map((input) => input.value);
+      const filename = selected.includes("terraform") || selected.includes("operator") ? "managed.yaml" : "openapi.yaml";
+      schema.textContent = filename;
+      schema.href = "/" + filename;
+      const targets = selected.filter((item) => !languages.includes(item));
+      if (languages.length) targets.push("sdk");
+      const init = ["bartolo init shelf", "--targets " + targets.join(",")];
+      if (languages.length) init.push("--sdk-languages " + languages.join(","));
+      const config = {
+        app_name: "shelf",
+        app_version: "0.1.0",
+        module_path: "shelf",
+        env_prefix: "SHELF",
+        serialization_format: "json",
+        api_key_env_var: "SHELF_API_KEY",
+        last_spec_path: filename,
+        ...(selected.includes("terraform") && { terraform: {} }),
+        ...(selected.includes("operator") && { operator: {} }),
+        ...(selected.includes("cli") && { cli: {} }),
+        ...(selected.includes("mcp") && { mcp: {} }),
+        ...(languages.length && {
+          sdk: {
+            name: "shelf",
+            languages: Object.fromEntries(languages.map((lang) => [
+              lang, lang === "go" ? { module: "shelf-go", output: "sdk/go" } : {},
+            ])),
+          },
+        }),
+      };
+      code.textContent = mode === "command"
+        ? init.join(" \\\n  ") + "\nbartolo generate " + filename
+        : JSON.stringify(config, null, 2);
+    }
+
+    for (const input of choices) input.addEventListener("change", update);
+    for (const button of buttons) button.addEventListener("click", () => {
+      mode = button.dataset.output!;
+      buttons.forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+      update();
+    });
+    update();
+  }
+</script>
+<style>
+  .builder { margin: 24px 0; border: 1px solid var(--rule); border-radius: 3px; background: var(--surface); }
+  fieldset { display: flex; flex-wrap: wrap; padding: 0 18px 20px; border: 0; gap: 12px clamp(12px, 1.8cqi, 20px); }
+  legend { padding: 16px 0 12px; font-size: 15px; font-weight: 550; }
+  label { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 14px; }
+  input { accent-color: var(--rust); width: 15px; height: 15px; margin: 0; }
+  label:has(input:not(:checked)) { color: var(--muted); }
+  .builder .builder-schema { font-size: 14px; padding: 0 18px 16px; }
+  .builder-formats { display: flex; gap: 15px; padding: 0 18px; background: var(--rail); border-block: 1px solid var(--rule); }
+  .builder-formats button { font: 500 12px var(--mono); padding-block: 11px 9px; border-bottom: 2px solid transparent; color: var(--muted); }
+  .builder-formats [aria-pressed=true] { border-color: var(--orange); color: var(--ink); }
+  .builder-warning { color: var(--rust); font-size: 14px; padding: 16px; }
+  .builder-source pre { border: 0; border-radius: 0; line-height: 1.65; }
+  .builder-source code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  @container (max-width: 820px) {
+    fieldset { column-gap: 0; }
+    label { flex: 0 0 25%; }
+  }
+  @media (max-width: 490px) {
+    label { flex-basis: 33.333%; gap: 5px; font-size: 13px; }
+    label :global(svg) { display: none; }
+  }
+  @media (max-width: 410px) {
+    label { flex-basis: 50%; }
+  }
+</style>

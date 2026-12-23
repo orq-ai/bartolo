@@ -253,6 +253,12 @@ service path. New model types live under `additional/models.js` for Node or
 `additional.models` for Python. A conflicting method or group name stops
 generation. Resolve the collision with an SDK annotation on the new route.
 
+To add a method without editing either upstream revision, set
+[`sdk.extra_spec`](sdk-generation.md#additional-sdk-operations) to a local
+fragment. Generate with the same lock. Keep the fragment out of the inputs
+to `sdk lock` and `sdk update-lock`. Test its methods alongside the locked
+client whenever you upgrade the upstream schema.
+
 Changes to fields, constraints and nested models flow into generated
 types and validators. A new field on a flattened Python request becomes
 a keyword argument. Run `bartolo sdk diff release.yaml next.yaml

@@ -1,0 +1,49 @@
+---
+import { Icon } from "astro-icon/components";
+import { repo, releases, generators } from "../lib/site";
+const resources = [
+  { title: "Configuration file", href: "/docs/configuration/" },
+  { title: "OpenAPI extensions", href: "/docs/extensions/" },
+  { title: "Unions and discriminators", href: "/docs/unions/" },
+  { title: "Command reference", href: "/docs/commands/" },
+  { title: "Download sample schema", href: "/openapi.yaml" },
+];
+---
+<section class="project-facts">
+  <h2>Project</h2>
+  <dl>
+    <dt>Maintainer</dt><dd><a href="https://orq.ai/">Orq.ai <Icon name="ph:arrow-up-right" /></a></dd>
+    <dt>Language</dt><dd>Go</dd>
+    <dt>License</dt><dd><a href={repo + "/blob/main/LICENSE"}>MIT</a></dd>
+    <dt>Release</dt><dd><a href={repo + "/releases/tag/" + releases[0].version}>{releases[0].version}</a></dd>
+  </dl>
+</section>
+<section>
+  <h2>Changelog <a class="view-all" href={repo + "/releases"}>View all</a></h2>
+  <ul class="release-list">
+    {releases.slice(0, 3).map(({ title, version }) => (
+      <li><a href={repo + "/releases/tag/" + version}>{title}<small>{version}</small></a></li>
+    ))}
+  </ul>
+</section>
+<nav aria-label="Generator guides">
+  <h2>Generation guides</h2>
+  <ul>
+    {generators.map(({ title, href }) => <li><a href={href}>{title}</a></li>)}
+  </ul>
+</nav>
+<nav aria-label="Resources">
+  <h2>Resources</h2>
+  <ul>
+    {resources.map(({ title, href }) => <li><a href={href} download={href.endsWith(".yaml")}>{title}</a></li>)}
+  </ul>
+</nav>
+<style>
+  dl { display: grid; grid-template-columns: 1fr auto; row-gap: 9px; }
+  dd { text-align: right; }
+  dd svg { width: 13px; }
+  .view-all { float: right; font: 500 11px/1.6 var(--mono); color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+  ul { list-style: none; padding: 0; display: grid; gap: 9px; line-height: 1.35; }
+  .release-list { gap: 16px; }
+  .release-list small { display: block; margin-top: 5px; font: 500 11px/1.4 var(--mono); }
+</style>
