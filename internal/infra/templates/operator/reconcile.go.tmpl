@@ -20,6 +20,9 @@ import (
 
 const finalizer = group + "/external-resource"
 
+// A server can ask for any delay. Check at least hourly regardless.
+const maxRetryDelay = time.Hour
+
 type controller struct {
 	client.Client
 	api      *remote.Client
@@ -42,14 +45,20 @@ func (c *controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	reason := priorReason(obj)
 	deleting := !obj.GetDeletionTimestamp().IsZero()
 	observedRetry, _, _ := unstructured.NestedString(obj.Object, "status", "observedRetry")
-	if observed == obj.GetGeneration() && observedRetry == retryMarker(obj) && deleting == strings.HasPrefix(reason, "Delete") {
-		if strings.HasSuffix(reason, "Rejected") || reason == "CreateUnknown" {
+	adopt, absent := resolution(obj, id, token)
+	resolving := adopt != "" || absent
+	// "Delet" matches both the Delete* and the DeletionBlocked reasons.
+	if observed == obj.GetGeneration() && observedRetry == retryMarker(obj) && deleting == strings.HasPrefix(reason, "Delet") {
+		if strings.HasSuffix(reason, "Rejected") || reason == "CreateUnknown" && !resolving {
 			return ctrl.Result{}, nil
 		}
 		retry, _, _ := unstructured.NestedString(obj.Object, "status", "retryAt")
 		if until, err := time.Parse(time.RFC3339Nano, retry); err == nil && time.Until(until) > 0 {
 			return ctrl.Result{RequeueAfter: time.Until(until)}, nil
 		}
+	}
+	if resolving {
+		return c.resolve(ctx, obj, token, params, adopt)
 	}
 	if deleting {
 		return c.remove(ctx, obj, id, token, params)
@@ -138,11 +147,15 @@ func (c *controller) create(ctx context.Context, obj *unstructured.Unstructured,
 			return ctrl.Result{}, err
 		}
 	} else if !c.def.Create.Idempotent || priorReason(obj) == "CreateUnknown" {
-		return ctrl.Result{}, c.report(ctx, obj, "", token, "False", "CreateUnknown", "Verify the earlier create before proceeding. Automatic replay is disabled.")
+		return ctrl.Result{}, c.report(ctx, obj, "", token, "False", "CreateUnknown", "Automatic replay is disabled. "+resolveHint)
 	}
 	id, err := c.api.CreateOnce(ctx, c.def, params, token)
 	if err == nil {
 		return ctrl.Result{}, c.report(ctx, obj, id, "", "False", "Created", "Confirming the external resource")
+	}
+	if first && remote.Unauthorized(err) {
+		// Nothing was created, so drop the key. A rotated credential recovers.
+		return c.failure(ctx, obj, "", "", "CreateFailed", err)
 	}
 	if first && remote.Rejected(err) {
 		return ctrl.Result{}, c.report(ctx, obj, "", "", "False", "CreateRejected", err.Error())
@@ -151,9 +164,39 @@ func (c *controller) create(ctx context.Context, obj *unstructured.Unstructured,
 		return c.failure(ctx, obj, "", token, "CreateThrottled", err)
 	}
 	if !c.def.Create.Idempotent || remote.Conflict(err) || remote.Rejected(err) {
-		return ctrl.Result{}, c.report(ctx, obj, "", token, "False", "CreateUnknown", err.Error()+". Verify the previous create before proceeding.")
+		return ctrl.Result{}, c.report(ctx, obj, "", token, "False", "CreateUnknown", err.Error()+". "+resolveHint)
 	}
 	return c.failure(ctx, obj, "", token, "CreateFailed", err)
+}
+
+const resolveHint = "Check whether the earlier create succeeded. If it did, set the " + group + "/adopt annotation to <status.requestId>:<ID>. If no object exists, set " + group + "/confirm-absent to <status.requestId>."
+
+// resolution reads a manual decision about a create with an unknown outcome.
+// Both annotations name the pending request, so a leftover annotation can
+// never settle a later create.
+func resolution(obj *unstructured.Unstructured, id, token string) (adopt string, absent bool) {
+	if id != "" || token == "" {
+		return "", false
+	}
+	if request, value, _ := strings.Cut(obj.GetAnnotations()[group+"/adopt"], ":"); request == token && value != "" {
+		return value, false
+	}
+	return "", obj.GetAnnotations()[group+"/confirm-absent"] == token
+}
+
+func (c *controller) resolve(ctx context.Context, obj *unstructured.Unstructured, token string, params map[string]any, adopt string) (ctrl.Result, error) {
+	if adopt == "" {
+		return ctrl.Result{}, c.report(ctx, obj, "", "", "False", "CreateCleared", "The earlier create was confirmed absent")
+	}
+	if _, err := c.api.Read(ctx, c.def, adopt, params); err != nil {
+		reason := "CreateUnknown"
+		if !obj.GetDeletionTimestamp().IsZero() {
+			reason = "DeletionBlocked"
+		}
+		delay := retryDelay(obj, err)
+		return ctrl.Result{RequeueAfter: delay}, c.writeStatus(ctx, obj, "", token, "False", reason, "Cannot adopt the annotated ID: "+err.Error(), delay)
+	}
+	return ctrl.Result{}, c.report(ctx, obj, adopt, "", "False", "Adopted", "Confirming the adopted resource")
 }
 
 func (c *controller) remove(ctx context.Context, obj *unstructured.Unstructured, id, token string, params map[string]any) (ctrl.Result, error) {
@@ -163,7 +206,7 @@ func (c *controller) remove(ctx context.Context, obj *unstructured.Unstructured,
 	policy, _, _ := unstructured.NestedString(obj.Object, "spec", "deletionPolicy")
 	if policy != "Retain" {
 		if id == "" && token != "" {
-			return ctrl.Result{}, c.report(ctx, obj, id, token, "False", "DeletionBlocked", "Create outcome is unknown. Check the API and set deletionPolicy to Retain after manual cleanup.")
+			return ctrl.Result{}, c.report(ctx, obj, id, token, "False", "DeletionBlocked", resolveHint+" To leave any remote object in place, set deletionPolicy to Retain.")
 		}
 		if id != "" {
 			if priorReason(obj) != "Deleting" {
@@ -225,13 +268,19 @@ func condition(obj *unstructured.Unstructured) map[string]any {
 	return nil
 }
 
+func retryDelay(obj *unstructured.Unstructured, err error) time.Duration {
+	failures, _, _ := unstructured.NestedInt64(obj.Object, "status", "failures")
+	return max(min(remote.RetryDelay(err), maxRetryDelay), time.Second<<min(7, max(0, failures))) + jitter.N(time.Second)
+}
+
 func (c *controller) failure(ctx context.Context, obj *unstructured.Unstructured, id, token, reason string, err error) (ctrl.Result, error) {
-	if remote.Rejected(err) || remote.Conflict(err) {
+	// Rotating a credential changes neither the spec nor the retry annotation,
+	// so authorization failures must keep retrying.
+	if !remote.Unauthorized(err) && (remote.Rejected(err) || remote.Conflict(err)) {
 		reason = strings.TrimSuffix(reason, "Failed") + "Rejected"
 		return ctrl.Result{}, c.report(ctx, obj, id, token, "False", reason, err.Error())
 	}
-	failures, _, _ := unstructured.NestedInt64(obj.Object, "status", "failures")
-	delay := max(remote.RetryDelay(err), time.Second<<min(7, max(0, failures))) + jitter.N(time.Second)
+	delay := retryDelay(obj, err)
 	return ctrl.Result{RequeueAfter: delay}, c.writeStatus(ctx, obj, id, token, "False", reason, err.Error(), delay)
 }
 

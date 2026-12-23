@@ -36,6 +36,63 @@ func TestCreationKeysAndErrorClasses(t *testing.T) {
 	}
 }
 
+func TestUnauthorized(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{&HTTPError{Status: 401}, &HTTPError{Status: 403}, unsentError{errCredential}, unsentError{errToken}} {
+		if !Unauthorized(err) {
+			t.Errorf("%v can be fixed by rotating the credential", err)
+		}
+	}
+	for _, err := range []error{nil, &HTTPError{Status: 400}, &HTTPError{Status: 402}, &HTTPError{Status: 503}, unsentError{errors.New("local")}} {
+		if Unauthorized(err) {
+			t.Errorf("%v does not depend on the credential", err)
+		}
+	}
+}
+
+// A create that never left the client cannot have an unknown outcome.
+func TestUnsentCreateIsRejected(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	valid := map[string]any{"org": "a", "title": "Dune"}
+	for _, tc := range []struct {
+		name, token string
+		values      map[string]any
+		edit        func(*Resource)
+	}{
+		{"schema", "token", map[string]any{"org": "a", "title": 7}, func(*Resource) {}},
+		{"path parameter", "token", map[string]any{"org": "..", "title": "Dune"}, func(*Resource) {}},
+		{"operation", "token", valid, func(r *Resource) { r.Create.Method = "" }},
+		{"creation key", "token", valid, func(r *Resource) { r.Create.Idempotent = true }},
+		{"credential", "", valid, func(*Resource) {}},
+	} {
+		c, err := NewClient(srv.URL, tc.token, "test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := scoped()
+		tc.edit(&r)
+		if _, err := c.Create(t.Context(), r, tc.values, ""); !Rejected(err) {
+			t.Errorf("%s: %v is not a definite rejection", tc.name, err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("sent %d requests", calls.Load())
+	}
+	c, err := NewClient(srv.URL, "token", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Create(t.Context(), scoped(), valid, ""); err == nil || Rejected(err) || calls.Load() != 1 {
+		t.Fatalf("a sent create stays uncertain: calls=%d, error=%v", calls.Load(), err)
+	}
+}
+
 func TestControllerRetriesAreDurable(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32

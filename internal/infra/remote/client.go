@@ -130,10 +130,16 @@ func responseError(resp *http.Response) *HTTPError {
 	return e
 }
 
+// unsentError marks a local failure raised before any request left the client.
+type unsentError struct{ error }
+
+func (e unsentError) Unwrap() error { return e.error }
+
 // Rejected distinguishes a definite client rejection from a write that may
 // have reached the server. A conflict can refer to an earlier committed write.
 func Rejected(err error) bool {
-	if errors.Is(err, errCredential) || errors.Is(err, errToken) {
+	var unsent unsentError
+	if errors.As(err, &unsent) {
 		return true
 	}
 	var e *HTTPError
@@ -145,6 +151,16 @@ func Rejected(err error) bool {
 		return true
 	}
 	return false
+}
+
+// Unauthorized reports a missing, invalid or insufficient credential. Rotating
+// the credential can fix it without any change to the resource.
+func Unauthorized(err error) bool {
+	if errors.Is(err, errCredential) || errors.Is(err, errToken) {
+		return true
+	}
+	var e *HTTPError
+	return errors.As(err, &e) && (e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden)
 }
 
 func RetryDelay(err error) time.Duration {
@@ -214,10 +230,10 @@ func (c *Client) CreateOnce(ctx context.Context, r Resource, values map[string]a
 
 func (c *Client) create(ctx context.Context, r Resource, values map[string]any, key string, retry bool) (string, error) {
 	if err := r.Validate(values); err != nil {
-		return "", err
+		return "", unsentError{err}
 	}
 	if r.Create.Idempotent && !ValidCreationKey(key) {
-		return "", errors.New("set a stable idempotency key of 1–255 printable ASCII characters without spaces or commas")
+		return "", unsentError{errors.New("set a stable idempotency key of 1–255 printable ASCII characters without spaces or commas")}
 	}
 	action := r.Create
 	action.Idempotent = action.Idempotent && retry
@@ -263,30 +279,30 @@ func (c *Client) Delete(ctx context.Context, r Resource, id string, values map[s
 
 func (c *Client) call(ctx context.Context, r Resource, a Action, id string, values, body map[string]any, key string, object bool) (map[string]any, error) {
 	if a.Method == "" {
-		return nil, errors.New("operation is not configured")
+		return nil, unsentError{errors.New("operation is not configured")}
 	}
 	path, err := r.endpoint(a, id, values)
 	if err != nil {
-		return nil, err
+		return nil, unsentError{err}
 	}
 	var token string
 	if a.Header != "" {
 		token, err = c.credential(a.OptionalAuth)
 		if err != nil {
-			return nil, err
+			return nil, unsentError{err}
 		}
 	}
 	var data []byte
 	if body != nil {
 		data, err = json.Marshal(body)
 		if err != nil {
-			return nil, errors.New("cannot encode API request")
+			return nil, unsentError{errors.New("cannot encode API request")}
 		}
 	}
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, a.Method, c.server+path, bytes.NewReader(data))
 		if err != nil {
-			return nil, errors.New("cannot construct API request")
+			return nil, unsentError{errors.New("cannot construct API request")}
 		}
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", c.agent)
@@ -341,6 +357,8 @@ func (c *Client) call(ctx context.Context, r Resource, a Action, id string, valu
 		}
 		apiErr := responseError(resp)
 		transient := status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+		// A throttled POST without a replay contract goes back to the caller. The
+		// operator retries it later from durable status, Terraform reports it.
 		canRetry := a.Method == "GET" || a.Idempotent || (status == 429 && a.Method != "POST")
 		if attempt >= 2 || !transient || apiErr.RetryAfter > 60*time.Second || !canRetry {
 			return nil, apiErr

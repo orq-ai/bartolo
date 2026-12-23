@@ -107,6 +107,8 @@ Only set `idempotent_create` in [the mapping](/docs/configuration/#resource-mapp
 
 With that setting enabled, add a stable `idempotency_key` to each HCL resource. Use 1–255 printable ASCII characters without spaces or commas. Keep the same key, credentials and inputs when recovering from a timeout. Use a fresh key for a replacement or recreation after deletion. Keys are visible in state.
 
+The provider rejects a reused key when a changed input or `-replace` plans a replacement. Terraform does not tell the provider about a tainted resource, so that check runs during apply, after the old object is deleted. Choose a fresh key and apply again. The provider cannot check a resource imported without `idempotency_key`, or a tainted one with `create_before_destroy`. Change the key yourself before replacing those.
+
 Without a replay guarantee, the provider blocks a second create after an uncertain result. Verify the remote ID through the API or audit log. Back up state, remove the blocked entry with `terraform state rm` and import that ID. Apply without importing only if the remote object is confirmed absent. When the API returned an ID but the first read failed, run a refresh plan. The provider keeps the ID and waits for verification.
 
 ## Ship your own provider

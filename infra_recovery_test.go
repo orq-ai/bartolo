@@ -41,7 +41,7 @@ func testProviderRecovery(t *testing.T, ordinary string) {
 					case "POST":
 						posts++
 						key := r.Header.Get("Idempotency-Key")
-						if key == "" || (replay && key != "creation-a" && key != "creation-b") {
+						if key == "" || (replay && !strings.HasPrefix(key, "creation-")) {
 							t.Errorf("wrong key: %q", key)
 						}
 						if !keys[key] {
@@ -242,11 +242,25 @@ resource "shelf_book" "reading" {
 					cfg("next", "hardcover", "creation-b")
 					apply(0)
 					plan(0)
+					const replace = "-replace=" + name
+					if out := tf(1, "plan", "-no-color", replace); !strings.Contains(out, "New creation key required") {
+						t.Fatal(out)
+					}
+					cfg("next", "hardcover", "creation-c")
+					tf(0, "apply", "-no-color", "-auto-approve", replace)
+					plan(0)
+					tf(0, "taint", name)
+					if out := apply(1); !strings.Contains(out, "New creation key required") {
+						t.Fatal(out)
+					}
+					cfg("next", "hardcover", "creation-d")
+					apply(0)
+					plan(0)
 				}
 				tf(0, "destroy", "-no-color", "-auto-approve")
 				mu.Lock()
 				defer mu.Unlock()
-				if book != nil || replay && (len(keys) != 2 || posts != 5) || !replay && (len(keys) != 1 || posts != 1) {
+				if book != nil || replay && (len(keys) != 4 || posts != 7) || !replay && (len(keys) != 1 || posts != 1) {
 					t.Fatalf("posts=%d, distinct creates=%d, remaining book=%v", posts, len(keys), book != nil)
 				}
 			})

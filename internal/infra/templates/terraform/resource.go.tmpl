@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"MODULE/internal/remote"
@@ -48,6 +50,47 @@ func (m *managed) ValidateConfig(ctx context.Context, req resource.ValidateConfi
 
 const unconfirmed = "The API may have committed the previous create. Verify the remote object manually, then remove this placeholder from state and import the confirmed ID. Only reapply without an import after verifying that no object exists."
 
+const staleKey = "Choose a fresh key for a replacement. Reusing the previous key would replay the old creation."
+
+// Terraform core plans -replace itself. It repeats the plan without prior state
+// but keeps the private data, so the previous key has to travel there.
+const creationKeyRecord = "creation_key"
+
+type creation struct {
+	api           *remote.Client
+	resource, key string
+}
+
+// Core hides the prior object of a tainted resource from the plan. Remember
+// the keys this process deleted so Create can refuse to replay one.
+var deletedKeys sync.Map
+
+func (m *managed) creation(values map[string]attr.Value) (creation, bool) {
+	key, ok := values["idempotency_key"].(types.String)
+	ok = ok && m.def.Create.Idempotent && !key.IsNull() && !key.IsUnknown()
+	return creation{m.api, m.def.Name, key.ValueString()}, ok
+}
+
+func (m *managed) checkReplacementKey(ctx context.Context, old, next map[string]attr.Value, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if old != nil {
+		var record []byte
+		if prior, ok := m.creation(old); ok {
+			record, _ = json.Marshal(prior.key)
+		}
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, creationKeyRecord, record)...)
+		return
+	}
+	record, diags := req.Private.GetKey(ctx, creationKeyRecord)
+	resp.Diagnostics.Append(diags...)
+	var previous string
+	if len(record) == 0 || json.Unmarshal(record, &previous) != nil {
+		return
+	}
+	if planned, ok := m.creation(next); ok && planned.key == previous {
+		resp.Diagnostics.AddAttributeError(path.Root("idempotency_key"), "New creation key required", staleKey)
+	}
+}
+
 type privateReader interface {
 	GetKey(context.Context, string) ([]byte, diag.Diagnostics)
 }
@@ -86,6 +129,9 @@ func (m *managed) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest
 	config := attrs(ctx, req.Config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	if m.def.Create.Idempotent {
+		m.checkReplacementKey(ctx, old, next, req, resp)
 	}
 	// Terraform can mark omitted children unknown. Use the configured
 	// projection on writes and retain observed defaults when it still matches.
@@ -132,7 +178,7 @@ func (m *managed) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest
 		if !old["idempotency_key"].Equal(next["idempotency_key"]) {
 			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("idempotency_key"))
 		} else if len(resp.RequiresReplace) > 0 {
-			resp.Diagnostics.AddAttributeError(path.Root("idempotency_key"), "New creation key required", "Choose a fresh key for a replacement. Reusing the previous key would replay the old creation.")
+			resp.Diagnostics.AddAttributeError(path.Root("idempotency_key"), "New creation key required", staleKey)
 		}
 	}
 }
@@ -150,6 +196,12 @@ func (m *managed) Create(ctx context.Context, req resource.CreateRequest, resp *
 	key := rand.Text()
 	if m.def.Create.Idempotent {
 		key = planned["idempotency_key"].(types.String).ValueString()
+		if c, ok := m.creation(planned); ok {
+			if _, deleted := deletedKeys.Load(c); deleted {
+				resp.Diagnostics.AddAttributeError(path.Root("idempotency_key"), "New creation key required", staleKey)
+				return
+			}
+		}
 	}
 	saveInputs := func() {
 		if m.def.Create.Idempotent {
@@ -319,6 +371,9 @@ func (m *managed) Delete(ctx context.Context, req resource.DeleteRequest, resp *
 	for {
 		_, err := m.api.Read(ctx, m.def, id, values)
 		if remote.Missing(err) {
+			if c, ok := m.creation(old); ok {
+				deletedKeys.Store(c, true)
+			}
 			return
 		}
 		if err != nil {

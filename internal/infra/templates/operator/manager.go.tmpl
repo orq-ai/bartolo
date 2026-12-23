@@ -61,17 +61,14 @@ func run() error {
 		if !mgr.GetCache().WaitForCacheSync(ctx) {
 			return errors.New("waiting for cache synchronization")
 		}
+		if needsCredentials() {
+			if err := api.CheckCredentials(); err != nil {
+				return err
+			}
+		}
 		for _, r := range definition.Resources {
 			if !r.Managed() {
 				continue
-			}
-			for _, action := range []remote.Action{r.Create, r.Read, r.Update, r.Delete} {
-				if action.Header != "" && !action.OptionalAuth {
-					if err := api.CheckCredentials(); err != nil {
-						return err
-					}
-					break
-				}
 			}
 			list := &unstructured.UnstructuredList{}
 			list.SetGroupVersionKind(schema.GroupVersionKind{Group: group, Version: version, Kind: r.Kind + "List"})
@@ -97,6 +94,20 @@ func run() error {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+func needsCredentials() bool {
+	for _, r := range definition.Resources {
+		if !r.Managed() {
+			continue
+		}
+		for _, action := range []remote.Action{r.Create, r.Read, r.Update, r.Delete} {
+			if action.Header != "" && !action.OptionalAuth {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func resourceObject(kind string) *unstructured.Unstructured {

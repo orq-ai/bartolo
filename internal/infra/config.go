@@ -106,7 +106,7 @@ func (c Config) Check() error {
 				return fmt.Errorf("invalid operator.version %q", o.Version)
 			}
 			if o.Image != "" && (len(o.Image) > 512 || !operatorImage.MatchString(o.Image)) {
-				return fmt.Errorf("operator.image must include a tag or sha256 digest")
+				return fmt.Errorf("operator.image must be a valid image reference with a tag or sha256 digest")
 			}
 			if o.ResyncSeconds < 0 || o.ResyncSeconds > 86400 {
 				return fmt.Errorf("operator.resync_seconds must be between 0 and 86400")

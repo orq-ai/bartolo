@@ -113,7 +113,11 @@ no such guarantee.
   creation. Use 1–255 visible ASCII characters without commas. Recover
   with the same credentials, key and input. Rotate the key when replacing
   or recreating a deliberately deleted object. Never use a fresh timestamp
-  or a new UUID on each plan.
+  or a new UUID on each plan. The provider refuses to reuse the known key when a
+  configuration change or `-replace` plans a replacement. For a tainted
+  resource the check runs during apply, after the old object is deleted. It
+  cannot check a resource imported without `idempotency_key`, or a tainted one
+  with `create_before_destroy`. Rotate the key yourself in those cases.
 - Without this guarantee a lost response leaves a blocked state entry.
   Verify the object using the API or audit log. Back up state, remove the
   blocked entry with `terraform state rm` and import the verified ID. Reapply
@@ -130,10 +134,18 @@ no such guarantee.
   managed nullable field still sends a clear request.
 - The operator persists `status.requestId` before POST. An interrupted create
   reuses that ID only with a replay contract. Otherwise `CreateUnknown` blocks
-  retries. Check for an orphan and clean it up before choosing `Retain`.
-  A definite quota or validation rejection records `CreateRejected`, so
+  retries until you check the API. If the object exists, set the annotation
+  `<group>/adopt` to `<status.requestId>:<ID>`. The operator reads that ID and
+  takes ownership. If no object exists and the request can no longer arrive,
+  set `<group>/confirm-absent` to `<status.requestId>` to allow a new create.
+  Both also release a blocked deletion. An annotation for an older request
+  has no effect.
+- A definite quota or validation rejection records `CreateRejected`, so
   deleting the custom resource can release the finalizer. After fixing the
   underlying problem, change the spec or the `<group>/retry` annotation.
+  Missing credentials and HTTP 401 or 403 responses keep retrying with backoff,
+  so a rotated credential recovers without editing each resource. The exception
+  is a 401 or 403 while replaying a create, which records `CreateUnknown`.
 
 ## Deployment boundaries
 
@@ -155,7 +167,9 @@ no such guarantee.
   `127.0.0.1:8080` by default. Override `METRICS_ADDRESS` or set it to `0`
   to disable it. Restrict access when binding to a network interface.
 - `Delete` waits for an external 404. `DeletionBlocked` needs manual
-  verification before `Retain`.
+  verification. Use the `adopt` or `confirm-absent` annotation, or `Retain`
+  to leave any remote object in place.
+- The operator honors `Retry-After` up to one hour.
 - Verify API semantics on staging before production. Long-running operations
   requiring a separate job endpoint, non-JSON writes, custom authentication,
   API-specific state transitions, publication and data migrations need

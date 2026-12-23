@@ -21,6 +21,7 @@ import (
 
 	"example.com/shelf-operator/internal/remote"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -382,6 +383,227 @@ func TestResumeAfterInterruption(t *testing.T) {
 				if calls.Load() != tc.calls {
 					t.Fatal("retried a blocked create")
 				}
+			}
+		})
+	}
+}
+
+// fixture runs one custom resource against a stub API without a control plane.
+type fixture struct {
+	*controller
+	t   *testing.T
+	obj *unstructured.Unstructured
+}
+
+func newFixture(t *testing.T, api http.HandlerFunc, status map[string]any, edit func(*unstructured.Unstructured)) *fixture {
+	t.Helper()
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	remoteAPI, err := remote.NewClient(srv.URL, "", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := resourceObject("Book")
+	obj.SetName("fixture")
+	obj.SetNamespace("default")
+	obj.SetGeneration(1)
+	obj.SetFinalizers([]string{finalizer})
+	obj.Object["spec"] = map[string]any{"parameters": map[string]any{"title": "book"}}
+	status["observedGeneration"] = int64(1)
+	obj.Object["status"] = status
+	if edit != nil {
+		edit(obj)
+	}
+	k := fake.NewClientBuilder().WithStatusSubresource(obj).WithObjects(obj).Build()
+	return &fixture{&controller{Client: k, api: remoteAPI, def: definition.Resources[0], interval: time.Minute}, t, obj}
+}
+
+func (f *fixture) reconcile() ctrl.Result {
+	f.t.Helper()
+	key := client.ObjectKeyFromObject(f.obj)
+	result, err := f.Reconcile(f.t.Context(), ctrl.Request{NamespacedName: key})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.Get(f.t.Context(), key, f.obj); client.IgnoreNotFound(err) != nil {
+		f.t.Fatal(err)
+	} else if err != nil {
+		f.obj = nil
+	}
+	return result
+}
+
+func (f *fixture) status(name string) string {
+	value, _, _ := unstructured.NestedString(f.obj.Object, "status", name)
+	return value
+}
+
+func (f *fixture) expect(reason, id string) {
+	f.t.Helper()
+	if priorReason(f.obj) != reason || f.status("id") != id {
+		f.t.Fatalf("reason=%s id=%q, expected %s %q", priorReason(f.obj), f.status("id"), reason, id)
+	}
+}
+
+// elapse skips the persisted backoff.
+func (f *fixture) elapse() {
+	f.t.Helper()
+	if f.status("retryAt") == "" {
+		f.t.Fatal("missing durable retryAt")
+	}
+	unstructured.RemoveNestedField(f.obj.Object, "status", "retryAt")
+	if err := f.Status().Update(f.t.Context(), f.obj); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func conditions(reason string) []any {
+	return []any{map[string]any{"type": "Ready", "status": "False", "reason": reason}}
+}
+
+func TestCredentialRotationResumes(t *testing.T) {
+	for _, code := range []int32{401, 403} {
+		for _, tc := range []struct{ name, id, method, blocked, recovered string }{
+			{"create", "", "POST", "CreateFailed", "Created"},
+			{"read", "original", "GET", "ReadFailed", "Synced"},
+			{"update", "original", "PATCH", "UpdateFailed", "Updated"},
+			{"delete", "original", "DELETE", "DeleteFailed", ""},
+		} {
+			t.Run(fmt.Sprint(tc.name, code), func(t *testing.T) {
+				var expired atomic.Bool
+				expired.Store(true)
+				var calls atomic.Int32
+				title := "book"
+				if tc.method == "PATCH" {
+					title = "drifted"
+				}
+				var deleted atomic.Bool
+				f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == tc.method && expired.Load() {
+						calls.Add(1)
+						w.WriteHeader(int(code))
+						return
+					}
+					if r.Method == "DELETE" {
+						deleted.Store(true)
+					}
+					if deleted.Load() {
+						http.NotFound(w, r)
+						return
+					}
+					fmt.Fprintf(w, `{"id":"original","title":%q}`, title)
+				}, map[string]any{"id": tc.id, "conditions": conditions("Synced")}, func(obj *unstructured.Unstructured) {
+					if tc.method == "DELETE" {
+						now := metav1.Now()
+						obj.SetDeletionTimestamp(&now)
+					}
+				})
+				if result := f.reconcile(); result.RequeueAfter <= 0 {
+					t.Fatal("no retry scheduled")
+				}
+				f.expect(tc.blocked, tc.id)
+				if f.status("requestId") != "" {
+					t.Error("an unauthorized create kept a request ID")
+				}
+				f.reconcile()
+				if calls.Load() != 1 {
+					t.Fatalf("%d calls ignored the backoff", calls.Load())
+				}
+				expired.Store(false)
+				f.elapse()
+				f.reconcile()
+				if tc.recovered == "" {
+					if f.obj != nil {
+						t.Fatal("deletion did not finish")
+					}
+					return
+				}
+				f.expect(tc.recovered, "original")
+			})
+		}
+	}
+}
+
+func TestRetryAfterIsBounded(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "2147483647")
+		w.WriteHeader(503)
+	}, map[string]any{"id": "original", "conditions": conditions("Synced")}, nil)
+	const limit = maxRetryDelay + 2*time.Second
+	if result := f.reconcile(); result.RequeueAfter < time.Minute || result.RequeueAfter > limit {
+		t.Fatalf("requeue after %v", result.RequeueAfter)
+	}
+	until, err := time.Parse(time.RFC3339Nano, f.status("retryAt"))
+	if err != nil || time.Until(until) > limit {
+		t.Fatalf("retryAt=%v, error=%v", until, err)
+	}
+}
+
+func TestResolveUnknownCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name, annotation, value string
+		deleting                bool
+		reasons                 []string
+		id                      string
+		posts                   int32
+	}{
+		{"adopt", "adopt", "pending:original", false, []string{"Adopted", "Synced"}, "original", 0},
+		{"adopt missing object", "adopt", "pending:other", false, []string{"CreateUnknown", "CreateUnknown"}, "", 0},
+		{"adopt for another request", "adopt", "previous:original", false, []string{"CreateUnknown"}, "", 0},
+		{"confirm absent", "confirm-absent", "pending", false, []string{"CreateCleared", "Created"}, "original", 1},
+		{"confirm another request", "confirm-absent", "previous", false, []string{"CreateUnknown"}, "", 0},
+		{"adopt then delete", "adopt", "pending:original", true, []string{"Adopted", ""}, "", 0},
+		{"confirm absent then delete", "confirm-absent", "pending", true, []string{"CreateCleared", ""}, "", 0},
+		{"adopt missing object then delete", "adopt", "pending:other", true, []string{"DeletionBlocked", "DeletionBlocked"}, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts, missing atomic.Int32
+			var deleted atomic.Bool
+			f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == "POST":
+					posts.Add(1)
+					if r.Header.Get("Idempotency-Key") == "pending" {
+						t.Error("reused the cleared key")
+					}
+				case r.Method == "DELETE":
+					deleted.Store(true)
+					w.WriteHeader(204)
+					return
+				case r.URL.Path != "/books/original" || deleted.Load():
+					missing.Add(1)
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, `{"id":"original","title":"book"}`)
+			}, map[string]any{"requestId": "pending", "conditions": conditions("CreateUnknown")}, func(obj *unstructured.Unstructured) {
+				obj.SetAnnotations(map[string]string{group + "/" + tc.annotation: tc.value})
+				if tc.deleting {
+					now := metav1.Now()
+					obj.SetDeletionTimestamp(&now)
+				}
+			})
+			for _, reason := range tc.reasons {
+				f.reconcile()
+				if reason == "" {
+					if f.obj != nil {
+						t.Fatalf("finalizer kept with reason %s", priorReason(f.obj))
+					}
+					if tc.annotation == "adopt" && !deleted.Load() {
+						t.Error("the adopted object was orphaned")
+					}
+					return
+				}
+				if priorReason(f.obj) != reason {
+					t.Fatalf("reason=%s, expected %s", priorReason(f.obj), reason)
+				}
+			}
+			f.expect(tc.reasons[len(tc.reasons)-1], tc.id)
+			if posts.Load() != tc.posts || missing.Load() > 1 {
+				t.Fatalf("posts=%d, lookups of a missing object=%d", posts.Load(), missing.Load())
+			}
+			if pending := f.status("requestId") == "pending"; pending != (tc.id == "") {
+				t.Fatalf("requestId=%q", f.status("requestId"))
 			}
 		})
 	}
