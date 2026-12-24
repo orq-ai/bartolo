@@ -9,25 +9,29 @@ import (
 func SURFACESchema(r remote.Resource) schema.Schema {
 	const lookupOnly = LOOKUP
 	attrs := map[string]schema.Attribute{"id": schema.StringAttribute{Required: lookupOnly, Computed: !lookupOnly, Description: "External resource identifier."}}
+	if !lookupOnly && r.Create.Idempotent {
+		attrs["idempotency_key"] = schema.StringAttribute{Required: true, Description: "Unique token for this resource creation. Keep stable across retries and choose a new token for each replacement."}
+	}
 	for _, f := range r.Fields {
 		if lookupOnly && !f.Output && !f.Parent {
 			continue
 		}
 		input := f.Parent || f.Input && !lookupOnly
-		attrs[f.Name] = SURFACEAttribute(f.Shape, input, f.Required && input, f.Sensitive, f.Description)
+		attrs[f.Name] = SURFACEAttribute(f.Shape, input, f.Required && input, !input || !lookupOnly && serverDefault(r, f), !lookupOnly && hasNestedDefaults(f), f.Sensitive, f.Description)
 	}
 	return schema.Schema{Description: "API " + r.Name + " by ID.", Attributes: attrs}
 }
 
-func SURFACEChildren(s remote.Shape, input bool) map[string]schema.Attribute {
+func SURFACEChildren(s remote.Shape, input, defaults bool) map[string]schema.Attribute {
 	attrs := map[string]schema.Attribute{}
 	for wire, key := range s.Names {
-		attrs[key] = SURFACEAttribute(s.Properties[wire], input, input && slices.Contains(s.Required, wire), false, "")
+		required := input && slices.Contains(s.Required, wire)
+		attrs[key] = SURFACEAttribute(s.Properties[wire], input, required, !input || defaults && !required, defaults, false, "")
 	}
 	return attrs
 }
 
-func SURFACEAttribute(s remote.Shape, input, required, secret bool, description string) schema.Attribute {
+func SURFACEAttribute(s remote.Shape, input, required, computed, defaults, secret bool, description string) schema.Attribute {
 	switch s.Kind {
 	case "integer":
 		return schema.Int64Attribute{COMMON}
@@ -37,16 +41,16 @@ func SURFACEAttribute(s remote.Shape, input, required, secret bool, description 
 		return schema.BoolAttribute{COMMON}
 	case "object":
 		if len(s.Names) > 0 {
-			return schema.SingleNestedAttribute{COMMON, Attributes: SURFACEChildren(s, input)}
+			return schema.SingleNestedAttribute{COMMON, Attributes: SURFACEChildren(s, input, defaults)}
 		}
 	case "array":
 		if len(s.Items.Names) > 0 {
-			return schema.ListNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input)}}
+			return schema.ListNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input, defaults)}}
 		}
 		return schema.ListAttribute{COMMON, ElementType: tfType(*s.Items)}
 	case "map":
 		if len(s.Items.Names) > 0 {
-			return schema.MapNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input)}}
+			return schema.MapNestedAttribute{COMMON, NestedObject: schema.NestedAttributeObject{Attributes: SURFACEChildren(*s.Items, input, defaults)}}
 		}
 		return schema.MapAttribute{COMMON, ElementType: tfType(*s.Items)}
 	}

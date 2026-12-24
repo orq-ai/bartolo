@@ -29,7 +29,7 @@ type Resource struct {
 
 type Action struct {
 	Method, Path, MediaType, Header, Prefix string
-	OptionalAuth                            bool
+	OptionalAuth, Idempotent                bool
 }
 
 type Field struct {
