@@ -335,8 +335,8 @@ func TestMCPEndToEnd(t *testing.T) {
 
 		sc, ok := res.StructuredContent.(map[string]any)
 		require.True(t, ok, "structuredContent should carry the error payload, got %T", res.StructuredContent)
-		// JSON numbers decode as float64.
-		assert.EqualValues(t, 422, sc["status"], "structured error should carry the upstream status")
+		// The client decodes structured numbers as json.Number.
+		assert.Equal(t, json.Number("422"), sc["status"], "structured error should carry the upstream status")
 	})
 
 	t.Run("CustomToolAndPatchedGeneratedTool", func(t *testing.T) {
