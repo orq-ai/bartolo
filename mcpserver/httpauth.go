@@ -130,9 +130,7 @@ func bearerToken(authorization string) string {
 	return fields[1]
 }
 
-// resourceMetadataURL derives the RFC 9728 metadata URL for the resource server
-// from the canonical resource URI (audience). It always points at the well-known
-// path this server serves the metadata from.
+// resourceMetadataURL is the origin-level URL retained for legacy clients.
 func resourceMetadataURL(audience string) string {
 	if u, err := url.Parse(audience); err == nil && u.Host != "" {
 		return u.Scheme + "://" + u.Host + resourceMetadataPath
@@ -234,22 +232,31 @@ func protectedResourceMetadata(cfg oauthConfig, jwksURL string) *oauthex.Protect
 	}
 }
 
-// newOAuthMiddleware wires an OAuth 2.1 resource server: it resolves the JWKS,
-// builds a JWT verifier, and returns go-sdk bearer middleware plus the RFC 9728
-// metadata document to serve at resourceMetadataPath.
-func newOAuthMiddleware(ctx context.Context, cfg oauthConfig) (func(http.Handler) http.Handler, *oauthex.ProtectedResourceMetadata, error) {
+// Both routes share one key set and refresh loop. Each verifier only accepts
+// the audience advertised in that route's metadata.
+func newOAuthProvider(ctx context.Context, cfg oauthConfig) (*oauthProvider, error) {
 	jwksURL, err := resolveJWKSURL(ctx, cfg.issuer, cfg.jwksURL)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	kf, err := keyfunc.NewDefaultCtx(ctx, []string{jwksURL})
 	if err != nil {
-		return nil, nil, fmt.Errorf("initialize JWKS from %s: %w", jwksURL, err)
+		return nil, fmt.Errorf("initialize JWKS from %s: %w", jwksURL, err)
 	}
-	verifier := newJWTVerifier(kf, cfg.issuer, cfg.audience)
-	mw := auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{
-		ResourceMetadataURL: resourceMetadataURL(cfg.audience),
-		Scopes:              cfg.scopes,
-	})
-	return mw, protectedResourceMetadata(cfg, jwksURL), nil
+	return &oauthProvider{
+		primary:    cfg.audience,
+		legacyRoot: true,
+		bind: func(resource OAuthResource) OAuthHandlers {
+			route := cfg
+			route.audience = resource.URL
+			verifier := newJWTVerifier(kf, route.issuer, route.audience)
+			return OAuthHandlers{
+				Authenticate: auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{
+					ResourceMetadataURL: resource.MetadataURL,
+					Scopes:              route.scopes,
+				}),
+				Metadata: auth.ProtectedResourceMetadataHandler(protectedResourceMetadata(route, jwksURL)),
+			}
+		},
+	}, nil
 }
