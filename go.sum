@@ -39,8 +39,8 @@ github.com/go-openapi/testify/v2 v2.4.0 h1:8nsPrHVCWkQ4p8h1EsRVymA2XABB4OT40gcvA
 github.com/go-openapi/testify/v2 v2.4.0/go.mod h1:HCPmvFFnheKK2BuwSA0TbbdxJ3I16pjwMkYkP4Ywn54=
 github.com/go-quickjs/go-intl v0.11.0 h1:hp5nZFeAC9P7J0cfYZTGxrYcj1jq80N/vAdfVTUFuf0=
 github.com/go-quickjs/go-intl v0.11.0/go.mod h1:pvD6WrMrfeqNV58e+GuQN8ss9k8NZvHJ9YVkAQeuSHw=
-github.com/go-quickjs/go-quickjs v0.48.0 h1:/YQiP+1SbEjQ49ZVtyLr+Ak9dFWQ8Sr9LqvpP28eWTA=
-github.com/go-quickjs/go-quickjs v0.48.0/go.mod h1:p6lsSiR1wt+gI4tsikVU4coMCOVRFMH1v9v2xbVqHqs=
+github.com/go-quickjs/go-quickjs v0.49.0 h1:5tK7LnwBDOjDdu/Mmny/eFOubrDFhUgpe2ycdJnfLGc=
+github.com/go-quickjs/go-quickjs v0.49.0/go.mod h1:p6lsSiR1wt+gI4tsikVU4coMCOVRFMH1v9v2xbVqHqs=
 github.com/go-viper/mapstructure/v2 v2.4.0 h1:EBsztssimR/CONLSZZ04E8qAkxNYq4Qp9LvH92wZUgs=
 github.com/go-viper/mapstructure/v2 v2.4.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
 github.com/golang-jwt/jwt/v5 v5.4.0 h1:jJN4zDEjOuLrf58D7fEGYMrWDiGczMt+IavHmCc8lvM=

@@ -9,7 +9,7 @@ require (
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/alecthomas/chroma v0.10.0
 	github.com/getkin/kin-openapi v0.154.0
-	github.com/go-quickjs/go-quickjs v0.48.0
+	github.com/go-quickjs/go-quickjs v0.49.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/jsonschema-go v0.4.4
 	github.com/jmespath/go-jmespath v0.4.0
