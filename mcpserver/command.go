@@ -44,6 +44,7 @@ type config struct {
 	routes              []httpRoute
 	resources           []resourceDefinition
 	httpMiddleware      []func(http.Handler) http.Handler
+	forwardOAuth        *oauthProvider
 	receivingMiddleware []mcp.Middleware
 
 	settings settings
@@ -191,6 +192,7 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 			}
 			opts.routes = runtime.routes
 			opts.middleware = runtime.httpMiddleware
+			opts.forwardOAuth = runtime.forwardOAuth
 			if opts.authMode != authModeNone {
 				info.cacheScope = "private"
 			}

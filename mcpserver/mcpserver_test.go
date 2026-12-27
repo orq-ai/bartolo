@@ -208,8 +208,8 @@ func TestHTTPErrorMappedToStructuredContent(t *testing.T) {
 	if !ok {
 		t.Fatalf("StructuredContent type = %T", res.StructuredContent)
 	}
-	// JSON round-trips numbers as float64.
-	if status, _ := sc["status"].(float64); status != 404 {
+	// The client decodes structured numbers as json.Number.
+	if sc["status"] != json.Number("404") {
 		t.Errorf("status = %v, want 404", sc["status"])
 	}
 	body, ok := sc["body"].(map[string]any)

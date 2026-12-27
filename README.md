@@ -189,10 +189,14 @@ Inbound auth for HTTP is selected with `--http-auth`:
 
 - `none` (default) — allowed only on a loopback address unless `--http-insecure` is set.
 - `bearer` — a static token read from the `<PREFIX>_MCP_TOKEN` env var, compared in constant time.
-- `oauth` — an OAuth 2.1 resource server that validates JWTs against the authorization server's JWKS (`--http-oauth-issuer`, `--http-oauth-audience`, and optional `--http-oauth-jwks`/`--http-oauth-scopes`) and serves RFC 9728 protected-resource metadata at `/.well-known/oauth-protected-resource`.
+- `oauth` — an OAuth 2.1 resource server that validates JWTs against the authorization server's JWKS (`--http-oauth-issuer`, `--http-oauth-audience`, and optional `--http-oauth-jwks`/`--http-oauth-scopes`).
 - `forward` — for a hosted server that fronts its own API. Every request must carry the caller's API key (`Authorization: Bearer <key>`), and each tool call reaches the API with that key instead of the server's configured credentials, so the API applies the caller's own permissions, workspace scoping, and rate limits. The server needs no API credential of its own. Use it only when the inbound token is a credential for the upstream API itself, never for tokens issued to the MCP server.
 
 Except under `forward`, the inbound HTTP credential only authorizes the request; it is never forwarded to the upstream API.
+
+For OAuth in dual mode, set the audience to the full public primary URL. Register both endpoint URLs with your authorization server. For example, `https://api.example.com/mcp` and `https://api.example.com/mcp/code` each have their own audience, bearer challenge and RFC 9728 metadata at `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource/mcp/code`. A custom `--code-mode-endpoint` replaces the second path. The built-in JWT handler also serves the primary metadata at the origin-level URL for existing clients.
+
+Hosted servers that exchange MCP OAuth tokens for API keys can use `mcpserver.ForwardOAuth` with `--http-auth forward`. Its callback receives each active endpoint's public resource and metadata URLs at startup. Bind the token exchange and any credential cache to that resource.
 
 `GET /healthz` and `GET /readyz` answer `200 ok` without auth, for load balancers and orchestrator probes.
 
