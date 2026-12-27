@@ -909,6 +909,8 @@ func TestDefaultFormatterToonOutput(t *testing.T) {
 			"data[2]{id,name}:\n  a,one\n  b,two\nhas_more: false\n"},
 		{"nested objects", `{"rows":[{"id":1,"owner":{"id":"x","ok":true}},{"id":2,"owner":{"id":"y","ok":false}}]}`,
 			"rows[2]{id,owner{id,ok}}:\n  1,x,true\n  2,y,false\n"},
+		{"map of alike objects", `{"usage":{"eu":{"calls":1,"cost":0.5},"us":{"calls":2,"cost":3}}}`,
+			"usage[2:]{calls,cost}:\n  eu: 1,0.5\n  us: 2,3\n"},
 		{"array in a list item", `{"items":[{"rows":[{"a":1},{"a":2}],"z":1}]}`,
 			"items[1]:\n  - rows[2]{a}:\n      1\n      2\n    z: 1\n"},
 		{"empty values", `{"list":[],"object":{},"text":"","none":null}`,
