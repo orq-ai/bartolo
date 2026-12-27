@@ -23,6 +23,7 @@
       "id": "_id"
     },
     "identity": {
+      "plural": "identities",
       "create": "CreateIdentity",
       "read": "RetrieveIdentity",
       "update": "UpdateIdentity",

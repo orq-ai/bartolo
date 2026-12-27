@@ -36,7 +36,7 @@ func infraRun(t *testing.T, dir string, env []string, status int, cmd string, ar
 	return string(data)
 }
 
-func infraModule(t *testing.T, target string) string {
+func infraModule(t *testing.T, target string, edits ...string) string {
 	t.Helper()
 	spec, err := filepath.Abs("website/public/managed.yaml")
 	if err != nil {
@@ -44,6 +44,16 @@ func infraModule(t *testing.T, target string) string {
 	}
 	dir := filepath.Join(t.TempDir(), target)
 	cfg := &ProjectConfig{AppName: "shelf", Config: infra.Config{}}
+	if len(edits) > 0 {
+		data, err := os.ReadFile(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec = filepath.Join(filepath.Dir(dir), "managed.yaml")
+		if err := os.WriteFile(spec, []byte(strings.NewReplacer(edits...).Replace(string(data))), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if target == targetOperator {
 		cfg.Operator = &infra.Operator{Output: dir, ResyncSeconds: 1}
 	} else {
@@ -69,7 +79,7 @@ func TestOperatorLifecycle(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("set KUBEBUILDER_ASSETS with setup-envtest")
 	}
-	dir := infraModule(t, targetOperator)
+	dir := infraModule(t, targetOperator, "create: createBook", "create: createBook\n    idempotent_create: true")
 	b, err := os.ReadFile("testdata/infra/operator_test.go")
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +106,7 @@ func TestProviderLifecycle(t *testing.T) {
 	run("mod", "tidy")
 	run("vet", "./...")
 	run("build", "-o", "terraform-provider-shelf", ".")
+	t.Run("recovery", func(t *testing.T) { testProviderRecovery(t, dir) })
 	for _, bin := range []string{"terraform", "tofu"} {
 		t.Run(bin, func(t *testing.T) {
 			var mu sync.Mutex
