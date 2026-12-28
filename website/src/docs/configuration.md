@@ -169,12 +169,13 @@ Use the [managed Shelf schema](/managed.yaml) in a fresh directory. It already c
     "version": "v1alpha1",
     "module": "example.com/shelf-operator",
     "output": "operator",
-    "resync_seconds": 60
+    "resync_seconds": 60,
+    "image": "registry.example.com/shelf/operator:v1.0.0"
   }
 }
 ```
 
-The provider address ends with the provider name. Change the namespace and module before distributing it. The operator group defaults to `<app>.example.com`. Choose a domain you control. A positive `resync_seconds` sets the drift check interval up to 86,400 seconds. Zero uses the 60-second default. Keep all output directories separate.
+The provider address ends with the provider name. Change the namespace and module before distributing it. The operator group defaults to `<app>.example.com`. Choose a domain you control. A positive `resync_seconds` sets the drift check interval up to 86,400 seconds. Zero uses the 60-second default. Set `image` to a registry reference with an explicit tag or sha256 digest. The local development image is the default. Keep all output directories separate.
 
 ## Resource mappings
 
@@ -203,6 +204,7 @@ Set `x-bartolo-resources` in OpenAPI or add a top-level `resources` block to `.b
 | `update` | Optional PATCH or PUT operation ID. Fields absent from the update body require replacement. |
 | `id` | String or integer field in the read and create responses. Defaults to `id`. A natural key such as `key` must remain stable. |
 | `id_param` | Resource ID parameter in the GET path. Defaults to the last path parameter. Other path parameters identify parents. |
+| `idempotent_create` | Defaults to `false`. Enable only if replaying the same POST with the same `Idempotency-Key` returns one stable ID. A keyed provider requires `idempotency_key` on the resource. |
 | `response_path` | Dot-separated path to the resource object in both create and read responses, such as `data.book`. |
 | `replace` | Input field names whose changes require replacement. |
 | `input_only` | Inputs with no comparable response, such as a model name that GET expands to an object. Drift cannot be detected for those values. |
@@ -210,7 +212,7 @@ Set `x-bartolo-resources` in OpenAPI or add a top-level `resources` block to `.b
 | `ignore` | Omit optional fields. Required inputs cannot be omitted. |
 | `kind`, `plural` | Kubernetes names. Defaults use the resource key in PascalCase and the lowercased kind followed by `s`. |
 
-If POST and GET both return `{"identity":{"_id":"42","display_name":"Ada"}}`, set `"response_path": "identity"` and `"id": "_id"` in the resource mapping. For an object returned directly, omit `response_path`.
+If POST and GET both return `{"identity":{"_id":"42","display_name":"Ada"}}`, set `"response_path": "identity"` and `"id": "_id"` in the resource mapping. Omit `response_path` for a flat object. Bartolo also recognizes a single required wrapper named after the resource when it contains the mapped ID. For `identity` resources use `"plural": "identities"` before installing the CRD.
 
 Use the API's wire names in the field lists. Parent path parameters must match across operations. The create path omits only the resource ID. Both targets use JSON objects, bearer tokens or API keys in headers. Required query parameters, recursive shapes and multi-step workflows need custom code.
 

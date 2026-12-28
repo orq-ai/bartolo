@@ -95,7 +95,21 @@ Confirm the proposed change to create a book in the in-memory server. The output
 
 Use `terraform import shelf_book.reading 42` in a **fresh state** to adopt the sample book with ID 42 instead of creating one. Align the configuration with its existing values before applying. For nested resources, join parent IDs in path order and the resource ID with `/`. URL-escape each segment separately.
 
-A refresh reads the remote state. A missing resource returns a new create plan. When finished with your local test, review `terraform destroy` to remove the test book and run `unset TF_CLI_CONFIG_FILE`. Destroying an imported resource deletes the remote object too.
+If the API omits an input from its response, include the non-sensitive value as a URL-encoded import option. For example, `terraform import orq_prompt.sample '42?path=%2F'` sets the root path. For a keyed resource, append `&idempotency_key=prompt-42-v1`. Pass strings directly. Encode other types as JSON first, including unions such as `model=%22provider%2Fmodel%22`. Never include secrets in import commands.
+
+Run `terraform plan -detailed-exitcode` and check for exit code 0. Readable server defaults on non-nullable PATCH fields remain unmanaged until you configure them. If you set only `details.page_count`, an API default for `details.illustrated` won’t cause an update. Import also leaves empty lists and maps unmanaged on optional, nullable PATCH fields. Removing a collection you configured still clears it when the API allows null.
+
+A refresh checks a missing resource several times before proposing another create. When finished with your local test, review `terraform destroy` to remove the test book and run `unset TF_CLI_CONFIG_FILE`. Destroying an imported resource deletes the remote object too.
+
+## Recover a create
+
+Only set `idempotent_create` in [the mapping](/docs/configuration/#resource-mappings) after verifying the API replays a create by key. Try two simultaneous requests in a disposable project and check that both return the same ID. Changing the body with the same key should produce a conflict.
+
+With that setting enabled, add a stable `idempotency_key` to each HCL resource. Use 1–255 printable ASCII characters without spaces or commas. Keep the same key, credentials and inputs when recovering from a timeout. Use a fresh key for a replacement or recreation after deletion. Keys are visible in state.
+
+The provider rejects a reused key when a changed input or `-replace` plans a replacement. Terraform does not tell the provider about a tainted resource, so that check runs during apply, after the old object is deleted. Choose a fresh key and apply again. The provider cannot check a resource imported without `idempotency_key`, or a tainted one with `create_before_destroy`. Change the key yourself before replacing those.
+
+Without a replay guarantee, the provider blocks a second create after an uncertain result. Verify the remote ID through the API or audit log. Back up state, remove the blocked entry with `terraform state rm` and import that ID. Apply without importing only if the remote object is confirmed absent. When the API returned an ID but the first read failed, run a refresh plan. The provider keeps the ID and waits for verification.
 
 ## Ship your own provider
 

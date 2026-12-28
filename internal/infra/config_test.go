@@ -44,6 +44,11 @@ func TestContracts(t *testing.T) {
 		{"missing id path", with("id_param: key"), both, "id_param"},
 		{"unreadable id", with("id: missing"), both, "readable string or integer"},
 		{"bad id type", change("id: { type: string, readOnly: true }", "id: { type: boolean, readOnly: true }"), both, "readable string or integer"},
+		{"unsafe image", base, Config{Operator: &Operator{Image: "acme/controller:tag\nprivileged: true"}}, "operator.image"},
+		{"missing image tag", base, Config{Operator: &Operator{Image: "registry.example.org/controllers/manager"}}, "operator.image"},
+		{"pinned image", base, Config{Operator: &Operator{Image: "registry.example.org/controllers/manager@sha256:" + strings.Repeat("a", 64)}}, ""},
+		{"key without create", strings.Replace(dataSource, "read: getBook", "read: getBook\n    idempotent_create: true", 1), Config{Terraform: &Terraform{}}, "idempotent_create"},
+		{"required resource envelope", change("      description: A book\n      content:\n        application/json:\n          schema: { $ref: \"#/components/schemas/Book\" }", "      description: A book\n      content:\n        application/json:\n          schema: {type: object, required: [book], properties: {book: { $ref: \"#/components/schemas/Book\" }}}"), both, ""},
 		{"bad envelope", with("response_path: data.book"), both, "response_path"},
 		{"typo in fields", with("replace: [edtion]"), both, "unknown replace"},
 		{"typo in sensitive", with("sensitive: [tokne]"), both, "unknown sensitive"},
@@ -83,6 +88,9 @@ func TestContracts(t *testing.T) {
 				if len(result[0].Files["docs/data-sources/book.md"]) == 0 {
 					t.Error("missing data source")
 				}
+			}
+			if tc.name == "pinned image" && !bytes.Contains(result[0].Files["deploy/controller.yaml"], []byte(tc.cfg.Operator.Image)) {
+				t.Fatal("configured image was not rendered")
 			}
 			if tc.name == "read only nested field" && bytes.Contains(result[1].Files["deploy/crds.yaml"], []byte("generated:")) {
 				t.Fatal("exposed a nested read-only field")

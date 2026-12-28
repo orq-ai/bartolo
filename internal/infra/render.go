@@ -109,7 +109,7 @@ func (m Module) render(d remote.Definition, settings string) error {
 			// The framework intentionally uses different concrete schema types for
 			// managed resources and data sources, with identical nested field rules.
 			for _, surface := range []string{"resource", "datasource"} {
-				specific := strings.NewReplacer("SURFACE", surface, "LOOKUP", strconv.FormatBool(surface == "datasource"), "COMMON", "Required:required, Optional:input&&!required, Computed:!input, Sensitive:secret, Description:description").Replace(src)
+				specific := strings.NewReplacer("SURFACE", surface, "LOOKUP", strconv.FormatBool(surface == "datasource"), "COMMON", "Required:required, Optional:input&&!required, Computed:computed, Sensitive:secret, Description:description").Replace(src)
 				if err := m.goFile(surface+"_schema.gen.go", specific); err != nil {
 					return err
 				}
@@ -154,6 +154,9 @@ func (m Module) tfDocs(d remote.Definition, address string) {
 				idKind = "required"
 			}
 			fmt.Fprintf(&b, "- `id` (%s) — External ID\n", idKind)
+			if !ds && r.Create.Idempotent {
+				b.WriteString("- `idempotency_key` (string, required) — Unique creation token. Keep it through retries. Rotate for replacements.\n")
+			}
 			for _, f := range r.Fields {
 				if ds && !f.Output && !f.Parent {
 					continue
@@ -174,7 +177,22 @@ func (m Module) tfDocs(d remote.Definition, address string) {
 				fmt.Fprintf(&b, "- `%s` (%s, %s)\n", f.Name, f.Shape.Kind, mode)
 			}
 			if !ds {
-				fmt.Fprintf(&b, "\n## Import\n\nURL-escape each segment.\n\n```sh\nterraform import %s_%s.example %s\n```\n", d.Name, r.Name, strings.Join(append(r.Parents(), "id"), "/"))
+				id := strings.Join(append(r.Parents(), "id"), "/")
+				b.WriteString("\n## Import\n\nURL-escape each segment.")
+				if r.Create.Idempotent {
+					b.WriteString(" Supply the original creation key if known.")
+					id = "'" + id + "?idempotency_key=original-key'"
+				}
+				var fields []string
+				for _, f := range r.Fields {
+					if f.Input && !f.Output && !f.Parent && !f.Sensitive {
+						fields = append(fields, "`"+f.Name+"`")
+					}
+				}
+				if len(fields) > 0 {
+					fmt.Fprintf(&b, " To restore inputs omitted by the API, add URL-encoded query parameters for %s. Pass strings directly and other values as JSON. Never put secrets in an import ID.", strings.Join(fields, ", "))
+				}
+				fmt.Fprintf(&b, "\n\n```sh\nterraform import %s_%s.example %s\n```\n", d.Name, r.Name, id)
 			}
 			m.Files["docs/"+kind+"/"+r.Name+".md"] = []byte(b.String())
 		}
