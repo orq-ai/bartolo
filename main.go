@@ -3240,7 +3240,7 @@ func summarizeRequestSchema(mediaType string, schema *openapi3.Schema) string {
 			fieldType = "value"
 		}
 
-		lines = append(lines, fmt.Sprintf("- `%s` (%s%s)", name, fieldType, required))
+		lines = append(lines, fmt.Sprintf("- `%s` (%s%s)%s", name, fieldType, required, betaSuffix(schema.Properties[name].Value.Extensions)))
 	}
 
 	if len(schema.Required) > 0 {
@@ -4158,6 +4158,9 @@ func buildREADMEExamples(api *OpenAPI) []*READMEExample {
 				command += " --help"
 				description = "Start with command help if the operation requires resource identifiers."
 			}
+			if strings.HasSuffix(op.Short, betaMarker) {
+				description += " This command is beta: it may change."
+			}
 			examples = append(examples, &READMEExample{
 				Title:       "Run a grouped command",
 				Command:     command,
@@ -4165,10 +4168,14 @@ func buildREADMEExamples(api *OpenAPI) []*READMEExample {
 			})
 		}
 	} else if op := pickREADMEOperation(api.CLIOperations()); op != nil {
+		description := "Use command help to see flags, required args, and request body expectations."
+		if strings.HasSuffix(op.Short, betaMarker) {
+			description += " This command is beta: it may change."
+		}
 		examples = append(examples, &READMEExample{
 			Title:       "Inspect an operation",
 			Command:     binary + " " + op.Use + " --help",
-			Description: "Use command help to see flags, required args, and request body expectations.",
+			Description: description,
 		})
 	}
 
