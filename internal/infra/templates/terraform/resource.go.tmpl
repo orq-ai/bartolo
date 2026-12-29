@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"MODULE/internal/remote"
@@ -14,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 type managed struct {
@@ -38,59 +41,246 @@ func (m *managed) Configure(_ context.Context, req resource.ConfigureRequest, re
 }
 
 func (m *managed) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	input(m.def, attrs(ctx, req.Config, &resp.Diagnostics), true, &resp.Diagnostics)
+	values := attrs(ctx, req.Config, &resp.Diagnostics)
+	input(m.def, values, true, &resp.Diagnostics)
+	if key, ok := values["idempotency_key"].(types.String); m.def.Create.Idempotent && ok && !key.IsUnknown() && !remote.ValidCreationKey(key.ValueString()) {
+		resp.Diagnostics.AddAttributeError(path.Root("idempotency_key"), "Invalid creation key", "Use 1–255 printable ASCII characters without spaces or commas.")
+	}
+}
+
+const unconfirmed = "The API may have committed the previous create. Verify the remote object manually, then remove this placeholder from state and import the confirmed ID. Only reapply without an import after verifying that no object exists."
+
+const staleKey = "Choose a fresh key for a replacement. Reusing the previous key would replay the old creation."
+
+// Terraform core plans -replace itself. It repeats the plan without prior state
+// but keeps the private data, so the previous key has to travel there.
+const creationKeyRecord = "creation_key"
+
+type creation struct {
+	api           *remote.Client
+	resource, key string
+}
+
+// Core hides the prior object of a tainted resource from the plan. Remember
+// the keys this process deleted so Create can refuse to replay one.
+var deletedKeys sync.Map
+
+func (m *managed) creation(values map[string]attr.Value) (creation, bool) {
+	key, ok := values["idempotency_key"].(types.String)
+	ok = ok && m.def.Create.Idempotent && !key.IsNull() && !key.IsUnknown()
+	return creation{m.api, m.def.Name, key.ValueString()}, ok
+}
+
+func (m *managed) checkReplacementKey(ctx context.Context, old, next map[string]attr.Value, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if old != nil {
+		var record []byte
+		if prior, ok := m.creation(old); ok {
+			record, _ = json.Marshal(prior.key)
+		}
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, creationKeyRecord, record)...)
+		return
+	}
+	record, diags := req.Private.GetKey(ctx, creationKeyRecord)
+	resp.Diagnostics.Append(diags...)
+	var previous string
+	if len(record) == 0 || json.Unmarshal(record, &previous) != nil {
+		return
+	}
+	if planned, ok := m.creation(next); ok && planned.key == previous {
+		resp.Diagnostics.AddAttributeError(path.Root("idempotency_key"), "New creation key required", staleKey)
+	}
+}
+
+type privateReader interface {
+	GetKey(context.Context, string) ([]byte, diag.Diagnostics)
+}
+
+func blockUnknownCreate(ctx context.Context, data privateReader, d *diag.Diagnostics) bool {
+	value, diags := data.GetKey(ctx, "unknown_create")
+	d.Append(diags...)
+	if len(value) > 0 {
+		d.AddError("Create outcome unknown", unconfirmed)
+	}
+	return d.HasError()
+}
+
+// A failed destroy can drop provider-private data. A nonempty managed
+// state without an ID still represents an unresolved create.
+func managedAttrs(ctx context.Context, state tfsdk.State, d *diag.Diagnostics) map[string]attr.Value {
+	values := attrs(ctx, state, d)
+	if !d.HasError() && idFrom(values) == "" {
+		d.AddError("Create outcome unknown", unconfirmed)
+	}
+	return values
 }
 
 func (m *managed) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+	if blockUnknownCreate(ctx, req.Private, &resp.Diagnostics) {
 		return
 	}
-	old := attrs(ctx, req.State, &resp.Diagnostics)
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var old map[string]attr.Value
+	if !req.State.Raw.IsNull() {
+		old = managedAttrs(ctx, req.State, &resp.Diagnostics)
+	}
 	next := attrs(ctx, req.Plan, &resp.Diagnostics)
+	config := attrs(ctx, req.Config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if m.def.Create.Idempotent {
+		m.checkReplacementKey(ctx, old, next, req, resp)
+	}
+	// Terraform can mark omitted children unknown. Use the configured
+	// projection on writes and retain observed defaults when it still matches.
+	configured := configuredValues(ctx, m.def, next, config, &resp.Diagnostics)
 	for _, f := range m.def.Fields {
-		if f.Mutable && !f.Replace && !f.Required && m.def.Update.Method == "PATCH" && !old[f.Name].IsNull() && next[f.Name].IsNull() && !f.UpdateShape.Nullable {
+		cfg := configured[f.Name]
+		if !hasNestedDefaults(f) || cfg == nil || cfg.IsNull() || cfg.IsUnknown() {
+			continue
+		}
+		next[f.Name] = cfg
+		if prev := old[f.Name]; prev != nil && !prev.IsNull() {
+			want, known, err := fromTF(f.Shape, cfg)
+			got, ok, readErr := fromTF(f.Shape, prev)
+			if known && ok && err == nil && readErr == nil && f.Shape.Matches(want, got) {
+				next[f.Name] = prev
+			}
+		}
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(f.Name), next[f.Name])...)
+	}
+	if old == nil || resp.Diagnostics.HasError() {
+		return
+	}
+	// Nested computed defaults can cause the framework to mark every
+	// output unknown. Reuse the refreshed state only if all inputs match.
+	unchanged := !m.def.Create.Idempotent || old["idempotency_key"].Equal(next["idempotency_key"])
+	for _, f := range m.def.Fields {
+		if serverDefault(m.def, f) && config[f.Name].IsNull() {
+			continue
+		}
+		if f.Input && !old[f.Name].Equal(next[f.Name]) {
+			unchanged = false
+		}
+		if !serverDefault(m.def, f) && f.Mutable && !f.Replace && !f.Required && m.def.Update.Method == "PATCH" && !old[f.Name].IsNull() && next[f.Name].IsNull() && !f.UpdateShape.Nullable {
 			resp.Diagnostics.AddAttributeError(path.Root(f.Name), "Cannot clear "+f.Name, "The API's PATCH schema does not allow null. Set an explicit value or review replacement.")
 		}
 		if f.Replace && !old[f.Name].Equal(next[f.Name]) {
 			resp.RequiresReplace = append(resp.RequiresReplace, path.Root(f.Name))
 		}
 	}
+	if unchanged && !resp.Diagnostics.HasError() {
+		resp.Plan.Raw = req.State.Raw
+	}
+	if m.def.Create.Idempotent && !old["idempotency_key"].IsNull() {
+		if !old["idempotency_key"].Equal(next["idempotency_key"]) {
+			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("idempotency_key"))
+		} else if len(resp.RequiresReplace) > 0 {
+			resp.Diagnostics.AddAttributeError(path.Root("idempotency_key"), "New creation key required", staleKey)
+		}
+	}
 }
 
 func (m *managed) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	planned := attrs(ctx, req.Plan, &resp.Diagnostics)
-	values := input(m.def, planned, true, &resp.Diagnostics)
+	config := attrs(ctx, req.Config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	id, err := m.api.Create(ctx, m.def, values, rand.Text())
+	values := input(m.def, configuredValues(ctx, m.def, planned, config, &resp.Diagnostics), true, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	key := rand.Text()
+	if m.def.Create.Idempotent {
+		key = planned["idempotency_key"].(types.String).ValueString()
+		if c, ok := m.creation(planned); ok {
+			if _, deleted := deletedKeys.Load(c); deleted {
+				resp.Diagnostics.AddAttributeError(path.Root("idempotency_key"), "New creation key required", staleKey)
+				return
+			}
+		}
+	}
+	saveInputs := func() {
+		if m.def.Create.Idempotent {
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("idempotency_key"), key)...)
+		}
+		for _, f := range m.def.Fields {
+			v := planned[f.Name]
+			if v.IsUnknown() {
+				null, err := toTF(ctx, f.Shape, nil)
+				if err != nil {
+					resp.Diagnostics.AddAttributeError(path.Root(f.Name), "Cannot preserve value", err.Error())
+					continue
+				}
+				resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(f.Name), null)...)
+			} else if f.Input {
+				resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(f.Name), v)...)
+			}
+		}
+	}
+	id, err := m.api.Create(ctx, m.def, values, key)
 	if err != nil {
-		resp.Diagnostics.AddError("Create failed", err.Error())
+		detail := err.Error()
+		if m.def.Create.Idempotent {
+			if remote.Conflict(err) {
+				detail += ". Verify the original request and import its ID if it still exists. Use a fresh idempotency_key only for a new resource."
+			} else if !remote.Rejected(err) {
+				detail += ". Keep the same idempotency_key and input while recovering this create."
+			}
+		} else if !remote.Rejected(err) && !remote.Throttled(err) {
+			saveInputs()
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), types.StringNull())...)
+			resp.Diagnostics.Append(resp.Private.SetKey(ctx, "unknown_create", []byte("true"))...)
+			detail += ". " + unconfirmed
+		}
+		resp.Diagnostics.AddError("Create failed", detail)
 		return
 	}
 	// Keep the ID even if the follow-up read fails. Terraform can then
 	// reconcile or clean up the object instead of losing ownership.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
-	for _, f := range m.def.Fields {
-		if f.Input {
-			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(f.Name), planned[f.Name])...)
+	saveInputs()
+	var readDiagnostics diag.Diagnostics
+	observed := resp.State
+	err = m.observe(ctx, id, planned, &observed, &readDiagnostics, false)
+	if err != nil || readDiagnostics.HasError() {
+		// An error would taint the just-created object and plan a replacement.
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, "awaiting_read", []byte("true"))...)
+		detail := "The API response did not match the schema"
+		if err != nil {
+			detail = err.Error()
 		}
+		resp.Diagnostics.AddWarning("Created, awaiting verification", detail+". The provider kept the ID. Refresh to confirm the object before making further changes.")
+		return
 	}
-	m.observe(ctx, id, planned, &resp.State, &resp.Diagnostics, false)
+	resp.Diagnostics.Append(readDiagnostics...)
+	resp.State = observed
 }
 
 func (m *managed) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	prev := attrs(ctx, req.State, &resp.Diagnostics)
-	m.observe(ctx, idFrom(prev), prev, &resp.State, &resp.Diagnostics, true)
+	if blockUnknownCreate(ctx, req.Private, &resp.Diagnostics) {
+		return
+	}
+	prev := managedAttrs(ctx, req.State, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	pending, diags := req.Private.GetKey(ctx, "awaiting_read")
+	resp.Diagnostics.Append(diags...)
+	if err := m.observe(ctx, idFrom(prev), prev, &resp.State, &resp.Diagnostics, len(pending) == 0); err != nil {
+		resp.Diagnostics.AddError("Read failed", err.Error())
+	} else if len(pending) > 0 && !resp.Diagnostics.HasError() {
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, "awaiting_read", nil)...)
+	}
 }
 
-func (m *managed) observe(ctx context.Context, id string, prior map[string]attr.Value, state *tfsdk.State, d *diag.Diagnostics, refreshOnly bool) {
+func (m *managed) observe(ctx context.Context, id string, prior map[string]attr.Value, state *tfsdk.State, d *diag.Diagnostics, allowRemoval bool) error {
 	values := input(m.def, prior, false, d)
 	if d.HasError() {
-		return
+		return nil
 	}
 	var actual map[string]any
 	var err error
@@ -99,36 +289,52 @@ func (m *managed) observe(ctx context.Context, id string, prior map[string]attr.
 		if !remote.Missing(err) {
 			break
 		}
-		if refreshOnly {
-			state.RemoveResource(ctx)
-			return
-		}
 		if n < 4 {
 			select {
 			case <-ctx.Done():
-				d.AddError("Read cancelled", ctx.Err().Error())
-				return
+				return ctx.Err()
 			case <-time.After(time.Second / 4 << n):
 			}
 		}
 	}
+	if allowRemoval && remote.Missing(err) {
+		state.RemoveResource(ctx)
+		return nil
+	}
 	if err != nil {
-		d.AddError("Read failed", err.Error())
-		return
+		return err
 	}
 	refresh(ctx, m.def, state, id, prior, actual, false, d)
+	return nil
 }
 
 func (m *managed) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	old := attrs(ctx, req.State, &resp.Diagnostics)
+	if blockUnknownCreate(ctx, req.Private, &resp.Diagnostics) {
+		return
+	}
+	old := managedAttrs(ctx, req.State, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	next := attrs(ctx, req.Plan, &resp.Diagnostics)
 	id := idFrom(old)
-	values := input(m.def, next, true, &resp.Diagnostics)
+	source := next
+	if m.def.Update.Method == "PATCH" {
+		config := attrs(ctx, req.Config, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		source = configuredValues(ctx, m.def, next, config, &resp.Diagnostics)
+	}
+	values := input(m.def, source, true, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	if m.def.Update.Method == "PATCH" {
 		for _, f := range m.def.Fields {
+			if source[f.Name] == nil {
+				continue
+			}
 			if f.Mutable && !f.Required && !old[f.Name].IsNull() && next[f.Name].IsNull() {
 				values[f.Wire] = nil
 			}
@@ -138,11 +344,19 @@ func (m *managed) Update(ctx context.Context, req resource.UpdateRequest, resp *
 		resp.Diagnostics.AddError("Update failed", err.Error())
 		return
 	}
-	m.observe(ctx, id, next, &resp.State, &resp.Diagnostics, false)
+	if err := m.observe(ctx, id, next, &resp.State, &resp.Diagnostics, false); err != nil {
+		resp.Diagnostics.AddError("Read after update failed", err.Error())
+	}
 }
 
 func (m *managed) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	old := attrs(ctx, req.State, &resp.Diagnostics)
+	if blockUnknownCreate(ctx, req.Private, &resp.Diagnostics) {
+		return
+	}
+	old := managedAttrs(ctx, req.State, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	values := input(m.def, old, false, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
@@ -157,6 +371,9 @@ func (m *managed) Delete(ctx context.Context, req resource.DeleteRequest, resp *
 	for {
 		_, err := m.api.Read(ctx, m.def, id, values)
 		if remote.Missing(err) {
+			if c, ok := m.creation(old); ok {
+				deletedKeys.Store(c, true)
+			}
 			return
 		}
 		if err != nil {
@@ -172,9 +389,47 @@ func (m *managed) Delete(ctx context.Context, req resource.DeleteRequest, resp *
 	}
 }
 
+func (m *managed) importValue(ctx context.Context, name, raw string) attr.Value {
+	if name == "idempotency_key" && m.def.Create.Idempotent && remote.ValidCreationKey(raw) {
+		return types.StringValue(raw)
+	}
+	for _, f := range m.def.Fields {
+		if f.Name != name || !f.Input || f.Output || f.Parent || f.Sensitive {
+			continue
+		}
+		value, known, err := fromTF(f.Shape, types.StringValue(raw))
+		if err != nil || !known || value == nil || !f.Shape.Valid(value) {
+			return nil
+		}
+		item, err := toTF(ctx, f.Shape, value)
+		if err == nil {
+			return item
+		}
+	}
+	return nil
+}
+
 func (m *managed) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	keys := append(m.def.Parents(), "id")
-	parts := strings.Split(req.ID, "/")
+	rawID, settings, _ := strings.Cut(req.ID, "?")
+	options, err := url.ParseQuery(settings)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import options", "Use URL-encoded name=value pairs for input-only values.")
+		return
+	}
+	for name, vals := range options {
+		if len(vals) != 1 {
+			resp.Diagnostics.AddError("Invalid import options", "Supply each option only once.")
+			return
+		}
+		value := m.importValue(ctx, name, vals[0])
+		if value == nil {
+			resp.Diagnostics.AddError("Invalid import options", "Supply a valid creation key or a non-sensitive input-only value. Encode non-string fields as JSON.")
+			return
+		}
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(name), value)...)
+	}
+	parts := strings.Split(rawID, "/")
 	if len(parts) != len(keys) {
 		resp.Diagnostics.AddError("Invalid import ID", "Expected "+strings.Join(keys, "/")+" with each segment URL-escaped.")
 		return

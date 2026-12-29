@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"maps"
 	"strconv"
 	"strings"
 )
@@ -227,9 +228,78 @@ func idFrom(values map[string]attr.Value) string {
 	return id.ValueString()
 }
 
-// Store the API's actual values on refresh. Keep the user's JSON formatting
-// when semantically identical, and never copy omitted server defaults into an
-// unconfigured optional attribute.
+// An omitted PATCH input that the API cannot clear stays server-managed.
+// Preserve it on import, but do not write an inferred value back to the API.
+func serverDefault(r remote.Resource, f remote.Field) bool {
+	return r.Update.Method == "PATCH" && f.Input && f.Output && !f.Required && f.Mutable && !f.Replace && f.UpdateShape != nil && !f.UpdateShape.Nullable
+}
+
+func hasNestedDefaults(f remote.Field) bool {
+	return f.Input && f.Output && (len(f.Shape.Names) > 0 || f.Shape.Items != nil && len(f.Shape.Items.Names) > 0)
+}
+
+// Use configuration only to identify omitted fields. The plan is authoritative
+// for values because it accounts for lifecycle rules such as ignore_changes.
+func configuredValues(ctx context.Context, r remote.Resource, plan, config map[string]attr.Value, d *diag.Diagnostics) map[string]attr.Value {
+	out := maps.Clone(plan)
+	for _, f := range r.Fields {
+		cfg, next := config[f.Name], plan[f.Name]
+		if serverDefault(r, f) && cfg.IsNull() {
+			delete(out, f.Name)
+			continue
+		}
+		if !hasNestedDefaults(f) || cfg.IsNull() || cfg.IsUnknown() || next.IsNull() || next.IsUnknown() {
+			continue
+		}
+		v, err := omitDefaults(ctx, next, cfg)
+		if err != nil {
+			d.AddAttributeError(path.Root(f.Name), "Cannot exclude nested defaults", err.Error())
+			continue
+		}
+		out[f.Name] = v
+	}
+	return out
+}
+
+func omitDefaults(ctx context.Context, next, cfg attr.Value) (attr.Value, error) {
+	want, err := cfg.ToTerraformValue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := next.ToTerraformValue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err = tftypes.Transform(raw, func(p *tftypes.AttributePath, val tftypes.Value) (tftypes.Value, error) {
+		// An ignored collection can have different keys or lengths in the plan.
+		field, _, err := tftypes.WalkAttributePath(want, p)
+		if v, ok := field.(tftypes.Value); err == nil && ok && v.IsNull() {
+			return tftypes.NewValue(val.Type(), nil), nil
+		}
+		return val, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return next.Type(ctx).ValueFromTerraform(ctx, raw)
+}
+
+// An empty collection on import may be an API default. Keep it unowned
+// until configured, without treating an explicitly managed empty list as null.
+func emptyImportDefault(r remote.Resource, f remote.Field, value any) bool {
+	if r.Update.Method != "PATCH" || !f.Input || f.Required || !f.Mutable || f.Replace || f.UpdateShape == nil || !f.UpdateShape.Nullable {
+		return false
+	}
+	switch v := value.(type) {
+	case []any:
+		return f.Shape.Kind == "array" && len(v) == 0
+	case map[string]any:
+		return f.Shape.Kind == "map" && len(v) == 0
+	}
+	return false
+}
+
+// Preserve the user's JSON formatting for semantically identical values.
 func refresh(ctx context.Context, r remote.Resource, state *tfsdk.State, id string, prior map[string]attr.Value, actual map[string]any, lookupOnly bool, d *diag.Diagnostics) {
 	d.Append(state.SetAttribute(ctx, path.Root("id"), id)...)
 	for _, f := range r.Fields {
@@ -240,6 +310,14 @@ func refresh(ctx context.Context, r remote.Resource, state *tfsdk.State, id stri
 		val := old
 		if f.Output && (prior == nil || lookupOnly || !f.Input || f.Required || old != nil && !old.IsNull()) {
 			next := actual[f.Wire]
+			if prior == nil && !lookupOnly && emptyImportDefault(r, f, next) {
+				next = nil
+			}
+			// A computed placeholder in the plan is not a request to take
+			// ownership of an omitted default. Keep the prior null on upgrades.
+			if !lookupOnly && serverDefault(r, f) && old != nil && old.IsUnknown() {
+				next = nil
+			}
 			item, err := toTF(ctx, f.Shape, next)
 			if err != nil {
 				d.AddAttributeError(path.Root(f.Name), "Invalid API response", err.Error())

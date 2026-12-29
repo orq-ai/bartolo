@@ -49,21 +49,28 @@ spec:
       securityContext:
         runAsNonRoot: true
         seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: credentials
+          secret:
+            secretName: APP_NAME-credentials
+            optional: OPTIONAL_TOKEN
+            items:
+              - {key: api-key, path: api-key}
       containers:
         - name: manager
-          image: localhost/APP_NAME:dev
+          image: CONTROLLER_IMAGE
           imagePullPolicy: IfNotPresent
           env:
             - name: WATCH_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: CREDENTIAL_NAME
-              valueFrom:
-                secretKeyRef:
-                  name: APP_NAME-credentials
-                  key: api-key
-                  optional: OPTIONAL_TOKEN
+            - name: CREDENTIAL_FILE
+              value: /var/run/credentials/api-key
+          volumeMounts:
+            - name: credentials
+              mountPath: /var/run/credentials
+              readOnly: true
           resources:
             requests: {cpu: 25m, memory: 64Mi}
             limits: {memory: 256Mi}
@@ -73,6 +80,7 @@ spec:
             capabilities:
               drop: ["ALL"]
           readinessProbe:
+            timeoutSeconds: 3
             httpGet: {path: /readyz, port: 8081}
           livenessProbe:
             httpGet: {path: /healthz, port: 8081}

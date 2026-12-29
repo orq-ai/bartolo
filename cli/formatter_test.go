@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -896,6 +897,44 @@ func TestDefaultFormatterKeepsExplicitFormatOnATerminal(t *testing.T) {
 			})
 			assert.NoError(t, err)
 			assert.NotContains(t, out.String(), "│")
+		})
+	}
+}
+
+// The encoder comes from toon-go, so pin the exact text: a bump that changes
+// what scripts and models read should fail here.
+func TestDefaultFormatterToonOutput(t *testing.T) {
+	for _, test := range []struct{ name, in, want string }{
+		{"list", `{"data":[{"id":"a","name":"one"},{"id":"b","name":"two"}],"has_more":false}`,
+			"data[2]{id,name}:\n  a,one\n  b,two\nhas_more: false\n"},
+		{"nested objects", `{"rows":[{"id":1,"owner":{"id":"x","ok":true}},{"id":2,"owner":{"id":"y","ok":false}}]}`,
+			"rows[2]{id,owner{id,ok}}:\n  1,x,true\n  2,y,false\n"},
+		{"map of alike objects", `{"usage":{"eu":{"calls":1,"cost":0.5},"us":{"calls":2,"cost":3}}}`,
+			"usage[2:]{calls,cost}:\n  eu: 1,0.5\n  us: 2,3\n"},
+		{"array in a list item", `{"items":[{"rows":[{"a":1},{"a":2}],"z":1}]}`,
+			"items[1]:\n  - rows[2]{a}:\n      1\n      2\n    z: 1\n"},
+		{"empty values", `{"list":[],"object":{},"text":"","none":null}`,
+			"list: []\nnone: null\nobject:\ntext: \"\"\n"},
+		{"empty list", `[]`, "[]\n"},
+		{"numbers", `{"big":1e21,"int":123456789012,"small":1e-7}`,
+			"big: 1e+21\nint: 123456789012\nsmall: 1e-7\n"},
+		{"quoted strings", `{"bool":"true","control":"\u0001","number":"42"}`,
+			"bool: \"true\"\ncontrol: \"\\u0001\"\nnumber: \"42\"\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			viper.Reset()
+			viper.Set("output-format", "toon")
+			t.Cleanup(viper.Reset)
+
+			out := new(bytes.Buffer)
+			original := Stdout
+			Stdout = out
+			t.Cleanup(func() { Stdout = original })
+
+			var data interface{}
+			assert.NoError(t, json.Unmarshal([]byte(test.in), &data))
+			assert.NoError(t, NewDefaultFormatter(false, false).Format(data))
+			assert.Equal(t, test.want, out.String())
 		})
 	}
 }
