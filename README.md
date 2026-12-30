@@ -212,6 +212,10 @@ Large APIs produce many tools. Narrow the set the server offers with:
 
 The flags compose, so `--groups files --read-only` offers the read-only tools within the `files` group. They apply to both `mcp` and `mcp list`. The API credential decides what each call may do.
 
+### Events
+
+`x-bartolo-events` on a list operation turns new items in that list into an MCP event type, served through the [Events extension](https://modelcontextprotocol.io/seps/3415-events-extension) with poll delivery. The server keeps no subscription state: the position is in the cursor the client sends back. `my-cli mcp events` prints the event types, `--events a,b` selects them, and `--no-events` turns them off. Push and webhook delivery are not implemented. See the [events guide](website/src/docs/mcp.md#publish-events) and [docs/mcp-conformance.md](docs/mcp-conformance.md#events).
+
 ### Protocol options and conformance
 
 An optional `mcp` block in `.bartolo.json` sets the server's identity and icons, list caching, trace-context propagation, accepted protocol versions, and an MCP Server Card. `x-bartolo-mcp-header` on a parameter lets gateways route on its value. Generated servers run the official MCP conformance suite in CI (`make conformance`). [docs/mcp-conformance.md](docs/mcp-conformance.md) maps every SEP to how it is supported and verified, and documents each option.

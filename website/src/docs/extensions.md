@@ -46,6 +46,44 @@ x-bartolo-mcp-hints:
 
 The hint can add a warning. A value of `false` cannot remove one. Use the actual API’s authorization controls to enforce access.
 
+## Publish MCP events
+
+`x-bartolo-events` on a GET list operation declares an [event type](/docs/mcp/#publish-events): it fires once for every new item in the list. Give one entry or a list of entries.
+
+```yaml
+x-bartolo-events:
+  - name: run.failed
+    title: Run failed
+    description: Fires when a run fails in the project.
+    arguments: [environment]
+    params: {status: failed, sort: created_at, order: desc}
+    limit_param: limit
+    page_size: 50
+    items: data
+    id: id
+    timestamp: created_at
+    fields: [id, status, created_at]
+    interval_seconds: 30
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `name` | Required. Letters, digits, `_`, `.` and `-`. |
+| `description` | Required. What the event is and when it fires. |
+| `title` | Display name. |
+| `arguments` | Optional parameters a subscriber may set as filters. Required parameters are always arguments. |
+| `params` | Fixed parameters sent with every poll. Use them for the sort order that returns the newest items first, and for a filter that defines the event. |
+| `limit_param`, `page_size` | The page-size parameter and the size to ask for. With these set, a full page of unseen items is reported as a possible gap. Default size 50. |
+| `items` | Dotted path to the array in the response. Default: the response itself when it is an array, else a conventional key such as `items` or `data`, else the only array. |
+| `id` | Item field that identifies one event, or a list of fields. Default `id`. Add an update time to fire again when an item changes. |
+| `timestamp` | Item field with the time of the event: RFC 3339, or Unix seconds or milliseconds. |
+| `fields` | Top-level item fields to keep in the payload. Default: the whole item. |
+| `interval_seconds` | How often clients are told to poll. Default 30. |
+
+Parameters are named as the API names them. `bartolo generate` fails on an unknown setting, an unknown parameter, or a field that the response schema does not have, and names the operation.
+
+Set `timestamp` when the API has one. With it, a poll still finds the new items after every item it last saw was deleted, and a client can bound replay with `maxAgeMs`.
+
 ## SDK names
 
 Set SDK names independently of the CLI. This example keeps `books.list` for TypeScript, creates `Books.ListAll` for Go, and uses `books.list_all` for Python, Rust, and Ruby.

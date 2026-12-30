@@ -54,17 +54,43 @@ extensions optional for every SDK tier.
 - **Completion.** It has no prompts or resource templates to complete, and declares prompts and resources with none to list.
 - **1699.** SSE polling is gone in `2026-07-28`, and the server is stateless.
 
-**❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730) and the server declares none.
+**🟡 Partly implemented: Events** ([3415](https://modelcontextprotocol.io/seps/3415-events-extension)). A server with at least one event type declares `io.modelcontextprotocol/events` and serves `events/list` and `events/poll`. A server with none declares nothing and answers `events/*` with `-32601`. See [Events](#events) for what is and is not covered. Verified by `mcpserver` tests and by a generated server polled over HTTP (`TestGeneratedServerPollsEvents`). The conformance suite has no events scenarios in a release yet.
+
+**❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730). Events is the only one the server declares.
 
 - **Tasks** (2663, previously 1686).
 - **MCP Apps** (1865).
 - **Skills** (2640).
-- **The extensions framework** (2133).
 
 **Not server requirements.**
 
 - **Client or authorization-server side:** 1046, 2468, 2207, 991, 990, 1024.
 - **Process and governance:** 2596, 2484, 2149, 2148, 2085, 1850, 1730, 1302, 994, 932.
+
+## Events
+
+The Events extension lets a client subscribe to things that happen in the API, so the model runs when one occurs. The spec text is Beta and lives in [`modelcontextprotocol/ext-events`](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx). Bartolo follows it as read at commit `ce5539a`. The wire types and error codes sit in one file, `mcpserver/events_wire.go`.
+
+An event type comes from `x-bartolo-events` on a list operation, or from `mcpserver.AddEvents` in `cli/custom`. The [MCP guide](../website/src/docs/mcp.md#publish-events) shows both.
+
+| Part of the extension | State |
+| --- | --- |
+| Capability in `server/discover`, only when the server has event types | ✅ |
+| `events/list` with `delivery`, `inputSchema`, `payloadSchema` | ✅ one page, with the `ttlMs` and `cacheScope` of the other lists |
+| Poll delivery, `events/poll` | ✅ `cursor`, `maxAgeMs`, `maxEvents`, `truncated`, `hasMore`, `nextPollMs` |
+| Errors `NotFound`, `Forbidden`, `ResourceExhausted`, `Unsupported`, `InvalidParams` | ✅ checked in the order the extension sets |
+| `Mcp-Name` must equal `params.name` on Streamable HTTP | ✅ HTTP 400 and `HeaderMismatch` |
+| Protocol `2026-07-28` and later only | ✅ older clients get `-32601` |
+| Push delivery, `events/stream` | ❌ needs the Go SDK |
+| Webhook delivery, `events/subscribe` and `events/unsubscribe` | ❌ needs stored subscriptions, which a stateless server does not have |
+| `listChanged` and `notifications/events/list_changed` | ❌ event types are fixed while the server runs |
+| `x-mcp-header` on event arguments | ❌ refused at startup and dropped by the generator |
+
+The server keeps nothing between polls. The position of a subscription is in the cursor, so any replica can answer any poll, as with tool calls.
+
+Three checks are done by Bartolo because Go SDK v1.9.1 does them for its own methods only. It sets `resultType` on every events result. It rejects a missing or different `Mcp-Name` in front of the transport, since an error returned by a method handler is sent with HTTP 200. It refuses `events/*` for a client that negotiated a revision before `2026-07-28`.
+
+Push delivery is blocked on the SDK. A custom method handler in v1.9.1 cannot send a notification on its own response stream. The work is tracked upstream in [go-sdk#1555](https://github.com/modelcontextprotocol/go-sdk/issues/1555) and [go-sdk#1598](https://github.com/modelcontextprotocol/go-sdk/issues/1598). The same release should let the SDK validate `Mcp-Name` and `Mcp-Param-*` for custom methods, which lifts the `x-mcp-header` limit.
 
 ## Configuring the server: the `mcp` block
 

@@ -1137,11 +1137,11 @@ func (o *OpenAPI) includedMCPOperations() []*Operation {
 }
 
 // HasMCPTools reports whether the MCP surface should be emitted: the MCP target
-// must be enabled AND at least one operation must be exposed as an MCP tool. The
-// generated register.go only mounts the `mcp` command (and the generator only
-// emits mcp_tools.go) when this is true.
+// must be enabled AND at least one operation must be exposed as an MCP tool or
+// declare an event type. The generated register.go only mounts the `mcp`
+// command (and the generator only emits mcp_tools.go) when this is true.
 func (o *OpenAPI) HasMCPTools() bool {
-	return o.TargetMCP && len(o.includedMCPOperations()) > 0
+	return o.TargetMCP && (len(o.includedMCPOperations()) > 0 || len(o.includedMCPEvents()) > 0)
 }
 
 // MCPInstructions builds the server instructions string surfaced to MCP
@@ -1178,8 +1178,9 @@ func (o *OpenAPI) MCPInstructions() string {
 
 // MCPTemplateData is the render model for templates/generated_mcp.tmpl.
 type MCPTemplateData struct {
-	API   *OpenAPI
-	Tools []*MCPToolTemplate
+	API    *OpenAPI
+	Tools  []*MCPToolTemplate
+	Events []*MCPEventTemplate
 }
 
 // MCPToolTemplate is one included operation plus its group slug (used as
@@ -1191,7 +1192,7 @@ type MCPToolTemplate struct {
 
 // buildMCPTemplateData assembles the render model for the MCP tools file.
 func buildMCPTemplateData(api *OpenAPI) *MCPTemplateData {
-	data := &MCPTemplateData{API: api}
+	data := &MCPTemplateData{API: api, Events: api.includedMCPEvents()}
 	for _, op := range api.includedMCPOperations() {
 		group := ""
 		if op.Group != nil {

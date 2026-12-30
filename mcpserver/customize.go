@@ -128,6 +128,11 @@ func mergeConfig(cmdCfg *config) *config {
 		receivingMiddleware: slices.Clone(cmdCfg.receivingMiddleware),
 		patches:             slices.Clone(cmdCfg.patches),
 		wraps:               slices.Clone(cmdCfg.wraps),
+		events:              cmdCfg.events,
+		extraEvents:         slices.Clone(cmdCfg.extraEvents),
+		removeEvents:        slices.Clone(cmdCfg.removeEvents),
+		eventPatches:        slices.Clone(cmdCfg.eventPatches),
+		eventWraps:          slices.Clone(cmdCfg.eventWraps),
 		settings:            cmdCfg.settings,
 	}
 	for _, o := range snapshotUseOpts() {

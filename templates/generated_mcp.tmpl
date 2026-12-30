@@ -65,3 +65,65 @@ func mcpTools() []mcpserver.ToolDef {
 		{{- end }}
 	}
 }
+{{- if .Events }}
+
+// mcpEvents returns the event types x-bartolo-events declares. Each one polls
+// its list operation through the generated client func and reports every item
+// that is new since the cursor the client sends back (MCP Events extension,
+// poll delivery).
+func mcpEvents() []mcpserver.EventDef {
+	return []mcpserver.EventDef{
+		{{- range .Events }}
+		{{- $op := .Op }}
+		{{- $event := .Event }}
+		mcpserver.CollectionEvent(mcpserver.EventDef{
+			Name:          {{ $event.Name | printf "%q" }},
+			{{- if $event.Title }}
+			Title:         {{ $event.Title | printf "%q" }},
+			{{- end }}
+			Description:   {{ $event.Description | printf "%q" }},
+			Group:         {{ .Group | printf "%q" }},
+			InputSchema:   json.RawMessage({{ rawJSON $event.InputSchema }}),
+			PayloadSchema: json.RawMessage({{ rawJSON $event.PayloadSchema }}),
+		}, mcpserver.EventCollection{
+			{{- if $event.Routes }}
+			Routes: []mcpserver.ArgRoute{
+				{{- range $event.Routes }}
+				{Prop: {{ .Prop | printf "%q" }}, WireName: {{ .WireName | printf "%q" }}, In: {{ .In | printf "%q" }}{{ if .Flag }}, Flag: {{ .Flag | printf "%q" }}{{ end }}{{ if .Required }}, Required: true{{ end }}},
+				{{- end }}
+			},
+			{{- end }}
+			{{- if $event.Params }}
+			Params: map[string]any{
+				{{- range $event.Params }}
+				{{ .Flag | printf "%q" }}: {{ .Value }},
+				{{- end }}
+			},
+			{{- end }}
+			{{- if $event.LimitFlag }}
+			LimitFlag: {{ $event.LimitFlag | printf "%q" }},
+			{{- end }}
+			{{- if $event.PageSize }}
+			PageSize:  {{ $event.PageSize }},
+			{{- end }}
+			{{- if $event.Items }}
+			Items:     {{ $event.Items | printf "%q" }},
+			{{- end }}
+			ID:        []string{ {{- range $i, $path := $event.ID }}{{ if $i }}, {{ end }}{{ $path | printf "%q" }}{{ end -}} },
+			{{- if $event.Timestamp }}
+			Timestamp: {{ $event.Timestamp | printf "%q" }},
+			{{- end }}
+			{{- if $event.Fields }}
+			Fields:    []string{ {{- range $i, $field := $event.Fields }}{{ if $i }}, {{ end }}{{ $field | printf "%q" }}{{ end -}} },
+			{{- end }}
+			{{- if $event.IntervalSeconds }}
+			Interval:  {{ $event.IntervalSeconds }} * time.Second,
+			{{- end }}
+		}, func(req *mcpserver.APIRequest) (any, error) {
+			_, decoded, err := {{ $op.PublicPrefix }}{{ $op.GoName }}({{ range $op.RequiredParams }}req.Arg({{ .In | printf "%q" }}, {{ .Name | printf "%q" }}), {{ end }}req.Params{{ if $op.CanHaveBody }}, req.Body{{ end }})
+			return decoded, err
+		}),
+		{{- end }}
+	}
+}
+{{- end }}
