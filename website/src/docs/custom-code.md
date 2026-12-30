@@ -53,6 +53,28 @@ mcpserver.Use(
 
 Rebuild and run `./shelf mcp list` to check the description. Use `AddTools` for your own tools, `RemoveTools` to drop named tools, and `KeepTools` for a fixed list. An unknown name in `KeepTools` fails startup so a renamed operation is visible.
 
+## Add an MCP event
+
+Use `AddEvents` for an event that is not a new item in a list. `Poll` answers one `events/poll` request. It gets the cursor of the previous poll, or an empty one to start from now, and must not depend on an earlier poll having reached this process.
+
+```go
+mcpserver.Use(
+    mcpserver.AddEvents(mcpserver.EventDef{
+        Name:        "stock.low",
+        Description: "Fires when a book has fewer than five copies left.",
+        Poll: func(ctx context.Context, poll *mcpserver.EventPoll) (*mcpserver.EventBatch, error) {
+            events, next, err := lowStockSince(ctx, poll.Cursor, poll.MaxEvents)
+            if err != nil {
+                return nil, err
+            }
+            return &mcpserver.EventBatch{Events: events, Cursor: next}, nil
+        },
+    }),
+)
+```
+
+Always return a cursor, including when there are no events. Set `Truncated` when delivery starts later than the cursor asked for, and `HasMore` when more events are waiting. Return an `*mcpserver.EventError` to refuse a poll with one of the extension's error codes. `RemoveEvents`, `PatchEvent` and `WrapEvents` adjust generated event types. Run `./shelf mcp events` to check the result.
+
 ## Extend SDKs
 
 To add an API method across all 13 SDKs, keep the upstream schema and a second local file. Download [openapi.yaml](/openapi.yaml) and [extra.yaml](/extra.yaml) into the same directory. The extra file declares `GET /featured` and reuses the upstream `Book` schema.

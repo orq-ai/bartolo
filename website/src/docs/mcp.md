@@ -147,6 +147,47 @@ Before exposing the server, choose how it authenticates inbound calls with `--ht
 
 With `bearer` or `oauth`, the upstream API receives the server’s own credentials. Use `--http-allowed-origins` to list trusted browser origins when the client and server run on different origins.
 
+## Publish events
+
+A tool answers when the model asks. An event tells the client that something happened, so the model runs only then. Generated servers support the [MCP Events extension](https://modelcontextprotocol.io/seps/3415-events-extension) with poll delivery: the client calls `events/poll` on a timer, and the server answers with what is new.
+
+Declare an event type on a list operation. Every item that appears in the list is one event.
+
+```yaml
+paths:
+  /books:
+    get:
+      operationId: listBooks
+      x-bartolo-events:
+        name: book.added
+        description: Fires when a book is added to the shelf.
+        limit_param: limit
+        page_size: 50
+```
+
+Run `bartolo generate openapi.yaml`, rebuild, and inspect the result.
+
+```sh
+./shelf mcp events
+```
+
+The operation must return its newest items first. If your API needs a parameter for that, send it with `params`. The [extension reference](/docs/extensions/#publish-mcp-events) lists every setting, including filters a subscriber may set and the fields to keep in the payload.
+
+Each poll reads one page of the list and reports the items above the ones the previous poll saw. The server stores nothing: the position travels in the cursor the client sends back. A first poll without a cursor starts from now and reports no history. When the server cannot place a cursor, for example because every item it remembered was deleted, it reports a gap (`truncated`) and continues from the current head.
+
+The client polls the API with the same credential as a tool call. Under `--http-auth forward` that is the caller's own key, so a caller only sees events for what they can list.
+
+```sh
+./shelf mcp --events book.added
+./shelf mcp --no-events
+```
+
+`--events` takes exact event names and `--groups` applies to events too. `--tools` narrows the server to the tools you name, so it also turns events off unless you pass `--events`.
+
+> Events need a client that speaks MCP `2026-07-28` and implements the extension. Push and webhook delivery are not available yet. A gateway that only relays push delivery will not carry these events.
+
+For an event that is not a list, register your own in Go with [`mcpserver.AddEvents`](/docs/custom-code/#add-an-mcp-event).
+
 ## Tune the tool catalog
 
 Use the [MCP configuration fields](/docs/configuration/#mcp-options) to set the server title, metadata, advertised protocols, or tool list cache lifetime. Register [custom MCP tools and patches](/docs/custom-code/#modify-an-mcp-tool) in Go when annotations are insufficient.

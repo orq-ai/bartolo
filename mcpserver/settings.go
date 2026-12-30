@@ -224,13 +224,20 @@ var undeclaredMethods = map[string]bool{
 }
 
 // capabilities are what a generated server declares: tools, plus prompts and
-// resources it has none of, which it answers with empty lists.
-func capabilities() *mcp.ServerCapabilities {
-	return &mcp.ServerCapabilities{
+// resources it has none of, which it answers with empty lists. A server with
+// event types also declares the Events extension (SEP-3415), with an empty
+// settings object: the event types are fixed while the server runs, so it
+// sends no list_changed.
+func capabilities(events bool) *mcp.ServerCapabilities {
+	caps := &mcp.ServerCapabilities{
 		Tools:     &mcp.ToolCapabilities{},
 		Prompts:   &mcp.PromptCapabilities{},
 		Resources: &mcp.ResourceCapabilities{},
 	}
+	if events {
+		caps.AddExtension(EventsExtension, map[string]any{})
+	}
+	return caps
 }
 
 // rejectUndeclaredMethods answers undeclaredMethods with Method not found.
@@ -259,19 +266,27 @@ const maxTraceHeader = 8192
 // A malformed traceparent drops the whole context rather than starting a
 // broken trace.
 func traceContext(req *mcp.CallToolRequest) map[string]string {
-	fromMeta := map[string]string{}
+	var meta map[string]any
 	if req.Params != nil {
-		for _, key := range traceKeys {
-			if v, ok := req.Params.GetMeta()[key].(string); ok {
-				fromMeta[key] = v
-			}
+		meta = req.Params.GetMeta()
+	}
+	return traceFields(meta, req.Extra)
+}
+
+// traceFields is traceContext for any request, given its _meta and the
+// transport extras it arrived with.
+func traceFields(meta map[string]any, extra *mcp.RequestExtra) map[string]string {
+	fromMeta := map[string]string{}
+	for _, key := range traceKeys {
+		if v, ok := meta[key].(string); ok {
+			fromMeta[key] = v
 		}
 	}
 	found := fromMeta
-	if found["traceparent"] == "" && req.Extra != nil {
+	if found["traceparent"] == "" && extra != nil {
 		found = map[string]string{}
 		for _, key := range traceKeys {
-			found[key] = req.Extra.Header.Get(key)
+			found[key] = extra.Header.Get(key)
 		}
 	}
 	if !traceparentFormat.MatchString(found["traceparent"]) {

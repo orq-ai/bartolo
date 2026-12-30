@@ -164,6 +164,9 @@ type Operation struct {
 	CommandPath string
 	LeafName    string
 	MCP         *MCPTool
+	// Events are the MCP event types x-bartolo-events declares on this
+	// operation: each fires for every new item of the list it returns.
+	Events []*MCPEvent
 	// CLIExcluded marks an operation that must not generate a CLI command
 	// (x-bartolo-cli-ignore) while still entering the IR so it can be exposed
 	// as an MCP tool and have its generated client func emitted.
@@ -587,6 +590,8 @@ func ProcessAPI(shortName string, api *openapi3.T, config *ProjectConfig) (*Open
 	b.collectGroups()
 
 	assignMCPToolNames(b.result)
+	// Collecting the event types rejects a name declared twice.
+	b.result.includedMCPEvents()
 	b.addWaiters(api.Extensions)
 
 	var selection *CommandSelection
@@ -814,6 +819,7 @@ func (b *irBuilder) addOperation(scope pathScope, httpMethod string, operation *
 		CLIExcluded: cliExcluded,
 	}
 	o.MCP = buildMCPTool(o, operation, scope.item)
+	o.Events = buildMCPEvents(o, operation.Extensions)
 
 	b.register(o, operation.OperationID)
 }

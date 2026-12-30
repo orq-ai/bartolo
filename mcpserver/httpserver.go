@@ -40,6 +40,9 @@ type httpServeOptions struct {
 	routes         []httpRoute // extra unauthenticated routes (HTTPRoute)
 	middleware     []func(http.Handler) http.Handler
 	dual           *codeRoute
+	// events turns on the Mcp-Name check for events/* requests. Set when the
+	// server offers event types.
+	events bool
 }
 
 // codeRoute is a second view of the same operations. Both transports sit
@@ -109,6 +112,7 @@ func transportHandler(ctx context.Context, info serverInfo, defs []ToolDef, opts
 	if err != nil {
 		return nil, err
 	}
+	opts.events = len(info.events) > 0
 	opts.publish(info)
 	if route := opts.dual; route != nil {
 		route.primary = info.settings.endpoint()
@@ -151,7 +155,7 @@ func (opts *httpServeOptions) publish(info serverInfo) {
 // request reaching a loopback listener with a non-loopback Host header, which
 // is the DNS-rebinding guard.
 func buildHTTPHandler(ctx context.Context, server *mcp.Server, opts httpServeOptions) (http.Handler, error) {
-	streamable := mcp.NewStreamableHTTPHandler(
+	var streamable http.Handler = mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server {
 			if route := opts.dual; route != nil && r.URL.Path == route.endpoint {
 				return route.server
@@ -163,6 +167,9 @@ func buildHTTPHandler(ctx context.Context, server *mcp.Server, opts httpServeOpt
 			PropagateRequestCancellation: true,
 		},
 	)
+	if opts.events {
+		streamable = eventNameGuard(streamable)
+	}
 
 	protection, err := crossOriginProtection(opts.allowedOrigins)
 	if err != nil {

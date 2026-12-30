@@ -164,12 +164,16 @@ func goStrings(values []string) string {
 // MCPServerOptions are the Go expressions passed to mcpserver.Command in the
 // generated code: the server instructions, then the `mcp` block's options.
 func (o *OpenAPI) MCPServerOptions() []string {
-	return append([]string{"mcpserver.SetInstructions(mcpInstructions)"}, o.MCPConfig.optionSource()...)
+	opts := append([]string{"mcpserver.SetInstructions(mcpInstructions)"}, o.MCPConfig.optionSource()...)
+	if o.HasMCPEvents() {
+		opts = append(opts, "mcpserver.WithEvents(mcpEvents)")
+	}
+	return opts
 }
 
 // MCPNeedsTime reports whether the generated options use the time package.
 func (o *OpenAPI) MCPNeedsTime() bool {
-	return o.MCPConfig != nil && o.MCPConfig.ListTTLSeconds != nil
+	return (o.MCPConfig != nil && o.MCPConfig.ListTTLSeconds != nil) || o.mcpEventsNeedTime()
 }
 
 // MCPHasCodeMode keeps the JavaScript engine out of ordinary generated binaries.

@@ -47,6 +47,12 @@ type config struct {
 	forwardOAuth        *oauthProvider
 	receivingMiddleware []mcp.Middleware
 
+	events       func() []EventDef
+	extraEvents  []EventDef
+	removeEvents []string
+	eventPatches []eventPatch
+	eventWraps   []func(EventPollFunc) EventPollFunc
+
 	settings settings
 }
 
@@ -71,6 +77,8 @@ type filterOptions struct {
 	groups   []string
 	readOnly bool
 	codeMode bool
+	events   []string
+	noEvents bool
 }
 
 // httpFlags capture the --http* flags.
@@ -107,6 +115,9 @@ type serverInfo struct {
 	forwardCredentials  bool
 	resources           []resourceDefinition
 	receivingMiddleware []mcp.Middleware
+	// events are the event types offered through the Events extension
+	// (SEP-3415). With none, the server does not declare the extension.
+	events []EventDef
 	// settings are the protocol-level choices from SetMetadata, SetListTTL,
 	// SetProtocolVersions, SetTraceContext, and PublishServerCard.
 	settings settings
@@ -169,7 +180,12 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 			if err != nil {
 				return err
 			}
+			events, err := runtime.prepareEvents(filters)
+			if err != nil {
+				return err
+			}
 			info := serverInfo{
+				events:              events,
 				name:                appName,
 				version:             version,
 				instructions:        runtime.instructions,
@@ -210,6 +226,7 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 	}
 	bindHTTPFlags(cmd.Flags(), &http)
 	cmd.AddCommand(listCommand(tools, cfg, &filters))
+	cmd.AddCommand(eventsCommand(cfg, &filters))
 	return cmd
 }
 
@@ -241,14 +258,20 @@ func commandLong(appName, envPrefix string) string {
 		"authorize the request and is never forwarded to the upstream API.\n\n" +
 		"--tools, --groups and --read-only choose which tools the server offers. The\n" +
 		"API credential decides what each call may do.\n\n" +
+		"A server with event types also offers them through the MCP Events extension,\n" +
+		"by poll. --events and --groups choose which, --no-events offers none, and\n" +
+		"--tools without --events offers none either.\n\n" +
 		"GET /healthz and /readyz answer 200 for load-balancer and orchestrator probes.\n\n" +
-		"Use `" + appName + " mcp list` to print the tool manifest as JSON."
+		"Use `" + appName + " mcp list` to print the tool manifest as JSON, and\n" +
+		"`" + appName + " mcp events` to print the event types."
 }
 
 func bindFilterFlags(flags *pflag.FlagSet, f *filterOptions) {
 	flags.StringSliceVar(&f.tools, "tools", nil, "Only offer these tools (comma-separated exact names)")
-	flags.StringSliceVar(&f.groups, "groups", nil, "Only offer tools in these groups (comma-separated)")
+	flags.StringSliceVar(&f.groups, "groups", nil, "Only offer tools and event types in these groups (comma-separated)")
 	flags.BoolVar(&f.readOnly, "read-only", false, "Only offer tools marked read-only (by default GET and HEAD operations)")
+	flags.StringSliceVar(&f.events, "events", nil, "Only offer these event types (comma-separated exact names)")
+	flags.BoolVar(&f.noEvents, "no-events", false, "Offer no event types")
 }
 
 func bindHTTPFlags(flags *pflag.FlagSet, h *httpFlags) {
@@ -282,6 +305,22 @@ func listCommand(tools func() []ToolDef, cfg *config, filters *filterOptions) *c
 				return err
 			}
 			return writeManifest(cmd.OutOrStdout(), selected)
+		},
+	}
+}
+
+// eventsCommand prints the event types the server would offer, after the same
+// customizations and filters as serving.
+func eventsCommand(cfg *config, filters *filterOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "events",
+		Short: "Print the MCP event types as JSON",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			events, err := mergeConfig(cfg).prepareEvents(*filters)
+			if err != nil {
+				return err
+			}
+			return writeEventManifest(cmd.OutOrStdout(), events)
 		},
 	}
 }
@@ -394,8 +433,9 @@ func serveStdio(ctx context.Context, info serverInfo, defs []ToolDef) error {
 
 // buildServer constructs an *mcp.Server with the configured tools and resources.
 //
-// The server declares tools and resources, plus prompts it has none of (see
-// capabilities): never logging, deprecated as of 2026-07-28 (SEP-2577), which
+// The server declares tools and resources, plus prompts it has none of, and
+// the Events extension when it has event types (see capabilities): never
+// logging, deprecated as of 2026-07-28 (SEP-2577), which
 // the SDK would otherwise advertise. The tool and resource sets never change
 // while the server runs, so there is no list_changed to send.
 // SDK diagnostics go to stderr, never stdout.
@@ -413,7 +453,7 @@ func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 	ttlMs := int(info.settings.ttl() / time.Millisecond)
 	server := mcp.NewServer(info.settings.implementation(info.name, info.version), &mcp.ServerOptions{
 		Instructions:              info.instructions,
-		Capabilities:              capabilities(),
+		Capabilities:              capabilities(len(info.events) > 0),
 		Logger:                    slog.New(slog.NewTextHandler(cli.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		SupportedProtocolVersions: info.settings.protocolVersions,
 		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
@@ -422,6 +462,9 @@ func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 		},
 	})
 	server.AddReceivingMiddleware(rejectUndeclaredMethods)
+	if err := registerEvents(server, info); err != nil {
+		return nil, err
+	}
 	if err := installReceivingMiddleware(server, info.receivingMiddleware); err != nil {
 		return nil, err
 	}
