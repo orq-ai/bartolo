@@ -205,12 +205,12 @@ func spaceOrControl(r rune) bool { return unicode.IsSpace(r) || unicode.IsContro
 // than writing to it, because custom code may share one between tools.
 func linkApps(defs []ToolDef, resources []resourceDefinition) ([]ToolDef, error) {
 	for _, resource := range resources {
+		if missing := missingTools(defs, resource.tools); len(missing) > 0 {
+			return nil, fmt.Errorf("app %q: no tool named %s", resource.metadata.URI, strings.Join(missing, ", "))
+		}
 		for _, name := range resource.tools {
 			uri := resource.metadata.URI
 			i := indexTool(defs, name)
-			if i < 0 {
-				return nil, fmt.Errorf("app %q: no tool named %q", uri, name)
-			}
 			linked := ToolUI{ResourceURI: uri}
 			if ui := defs[i].UI; ui != nil {
 				if err := checkLink(name, ui.ResourceURI, uri); err != nil {

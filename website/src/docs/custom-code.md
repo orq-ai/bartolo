@@ -70,7 +70,7 @@ mcpserver.Use(
 
 `AddApp` adds to the apps in the config. Each app needs its own URI. `CSP`, `Permissions`, `Domain` and `PrefersBorder` match the [configuration fields](/docs/configuration/#mcp-apps).
 
-To control who can use a tool, set `ToolDef.UI` with `PatchTool`. This makes `books_get` a helper that only the view calls. It has no view of its own, so it has no `ResourceURI`.
+To control who can use a tool, set `ToolDef.UI` with `PatchTool`. This marks `books_get` as a helper for the view to call. It has no view of its own, so it has no `ResourceURI`.
 
 ```go
 mcpserver.PatchTool("books_get", func(t *mcpserver.ToolDef) {
@@ -78,7 +78,7 @@ mcpserver.PatchTool("books_get", func(t *mcpserver.ToolDef) {
 })
 ```
 
-`ResourceURI` and `Visibility` are independent, and at least one must be set. A `ResourceURI` must name a registered app. Visibility defaults to both `VisibleToModel` and `VisibleToApp`. The host enforces it for listed tools. The server also leaves a tool without `VisibleToModel` out of [discovery](/docs/mcp/#attach-an-mcp-app) and code mode.
+`ResourceURI` and `Visibility` are independent, and at least one must be set. A `ResourceURI` must name a registered app. Visibility defaults to both `VisibleToModel` and `VisibleToApp`. See [Attach an MCP App](/docs/mcp/#attach-an-mcp-app) for what visibility does and does not protect.
 
 ## Extend SDKs
 

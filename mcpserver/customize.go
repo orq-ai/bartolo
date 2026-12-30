@@ -172,13 +172,7 @@ func keepTools(defs []ToolDef, keep []string) ([]ToolDef, error) {
 	if len(keep) == 0 {
 		return out, nil
 	}
-	var missing []string
-	for _, name := range keep {
-		if indexTool(defs, name) < 0 {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) > 0 {
+	if missing := missingTools(defs, keep); len(missing) > 0 {
 		return nil, fmt.Errorf("keep tools: no generated tool named %s", strings.Join(missing, ", "))
 	}
 	for i := range out {
@@ -255,6 +249,11 @@ func validateTools(defs []ToolDef) error {
 
 func indexTool(defs []ToolDef, name string) int {
 	return slices.IndexFunc(defs, func(d ToolDef) bool { return d.Name == name })
+}
+
+// missingTools returns the names that no tool in defs has, in the order given.
+func missingTools(defs []ToolDef, names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return indexTool(defs, name) >= 0 })
 }
 
 // loadTools runs custom patches and wraps each operation once, even when both

@@ -6,12 +6,14 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/orq-ai/bartolo/mcpserver"
 	"github.com/stretchr/testify/assert"
@@ -119,39 +121,88 @@ func writeFiles(t *testing.T, files map[string]string) {
 	}
 }
 
+// check reads nothing: the files the apps name do not exist here.
 func TestMCPConfigCheck(t *testing.T) {
-	writeFiles(t, map[string]string{"apps/orders.html": appHTML, "apps/plain.html": "<p>plain</p>", "apps/empty.html": ""})
-	if err := fullMCPConfig().loadAndCheck(); err != nil {
+	writeFiles(t, nil)
+	if err := fullMCPConfig().check(); err != nil {
 		t.Fatalf("a valid config was refused: %v", err)
 	}
 	var none *MCPConfig
-	if err := none.loadAndCheck(); err != nil {
+	if err := none.check(); err != nil {
 		t.Errorf("no mcp block must be valid: %v", err)
 	}
-	for name, mutate := range map[string]func(*MCPConfig){
-		"unknown protocol version": func(c *MCPConfig) { c.ProtocolVersions = []string{"1999-01-01"} },
-		"negative TTL":             func(c *MCPConfig) { c.ListTTLSeconds = intPtr(-1) },
-		"card without description": func(c *MCPConfig) { c.Description = "" },
-		"card name not namespaced": func(c *MCPConfig) { c.ServerCard.Name = "acme" },
-		"relative website":         func(c *MCPConfig) { c.WebsiteURL = "acme.example" },
-		"icon not a URL":           func(c *MCPConfig) { c.Icons[0].Src = "icon.png" },
-		"unknown mode":             func(c *MCPConfig) { c.Mode = "automatic" },
-		"setup without card":       func(c *MCPConfig) { c.ServerCard = nil },
-		"overlapping endpoints":    func(c *MCPConfig) { c.CodeModeEndpoint = c.ServerCard.Endpoint },
-		"unlinked code endpoint":   func(c *MCPConfig) { c.Mode, c.CodeMode = "normal", false },
-		"unknown app permission":   func(c *MCPConfig) { c.Apps[0].Permissions = []string{"clipboard-write"} },
-		"app without a name":       func(c *MCPConfig) { c.Apps[0].Name = "" },
-		"app URI not ui://":        func(c *MCPConfig) { c.Apps[0].URI = "https://acme.example/orders" },
-		"duplicate app URI":        func(c *MCPConfig) { c.Apps[1].URI = c.Apps[0].URI },
-		"empty CSP origin":         func(c *MCPConfig) { c.Apps[0].CSP.ConnectDomains = []string{""} },
-		"app HTML file empty":      func(c *MCPConfig) { c.Apps[0].HTML = "apps/empty.html" },
+	longest := fullMCPConfig()
+	longest.ListTTLSeconds = intPtr(int(math.MaxInt64 / time.Second))
+	if err := longest.check(); err != nil {
+		t.Errorf("the longest TTL a Duration holds was refused: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		mutate func(*MCPConfig)
+		want   string
+	}{
+		"unknown protocol version": {func(c *MCPConfig) { c.ProtocolVersions = []string{"1999-01-01"} }, `protocol version "1999-01-01" is not supported`},
+		"negative TTL":             {func(c *MCPConfig) { c.ListTTLSeconds = intPtr(-1) }, `mcp.list_ttl_seconds cannot be negative`},
+		"TTL past a Duration":      {func(c *MCPConfig) { c.ListTTLSeconds = intPtr(10000000000) }, `mcp.list_ttl_seconds is too large`},
+		"card without description": {func(c *MCPConfig) { c.Description = "" }, `a server card needs a description`},
+		"card name not namespaced": {func(c *MCPConfig) { c.ServerCard.Name = "acme" }, `server card name "acme"`},
+		"relative website":         {func(c *MCPConfig) { c.WebsiteURL = "acme.example" }, `website URL "acme.example"`},
+		"icon not a URL":           {func(c *MCPConfig) { c.Icons[0].Src = "icon.png" }, `icon "icon.png"`},
+		"unknown mode":             {func(c *MCPConfig) { c.Mode = "automatic" }, `unknown MCP mode "automatic"`},
+		"setup without card":       {func(c *MCPConfig) { c.ServerCard = nil }, `setup page requires a server card`},
+		"overlapping endpoints":    {func(c *MCPConfig) { c.CodeModeEndpoint = c.ServerCard.Endpoint }, `need distinct paths`},
+		"unlinked code endpoint":   {func(c *MCPConfig) { c.Mode, c.CodeMode = "normal", false }, `mcp.code_mode_endpoint requires`},
+		"unknown app permission":   {func(c *MCPConfig) { c.Apps[0].Permissions = []string{"clipboard-write"} }, `unknown permission "clipboard-write"`},
+		"app without a name":       {func(c *MCPConfig) { c.Apps[0].Name = "" }, `has no name`},
+		"app URI not ui://":        {func(c *MCPConfig) { c.Apps[0].URI = "https://acme.example/orders" }, `the URI must start with "ui://"`},
+		"duplicate app URI":        {func(c *MCPConfig) { c.Apps[1].URI = c.Apps[0].URI }, `duplicate resource URI`},
+		"empty CSP origin":         {func(c *MCPConfig) { c.Apps[0].CSP.ConnectDomains = []string{""} }, `empty CSP domain`},
+		"app HTML never loaded":    {func(c *MCPConfig) { c.Apps[0].content = "" }, `app "ui://acme/orders": no HTML`},
 	} {
 		c := fullMCPConfig()
-		mutate(c)
-		if err := c.loadAndCheck(); err == nil {
-			t.Errorf("%s: expected an error", name)
+		tc.mutate(c)
+		if err := c.check(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want it to contain %q", name, err, tc.want)
 		}
 	}
+}
+
+func TestMCPListTTLTooLargeFailsGenerate(t *testing.T) {
+	writeFiles(t, map[string]string{"openapi.yaml": headerSpec("{type: string}")})
+	err := generateProject("openapi.yaml", &ProjectConfig{AppName: "acme", MCP: &MCPConfig{ListTTLSeconds: intPtr(10000000000)}}, false)
+	if err == nil || err.Error() != ".bartolo.json mcp.list_ttl_seconds is too large" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// assertNoZero reports every zero value in v and the structs below it.
+func assertNoZero(t *testing.T, v reflect.Value, path string) {
+	t.Helper()
+	if v.IsZero() || (v.Kind() == reflect.Slice && v.Len() == 0) {
+		t.Errorf("%s is not set", path)
+		return
+	}
+	if v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.Struct {
+		v = v.Elem()
+	}
+	if v.Kind() == reflect.Struct {
+		for i := range v.NumField() {
+			assertNoZero(t, v.Field(i), path+"."+v.Type().Field(i).Name)
+		}
+	}
+}
+
+func TestMCPRuntimeAppSetsEveryField(t *testing.T) {
+	app := MCPAppConfig{
+		URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.",
+		HTML: "apps/orders.html", content: appHTML, Tools: []string{"orders_list"},
+		CSP: &MCPAppCSPConfig{
+			ConnectDomains: []string{"https://a.example"}, ResourceDomains: []string{"https://b.example"},
+			FrameDomains: []string{"https://c.example"}, BaseURIDomains: []string{"https://d.example"},
+		},
+		Permissions: []string{"camera", "microphone", "geolocation", "clipboard_write"},
+		Domain:      "orders.example", PrefersBorder: boolPtr(false),
+	}
+	assertNoZero(t, reflect.ValueOf(app.runtimeApp()), "App")
 }
 
 // Every option the mcp block can produce must render as valid Go.
@@ -302,32 +353,44 @@ func TestMCPAppHTMLFile(t *testing.T) {
 			Apps: []MCPAppConfig{{URI: "ui://acme/orders", Name: "orders", HTML: html}},
 		}}
 	}
-	for html, want := range map[string][]string{
-		"apps/missing.html": {"apps/missing.html"},
-		"apps/empty.html":   {"apps/empty.html", "no HTML"},
-		"apps/latin1.html":  {"apps/latin1.html", "not valid UTF-8"},
-		"":                  {"html is required"},
+	for html, want := range map[string]string{
+		"apps/missing.html": `.bartolo.json mcp.apps[0].html "apps/missing.html": no such file or directory`,
+		"apps/empty.html":   `.bartolo.json mcp.apps[0].html "apps/empty.html": the file is empty`,
+		"apps/latin1.html":  `.bartolo.json mcp.apps[0].html "apps/latin1.html": the file is not valid UTF-8`,
+		"":                  `.bartolo.json mcp.apps[0].html is required (app "ui://acme/orders")`,
 	} {
 		err := generateProject("openapi.yaml", project(html), false)
-		if err == nil {
-			t.Fatalf("html %q: expected an error", html)
-		}
-		for _, part := range append(want, "mcp.apps[0]", "ui://acme/orders") {
-			if !strings.Contains(err.Error(), part) {
-				t.Errorf("html %q: error = %v, want it to contain %q", html, err, part)
-			}
+		if err == nil || err.Error() != want {
+			t.Errorf("html %q: error = %v, want %s", html, err, want)
 		}
 		if _, err := os.Stat("cli"); !os.IsNotExist(err) {
 			t.Fatalf("html %q: generation wrote files before failing", html)
 		}
 	}
 
-	config := project("apps/orders.html")
-	if err := ensureConfigTargets(config); err != nil {
+	if err := generateProject("openapi.yaml", project("apps/orders.html"), false); err != nil {
 		t.Fatal(err)
 	}
-	if got := config.MCP.Apps[0].runtimeApp().HTML; got != appHTML {
-		t.Errorf("HTML = %q", got)
+	source, err := os.ReadFile(filepath.Join("cli", "generated", "mcp_tools.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), strconv.Quote(appHTML)) {
+		t.Errorf("generated source lacks the HTML:\n%s", source)
+	}
+}
+
+// A sync with no spec only writes the scaffold, and still has to load the apps.
+func TestMCPAppSyncWithoutSpec(t *testing.T) {
+	writeFiles(t, map[string]string{
+		"apps/orders.html": appHTML,
+		".bartolo.json": `{"app_name": "acme", "module_path": "example.com/acme",
+			"mcp": {"apps": [{"uri": "ui://acme/orders", "name": "orders", "html": "apps/orders.html"}]}}`,
+	})
+	t.Setenv("PATH", "") // keeps sync from running go mod tidy
+	syncCmd(nil, nil)
+	if _, err := os.Stat(filepath.Join("cmd", "acme", "main.go")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -347,9 +410,7 @@ func TestMCPAppPermissions(t *testing.T) {
 	}
 
 	c := &MCPConfig{Apps: []MCPAppConfig{{URI: "ui://acme/orders", Permissions: []string{"usb"}}}}
-	writeFiles(t, map[string]string{"orders.html": appHTML})
-	c.Apps[0].HTML = "orders.html"
-	err := c.loadAndCheck()
+	err := c.check()
 	if list := "camera, microphone, geolocation, clipboard_write"; err == nil || !strings.Contains(err.Error(), list) {
 		t.Errorf("error = %v, want it to list %s", err, list)
 	}

@@ -119,32 +119,19 @@ because a name can belong to a tool added in custom code.
 | `server_card.endpoint` | 2127 | `/mcp` | The MCP path; the card is served at `<endpoint>/server-card`. |
 | `server_card.public_url` | 2127 | from the request | The endpoint's public URL, else built from `X-Forwarded-Proto`/`X-Forwarded-Host`. |
 | `server_card.repository` | 2127 | none | Source repository URL. |
-| `apps[].uri`, `apps[].name` | 1865 | required | Resource identity. The URI uses the `ui://` scheme and is unique. |
-| `apps[].html` | 1865 | required | UTF-8 HTML file, relative to the directory of `.bartolo.json`. `bartolo generate` reads it into the generated code. |
-| `apps[].title`, `apps[].description` | 1865 | none | Display name and summary of the view. |
-| `apps[].tools` | 1865 | none | Tools whose results the app renders. A tool named by two apps fails `bartolo generate`. A name with no tool fails `mcp` and `mcp list`. |
-| `apps[].csp` | 1865 | host default | Origins the view asks to use: `connect_domains`, `resource_domains`, `frame_domains`, `base_uri_domains`. Each entry is one source, such as `https://api.acme.example`, without spaces, `;` or `,`. Wildcard subdomains such as `https://*.acme.example` are passed through as written. |
-| `apps[].permissions` | 1865 | none | Browser features the view asks for: `camera`, `microphone`, `geolocation`, `clipboard_write`. |
-| `apps[].domain` | 1865 | none | Dedicated sandbox origin, in the format the host expects. |
-| `apps[].prefers_border` | 1865 | host decides | Ask the host to draw (`true`) or omit (`false`) a border. |
+| `apps` | 1865 | none | MCP Apps, HTML views linked to tools. See the [app fields](../website/src/docs/configuration.md#mcp-apps). |
 
 The same options exist in code (`mcpserver.SetMetadata`, `SetListTTL`,
 `SetTraceContext`, `SetProtocolVersions`, `PublishServerCard`) and can be
-overridden from `cli/custom` through `mcpserver.Use`. `mcpserver.AddApp` adds an
-app to the ones in the config.
+overridden from `cli/custom` through `mcpserver.Use`.
 
 Apps are listed in `resources/list` and served with the MIME type
 `text/html;profile=mcp-app`. The server lists a tool's `_meta.ui` to every client,
-whether or not the client advertises the extension. Hosts without MCP Apps
-support ignore it and use the normal tool result. A tool whose visibility leaves
-out `model` stays listed for the host to hide, and discovery and code mode leave
-it out. The spec says a server should
+whether or not the client advertises the extension. The spec says a server should
 check the client's capabilities before it registers UI tools. A generated server
 does not, because its tool list is static and cacheable and every tool returns
-text content.
-
-Code mode and tools that `KeepTools` leaves out limit where a view opens, as
-[Attach an MCP App](../website/src/docs/mcp.md#attach-an-mcp-app) describes.
+text content. [Attach an MCP App](../website/src/docs/mcp.md#attach-an-mcp-app)
+describes visibility, other hosts, discovery and code mode.
 
 ## Routing parameters through headers: `x-bartolo-mcp-header`
 

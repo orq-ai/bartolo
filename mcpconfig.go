@@ -1,13 +1,18 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/orq-ai/bartolo/mcpserver"
 )
@@ -99,17 +104,34 @@ func mcpAppPermissionNames() []string {
 	return names
 }
 
+func (c *ProjectConfig) loadApps() error {
+	if c == nil || c.MCP == nil {
+		return nil
+	}
+	return c.MCP.loadApps()
+}
+
 // loadApps reads each app's HTML file. Bartolo reads .bartolo.json from the
 // working directory, so a relative path is already relative to it.
 func (c *MCPConfig) loadApps() error {
 	for i := range c.Apps {
 		app := &c.Apps[i]
 		if app.HTML == "" {
-			return fmt.Errorf(".bartolo.json mcp.apps[%d] (%q): html is required", i, app.URI)
+			return fmt.Errorf(".bartolo.json mcp.apps[%d].html is required (app %q)", i, app.URI)
 		}
 		data, err := os.ReadFile(app.HTML)
+		var pathErr *fs.PathError
+		switch {
+		case errors.As(err, &pathErr):
+			err = pathErr.Err
+		case err != nil:
+		case strings.TrimSpace(string(data)) == "":
+			err = errors.New("the file is empty")
+		case !utf8.Valid(data):
+			err = errors.New("the file is not valid UTF-8")
+		}
 		if err != nil {
-			return fmt.Errorf(".bartolo.json mcp.apps[%d] (%q): html: %w", i, app.URI, err)
+			return fmt.Errorf(".bartolo.json mcp.apps[%d].html %q: %w", i, app.HTML, err)
 		}
 		app.content = string(data)
 	}
@@ -198,18 +220,18 @@ type MCPServerCardConfig struct {
 	Repository string `json:"repository,omitempty"`
 }
 
-// loadAndCheck reads the app HTML files, then reports a configuration the
-// generated server could not honor, using the same validation the server runs
-// at startup.
-func (c *MCPConfig) loadAndCheck() error {
+// check reports a configuration the generated server could not honor, using the
+// same validation the server runs at startup. Apps must be loaded first.
+func (c *MCPConfig) check() error {
 	if c == nil {
 		return nil
 	}
-	if err := c.loadApps(); err != nil {
-		return err
-	}
+	// These bounds come before runtimeOptions, which converts to a Duration.
 	if c.ListTTLSeconds != nil && *c.ListTTLSeconds < 0 {
 		return fmt.Errorf(".bartolo.json mcp.list_ttl_seconds cannot be negative")
+	}
+	if c.ListTTLSeconds != nil && int64(*c.ListTTLSeconds) > int64(math.MaxInt64/time.Second) {
+		return fmt.Errorf(".bartolo.json mcp.list_ttl_seconds is too large")
 	}
 	if c.CodeModeEndpoint != "" && !c.includesCode() {
 		return fmt.Errorf(".bartolo.json mcp.code_mode_endpoint requires code_mode or a code-capable mode")
@@ -222,9 +244,6 @@ func (c *MCPConfig) loadAndCheck() error {
 					i, app.URI, permission, strings.Join(names, ", "))
 			}
 		}
-		if err := mcpserver.CheckOptions(mcpserver.AddApp(app.runtimeApp())); err != nil {
-			return fmt.Errorf(".bartolo.json mcp.apps[%d] (%q, html %q): %w", i, app.URI, app.HTML, err)
-		}
 	}
 	if err := mcpserver.CheckOptions(c.runtimeOptions()...); err != nil {
 		return fmt.Errorf(".bartolo.json mcp: %w", err)
@@ -232,25 +251,44 @@ func (c *MCPConfig) loadAndCheck() error {
 	return nil
 }
 
-// mcpOption is one option of the generated server, both as the value
-// loadAndCheck validates and as the Go source mcpOptions is written with.
+// mcpOption is one option of the generated server, both as the value check
+// validates and as the Go source mcpOptions is written with.
 type mcpOption struct {
 	value  mcpserver.Option
 	source string
 }
 
-// newMCPOption calls the mcpserver constructor fn, exported as name, and renders
-// that same call with goLiteral.
-func newMCPOption(name string, fn any, args ...any) mcpOption {
-	values := make([]reflect.Value, len(args))
+func option0(fn func() mcpserver.Option) mcpOption {
+	return renderOption(fn, fn())
+}
+
+func option1[A any](fn func(A) mcpserver.Option, a A) mcpOption {
+	return renderOption(fn, fn(a), a)
+}
+
+func option2[A, B any](fn func(A, B) mcpserver.Option, a A, b B) mcpOption {
+	return renderOption(fn, fn(a, b), a, b)
+}
+
+func optionVariadic[A any](fn func(...A) mcpserver.Option, args ...A) mcpOption {
+	values := make([]any, len(args))
+	for i, arg := range args {
+		values[i] = arg
+	}
+	return renderOption(fn, fn(args...), values...)
+}
+
+// renderOption writes the call fn(args...) that produced value. fn must be a
+// top-level function: its symbol name is the one the generated code calls.
+func renderOption(fn any, value mcpserver.Option, args ...any) mcpOption {
+	name := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
 	literals := make([]string, len(args))
 	for i, arg := range args {
-		values[i] = reflect.ValueOf(arg)
-		literals[i] = goLiteral(values[i])
+		literals[i] = goLiteral(reflect.ValueOf(arg))
 	}
 	return mcpOption{
-		value:  reflect.ValueOf(fn).Call(values)[0].Interface().(mcpserver.Option),
-		source: "mcpserver." + name + "(" + strings.Join(literals, ", ") + ")",
+		value:  value,
+		source: name[strings.LastIndex(name, "/")+1:] + "(" + strings.Join(literals, ", ") + ")",
 	}
 }
 
@@ -259,42 +297,35 @@ func (c *MCPConfig) options() []mcpOption {
 		return nil
 	}
 	var opts []mcpOption
-	add := func(name string, fn any, args ...any) {
-		opts = append(opts, newMCPOption(name, fn, args...))
-	}
 	if c.Mode != "" || c.CodeModeEndpoint != "" {
-		add("SetServingMode", mcpserver.SetServingMode, c.Mode, c.CodeModeEndpoint)
+		opts = append(opts, option2(mcpserver.SetServingMode, c.Mode, c.CodeModeEndpoint))
 	}
 	if c.SetupPage {
-		add("PublishSetupPage", mcpserver.PublishSetupPage)
+		opts = append(opts, option0(mcpserver.PublishSetupPage))
 	}
 	if c.Title != "" || c.Description != "" || c.WebsiteURL != "" || len(c.Icons) > 0 {
 		meta := mcpserver.Metadata{Title: c.Title, Description: c.Description, WebsiteURL: c.WebsiteURL}
 		for _, icon := range c.Icons {
 			meta.Icons = append(meta.Icons, mcpserver.Icon{Src: icon.Src, MIMEType: icon.MIMEType, Sizes: icon.Sizes})
 		}
-		add("SetMetadata", mcpserver.SetMetadata, meta)
+		opts = append(opts, option1(mcpserver.SetMetadata, meta))
 	}
 	if c.ListTTLSeconds != nil {
-		add("SetListTTL", mcpserver.SetListTTL, time.Duration(*c.ListTTLSeconds)*time.Second)
+		opts = append(opts, option1(mcpserver.SetListTTL, time.Duration(*c.ListTTLSeconds)*time.Second))
 	}
 	if c.TraceContext != nil {
-		add("SetTraceContext", mcpserver.SetTraceContext, *c.TraceContext)
+		opts = append(opts, option1(mcpserver.SetTraceContext, *c.TraceContext))
 	}
 	if len(c.ProtocolVersions) > 0 {
-		versions := make([]any, len(c.ProtocolVersions))
-		for i, version := range c.ProtocolVersions {
-			versions[i] = version
-		}
-		add("SetProtocolVersions", mcpserver.SetProtocolVersions, versions...)
+		opts = append(opts, optionVariadic(mcpserver.SetProtocolVersions, c.ProtocolVersions...))
 	}
 	if card := c.ServerCard; card != nil {
-		add("PublishServerCard", mcpserver.PublishServerCard, mcpserver.ServerCard{
+		opts = append(opts, option1(mcpserver.PublishServerCard, mcpserver.ServerCard{
 			Name: card.Name, Endpoint: card.Endpoint, PublicURL: card.PublicURL, Repository: card.Repository,
-		})
+		}))
 	}
 	for i := range c.Apps {
-		add("AddApp", mcpserver.AddApp, c.Apps[i].runtimeApp())
+		opts = append(opts, option1(mcpserver.AddApp, c.Apps[i].runtimeApp()))
 	}
 	return opts
 }

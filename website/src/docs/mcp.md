@@ -138,17 +138,53 @@ go build -o shelf ./cmd/shelf
 
 The manifest shows `_meta.ui.resourceUri` on `books_list`. Generation copies the HTML into the Go code, so the binary does not need the file at runtime. Run `bartolo generate` again and rebuild after every change to the HTML.
 
-The host reads the view from the `ui://` resource and renders it in a sandboxed iframe. Your HTML handles the messages between the view and the host. See the [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) for that protocol.
+The host reads the view from the `ui://` resource and renders it in a sandboxed iframe. Your HTML handles the messages between the view and the host. This minimal `apps/books.html` shows the text of each tool result:
+
+```html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Books</title>
+</head>
+<body>
+<pre id="result">Waiting for a result.</pre>
+<script>
+const send = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+window.addEventListener("message", ({ source, data }) => {
+  if (source !== parent || !data) return;
+  if (data.id === 1 && data.result) {
+    send({ method: "ui/notifications/initialized" });
+  } else if (data.method === "ui/notifications/tool-result") {
+    const content = data.params.content || [];
+    document.getElementById("result").textContent = content.map((c) => c.text || "").join("\n");
+  }
+});
+send({
+  id: 1,
+  method: "ui/initialize",
+  params: {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "books", version: "1.0.0" },
+    appCapabilities: {},
+  },
+});
+</script>
+</body>
+</html>
+```
+
+The view sends `ui/initialize` to start the handshake, which it completes with `ui/notifications/initialized`, and the host then delivers each result in a `ui/notifications/tool-result` message. See the [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) for the full protocol.
 
 Linked tools still return their normal content. Clients without MCP Apps support ignore the link and use that result.
 
 The link is on the listed tool. In [code mode](#code-mode-for-large-apis), and for a tool that `KeepTools` leaves out, the tool is not listed, so the host never opens the view for it. The app resource is still served. A tool whose visibility leaves out the model is not searchable or callable through discovery or code mode. If `KeepTools` also leaves such a tool out, nothing can call it, so the server fails to start and `mcp list` fails too. Add the tool to `KeepTools`.
 
-A name under `tools` that matches no tool stops `./shelf mcp` and `./shelf mcp list` with an error that names the app. Generation cannot check it, because the name can belong to a tool you add in Go. Run `mcp list` in CI to catch a renamed operation.
+A name under `tools` that matches no tool stops `./shelf mcp` and `./shelf mcp list` with an error that names the app and the missing tools. Generation cannot check it, because the name can belong to a tool you add in Go. Run `mcp list` in CI to catch a renamed operation.
 
 By default the host lets the view reach no external origins. List the origins it needs under `csp` and browser features under `permissions`. These are requests. The host enforces the content security policy and decides which permissions to grant. See the [app fields](/docs/configuration/#mcp-apps).
 
-To hide a tool from the model but let the view call it, [set its visibility in Go](/docs/custom-code/#add-an-mcp-app). The host enforces visibility too. The server lists the tool to every client and accepts calls to it, so do not use visibility as access control.
+To hide a tool from the model but let the view call it, [set its visibility in Go](/docs/custom-code/#add-an-mcp-app). Visibility is a request to hosts that support MCP Apps, not access control. The server lists the tool to every client and accepts calls to it. On a host without MCP Apps support, the model sees the tool and can call it, so an app-only tool must still be safe for the model to call.
 
 ## Run over HTTP
 

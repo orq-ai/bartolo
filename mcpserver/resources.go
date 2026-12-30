@@ -21,8 +21,7 @@ type resourceDefinition struct {
 	tools []string
 }
 
-// label names the resource in errors.
-func (r resourceDefinition) label() string {
+func (r resourceDefinition) errorLabel() string {
 	kind := "resource"
 	if r.isApp {
 		kind = "app"
@@ -69,17 +68,17 @@ func validateResources(resources []resourceDefinition) error {
 			return errors.New("resource metadata is nil")
 		}
 		if resource.handler == nil {
-			return fmt.Errorf("%s has no handler", resource.label())
+			return fmt.Errorf("%s has no handler", resource.errorLabel())
 		}
 		if strings.TrimSpace(resource.metadata.Name) == "" {
-			return fmt.Errorf("%s has no name", resource.label())
+			return fmt.Errorf("%s has no name", resource.errorLabel())
 		}
 		uri, err := url.Parse(resource.metadata.URI)
 		if err != nil || !uri.IsAbs() {
-			return fmt.Errorf("%s: the URI must be absolute", resource.label())
+			return fmt.Errorf("%s: the URI must be absolute", resource.errorLabel())
 		}
 		if _, exists := seen[resource.metadata.URI]; exists {
-			return fmt.Errorf("%s: duplicate resource URI", resource.label())
+			return fmt.Errorf("%s: duplicate resource URI", resource.errorLabel())
 		}
 		seen[resource.metadata.URI] = struct{}{}
 	}

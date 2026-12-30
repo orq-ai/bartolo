@@ -248,26 +248,24 @@ Two more options shape a hosted server:
 
 #### MCP Apps
 
-An MCP App is an HTML view that a supporting host shows with a tool's result. List apps under `mcp.apps` in `.bartolo.json`, or register one in code:
+An MCP App is an HTML view that a supporting host shows with a tool's result. List apps under `mcp.apps` in `.bartolo.json`:
 
-```go
-mcpserver.Use(
-    mcpserver.AddApp(mcpserver.App{
-        URI:   "ui://acme/orders",
-        Name:  "orders",
-        HTML:  ordersHTML, // one HTML5 document
-        Tools: []string{"orders_list"},
-    }),
-    // A helper only the view calls. It has no view of its own.
-    mcpserver.PatchTool("orders_refresh", func(t *mcpserver.ToolDef) {
-        t.UI = &mcpserver.ToolUI{Visibility: []string{mcpserver.VisibleToApp}}
-    }),
-)
+```json
+{
+  "mcp": {
+    "apps": [
+      {
+        "uri": "ui://acme/orders",
+        "name": "orders",
+        "html": "apps/orders.html",
+        "tools": ["orders_list"]
+      }
+    ]
+  }
+}
 ```
 
-The host hides an app-only tool from the model, and the server leaves it out of discovery and code mode.
-
-Linked tools keep returning their normal results, so clients without MCP Apps support still work. The [MCP server guide](website/src/docs/mcp.md#attach-an-mcp-app) covers the config, and [docs/mcp-conformance.md](docs/mcp-conformance.md#configuring-the-server-the-mcp-block) lists every field.
+The [MCP server guide](website/src/docs/mcp.md#attach-an-mcp-app) shows a view and explains how apps behave, the [configuration reference](website/src/docs/configuration.md#mcp-apps) lists every field, and [custom code](website/src/docs/custom-code.md#add-an-mcp-app) covers registering apps in Go.
 
 ### Excluded operations
 
