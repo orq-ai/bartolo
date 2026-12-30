@@ -16,6 +16,18 @@ type resourceDefinition struct {
 	metadata *mcp.Resource
 	handler  mcp.ResourceHandler
 	err      error
+	// isApp marks an MCP App; tools are the tool names it links.
+	isApp bool
+	tools []string
+}
+
+// label names the resource in errors.
+func (r resourceDefinition) label() string {
+	kind := "resource"
+	if r.isApp {
+		kind = "app"
+	}
+	return fmt.Sprintf("%s %q", kind, r.metadata.URI)
 }
 
 // AddResource registers a resource on the MCP server using the transport's authentication.
@@ -45,6 +57,8 @@ func cloneResource(resource *mcp.Resource) (*mcp.Resource, error) {
 	return &cloned, nil
 }
 
+// validateResources checks plain resources and apps together, since they share
+// one URI space.
 func validateResources(resources []resourceDefinition) error {
 	seen := make(map[string]struct{}, len(resources))
 	for _, resource := range resources {
@@ -55,21 +69,21 @@ func validateResources(resources []resourceDefinition) error {
 			return errors.New("resource metadata is nil")
 		}
 		if resource.handler == nil {
-			return fmt.Errorf("resource %q has no handler", resource.metadata.URI)
+			return fmt.Errorf("%s has no handler", resource.label())
 		}
 		if strings.TrimSpace(resource.metadata.Name) == "" {
-			return fmt.Errorf("resource %q has no name", resource.metadata.URI)
+			return fmt.Errorf("%s has no name", resource.label())
 		}
 		uri, err := url.Parse(resource.metadata.URI)
 		if err != nil || !uri.IsAbs() {
-			return fmt.Errorf("resource URI %q must be absolute", resource.metadata.URI)
+			return fmt.Errorf("%s: the URI must be absolute", resource.label())
 		}
 		if _, exists := seen[resource.metadata.URI]; exists {
-			return fmt.Errorf("duplicate resource URI %q", resource.metadata.URI)
+			return fmt.Errorf("%s: duplicate resource URI", resource.label())
 		}
 		seen[resource.metadata.URI] = struct{}{}
 	}
-	return nil
+	return validateAppTools(resources)
 }
 
 func resourceHandler(handler mcp.ResourceHandler, info serverInfo) mcp.ResourceHandler {

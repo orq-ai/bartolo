@@ -55,7 +55,9 @@ func AddTools(tools ...ToolDef) Option {
 // dropped, or with DiscoverTools stay reachable through its meta-tools. Tools
 // from AddTools are always listed. A name with no generated tool fails
 // serve/list, so an operation renamed in the API surfaces as an error rather
-// than as a tool that silently disappeared. Successive calls add to the list.
+// than as a tool that silently disappeared. Leaving out an app-only tool (see
+// ToolUI.Visibility) also fails, because nothing could call it. Successive calls
+// add to the list.
 func KeepTools(names ...string) Option {
 	return func(c *config) {
 		c.keep = append(c.keep, names...)
@@ -137,8 +139,8 @@ func mergeConfig(cmdCfg *config) *config {
 }
 
 // applyCustomizations runs KeepTools, then RemoveTools, then PatchTool, then
-// AddTools, then WrapAll, and validates the result. It does not apply
-// --tools/--groups/--read-only filters.
+// AddTools, then links AddApp apps to their tools, then WrapAll, and validates
+// the result. It does not apply --tools/--groups/--read-only filters.
 func applyCustomizations(defs []ToolDef, cfg *config) ([]ToolDef, error) {
 	out, err := keepTools(defs, cfg.keep)
 	if err != nil {
@@ -154,6 +156,10 @@ func applyCustomizations(defs []ToolDef, cfg *config) ([]ToolDef, error) {
 		return nil, err
 	}
 	if err := validateTools(out); err != nil {
+		return nil, err
+	}
+	out, err = linkApps(out, cfg.resources)
+	if err != nil {
 		return nil, err
 	}
 	return wrapTools(out, cfg.wraps), nil

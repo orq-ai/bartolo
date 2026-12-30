@@ -109,6 +109,47 @@ Use `--read-only` to exclude writes. Otherwise list each approved operation name
 
 Each execution has a 15-second deadline including API calls, eight calls, a 16 KiB source limit, a 16 MiB interpreter heap budget and a 256 KiB limit per JSON argument object, operation result and returned value. At most four scripts run concurrently per server. The interpreter runs in the server process. Use process-level resource limits and isolation for untrusted tenants.
 
+## Attach an MCP App
+
+An [MCP App](https://modelcontextprotocol.io/extensions/apps/overview) is an HTML view that a supporting host shows with a tool's result. Write the view as one HTML5 document and save it in your project, for example as `apps/books.html`. Link it to one or more tools in the `mcp` block of `.bartolo.json`.
+
+```json
+{
+  "mcp": {
+    "apps": [
+      {
+        "uri": "ui://shelf/books",
+        "name": "books",
+        "title": "Books",
+        "description": "A table of books.",
+        "html": "apps/books.html",
+        "tools": ["books_list"]
+      }
+    ]
+  }
+}
+```
+
+```sh
+bartolo generate openapi.yaml
+go build -o shelf ./cmd/shelf
+./shelf mcp list
+```
+
+The manifest shows `_meta.ui.resourceUri` on `books_list`. Generation copies the HTML into the Go code, so the binary does not need the file at runtime. Run `bartolo generate` again and rebuild after every change to the HTML.
+
+The host reads the view from the `ui://` resource and renders it in a sandboxed iframe. Your HTML handles the messages between the view and the host. See the [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) for that protocol.
+
+Linked tools still return their normal content. Clients without MCP Apps support ignore the link and use that result.
+
+The link is on the listed tool. In [code mode](#code-mode-for-large-apis), and for a tool that `KeepTools` leaves out, the tool is not listed, so the host never opens the view for it. The app resource is still served. A tool whose visibility leaves out the model is not searchable or callable through discovery or code mode. If `KeepTools` also leaves such a tool out, nothing can call it, so the server fails to start and `mcp list` fails too. Add the tool to `KeepTools`.
+
+A name under `tools` that matches no tool stops `./shelf mcp` and `./shelf mcp list` with an error that names the app. Generation cannot check it, because the name can belong to a tool you add in Go. Run `mcp list` in CI to catch a renamed operation.
+
+By default the host lets the view reach no external origins. List the origins it needs under `csp` and browser features under `permissions`. These are requests. The host enforces the content security policy and decides which permissions to grant. See the [app fields](/docs/configuration/#mcp-apps).
+
+To hide a tool from the model but let the view call it, [set its visibility in Go](/docs/custom-code/#add-an-mcp-app). The host enforces visibility too. The server lists the tool to every client and accepts calls to it, so do not use visibility as access control.
+
 ## Run over HTTP
 
 Use stateless Streamable HTTP when a client connects over the network. Start with a loopback listener for local development.

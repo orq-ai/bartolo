@@ -166,6 +166,9 @@ func Register(root *cobra.Command) {
 }
 `
 
+// e2eAppHTML mixes the quotes a Go string literal has to escape.
+const e2eAppHTML = "<!doctype html>\n<script>const s = `\"q\" \\n ${1}`;</script>\n"
+
 // runCmd runs name with args in dir and fails the test on error.
 func runCmd(t *testing.T, dir, name string, args ...string) {
 	t.Helper()
@@ -204,7 +207,14 @@ func TestMCPEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	var cfg map[string]any
 	require.NoError(t, json.Unmarshal(data, &cfg))
-	cfg["mcp"] = map[string]any{"code_mode": true}
+	cfg["mcp"] = map[string]any{"code_mode": true, "apps": []any{map[string]any{
+		"uri": "ui://mcpe2e/ping", "name": "ping", "title": "Ping", "description": "Shows a ping.",
+		"html": "apps/ping.html", "tools": []string{"ping_ping", "custom_ping"},
+		"csp":         map[string]any{"connect_domains": []string{"https://api.acme.example"}},
+		"permissions": []string{"clipboard_write"}, "prefers_border": true,
+	}}}
+	require.NoError(t, os.Mkdir(filepath.Join(scaffold, "apps"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(scaffold, "apps", "ping.html"), []byte(e2eAppHTML), 0o600))
 	data, err = json.Marshal(cfg)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(configPath, data, 0o600))
@@ -256,6 +266,25 @@ func TestMCPEndToEnd(t *testing.T) {
 			assert.Contains(t, shape.Properties, prop, "echo schema should carry property %q", prop)
 		}
 		assert.Equal(t, []string{"message"}, shape.Required, "only the body's required prop is required")
+	})
+
+	t.Run("AppFromConfig", func(t *testing.T) {
+		const uri = "ui://mcpe2e/ping"
+		for _, name := range []string{"ping_ping", "custom_ping"} {
+			require.Contains(t, tools, name)
+			ui, _ := tools[name].Meta["ui"].(map[string]any)
+			assert.Equal(t, uri, ui["resourceUri"], "%s should link to the app", name)
+		}
+		assert.NotContains(t, tools["echo_echo"].Meta, "ui", "an unlinked tool has no app")
+
+		res, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+		require.NoError(t, err, "read the app")
+		require.Len(t, res.Contents, 1)
+		assert.Equal(t, "text/html;profile=mcp-app", res.Contents[0].MIMEType)
+		assert.Equal(t, e2eAppHTML, res.Contents[0].Text, "the HTML file must arrive unchanged")
+		meta, err := json.Marshal(res.Contents[0].Meta["ui"])
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"csp":{"connectDomains":["https://api.acme.example"]},"permissions":{"clipboardWrite":{}},"prefersBorder":true}`, string(meta))
 	})
 
 	t.Run("ReadOnlyAnnotationOnGetOp", func(t *testing.T) {

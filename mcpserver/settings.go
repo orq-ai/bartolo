@@ -131,15 +131,19 @@ func (s settings) implementation(name, version string) *mcp.Implementation {
 }
 
 // CheckOptions reports options a server could not honor, such as an
-// unsupported protocol version or an incomplete Server Card, without building
-// one. The generator calls it so a bad .bartolo.json fails generate rather than
-// the server at startup.
+// unsupported protocol version, an incomplete Server Card or an app without
+// HTML, without building one. It has no tools, so it cannot check the names in
+// App.Tools. The generator calls it so a bad .bartolo.json fails generate
+// rather than the server at startup.
 func CheckOptions(opts ...Option) error {
 	cfg := &config{}
 	for _, o := range opts {
 		o(cfg)
 	}
-	return cfg.settings.validate()
+	if err := cfg.settings.validate(); err != nil {
+		return err
+	}
+	return validateResources(cfg.resources)
 }
 
 // validate reports settings the server could not honor, before it starts.
@@ -213,7 +217,7 @@ func (c ServerCard) endpoint() string {
 // undeclaredMethods are requests for features a generated server never
 // declares. The SDK answers some of them anyway, which tells a client the
 // server supports a feature its discover/initialize result says it does not
-// (SEP-2575). Prompts and resources are declared instead (with none to list),
+// (SEP-2575). Prompts and resources are declared instead (empty unless registered),
 // so list requests and their caching hints (SEP-2549) behave as the spec
 // expects; logging is deprecated (SEP-2577) and never emitted.
 var undeclaredMethods = map[string]bool{
@@ -224,13 +228,18 @@ var undeclaredMethods = map[string]bool{
 }
 
 // capabilities are what a generated server declares: tools, plus prompts and
-// resources it has none of, which it answers with empty lists.
-func capabilities() *mcp.ServerCapabilities {
-	return &mcp.ServerCapabilities{
+// resources, which it answers with empty lists when it has none. The MCP Apps
+// extension is declared only by a server with an app.
+func capabilities(resources []resourceDefinition) *mcp.ServerCapabilities {
+	caps := &mcp.ServerCapabilities{
 		Tools:     &mcp.ToolCapabilities{},
 		Prompts:   &mcp.PromptCapabilities{},
 		Resources: &mcp.ResourceCapabilities{},
 	}
+	if hasApp(resources) {
+		caps.AddExtension(UIExtension, nil)
+	}
+	return caps
 }
 
 // rejectUndeclaredMethods answers undeclaredMethods with Method not found.

@@ -112,6 +112,19 @@ type serverInfo struct {
 	settings settings
 }
 
+// serverInfo is what every view of the server shares.
+func (c *config) serverInfo(name, version string) serverInfo {
+	return serverInfo{
+		name:                name,
+		version:             version,
+		instructions:        c.instructions,
+		cacheScope:          "public",
+		settings:            c.settings,
+		resources:           c.resources,
+		receivingMiddleware: c.receivingMiddleware,
+	}
+}
+
 // filterTools narrows the tool list per the --tools / --groups / --read-only
 // flags. An empty filter returns every tool. When --tools is set it selects by
 // exact name; --groups selects by group; --read-only keeps only ReadOnly
@@ -169,15 +182,7 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 			if err != nil {
 				return err
 			}
-			info := serverInfo{
-				name:                appName,
-				version:             version,
-				instructions:        runtime.instructions,
-				cacheScope:          "public",
-				settings:            runtime.settings,
-				resources:           runtime.resources,
-				receivingMiddleware: runtime.receivingMiddleware,
-			}
+			info := runtime.serverInfo(appName, version)
 
 			if http.addr == "" {
 				if err := rejectHTTPOnlyFlags(cmd.Flags()); err != nil {
@@ -342,6 +347,7 @@ type manifestTool struct {
 	Annotations  *mcp.ToolAnnotations `json:"annotations,omitempty"`
 	InputSchema  json.RawMessage      `json:"inputSchema,omitempty"`
 	OutputSchema json.RawMessage      `json:"outputSchema,omitempty"`
+	Meta         mcp.Meta             `json:"_meta,omitempty"`
 }
 
 // writeManifest prints the selected tools as a JSON array to w.
@@ -355,6 +361,7 @@ func writeManifest(w io.Writer, defs []ToolDef) error {
 			Annotations:  d.annotations(),
 			InputSchema:  d.InputSchema,
 			OutputSchema: d.OutputSchema,
+			Meta:         d.meta(),
 		})
 	}
 	enc := json.NewEncoder(w)
@@ -392,7 +399,8 @@ func serveStdio(ctx context.Context, info serverInfo, defs []ToolDef) error {
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
 
-// buildServer constructs an *mcp.Server with the configured tools and resources.
+// buildServer constructs an *mcp.Server with the configured tools, resources
+// and apps.
 //
 // The server declares tools and resources, plus prompts it has none of (see
 // capabilities): never logging, deprecated as of 2026-07-28 (SEP-2577), which
@@ -413,7 +421,7 @@ func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 	ttlMs := int(info.settings.ttl() / time.Millisecond)
 	server := mcp.NewServer(info.settings.implementation(info.name, info.version), &mcp.ServerOptions{
 		Instructions:              info.instructions,
-		Capabilities:              capabilities(),
+		Capabilities:              capabilities(info.resources),
 		Logger:                    slog.New(slog.NewTextHandler(cli.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		SupportedProtocolVersions: info.settings.protocolVersions,
 		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
@@ -470,6 +478,7 @@ func registerTool(server *mcp.Server, def ToolDef, info serverInfo) (err error) 
 		Description: def.Description,
 		InputSchema: inputSchema,
 		Annotations: def.annotations(),
+		Meta:        def.meta(),
 	}
 	if len(def.OutputSchema) > 0 {
 		tool.OutputSchema = def.OutputSchema

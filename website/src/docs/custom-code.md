@@ -53,6 +53,33 @@ mcpserver.Use(
 
 Rebuild and run `./shelf mcp list` to check the description. Use `AddTools` for your own tools, `RemoveTools` to drop named tools, and `KeepTools` for a fixed list. An unknown name in `KeepTools` fails startup so a renamed operation is visible.
 
+## Add an MCP App
+
+You can [attach an app in `.bartolo.json`](/docs/mcp/#attach-an-mcp-app) without writing Go. Use `AddApp` when you build the HTML in code or link a tool you added yourself. This example assumes `booksHTML` is a string holding the HTML document.
+
+```go
+mcpserver.Use(
+    mcpserver.AddApp(mcpserver.App{
+        URI:   "ui://shelf/books",
+        Name:  "books",
+        HTML:  booksHTML,
+        Tools: []string{"books_list"},
+    }),
+)
+```
+
+`AddApp` adds to the apps in the config. Each app needs its own URI. `CSP`, `Permissions`, `Domain` and `PrefersBorder` match the [configuration fields](/docs/configuration/#mcp-apps).
+
+To control who can use a tool, set `ToolDef.UI` with `PatchTool`. This makes `books_get` a helper that only the view calls. It has no view of its own, so it has no `ResourceURI`.
+
+```go
+mcpserver.PatchTool("books_get", func(t *mcpserver.ToolDef) {
+    t.UI = &mcpserver.ToolUI{Visibility: []string{mcpserver.VisibleToApp}}
+})
+```
+
+`ResourceURI` and `Visibility` are independent, and at least one must be set. A `ResourceURI` must name a registered app. Visibility defaults to both `VisibleToModel` and `VisibleToApp`. The host enforces it for listed tools. The server also leaves a tool without `VisibleToModel` out of [discovery](/docs/mcp/#attach-an-mcp-app) and code mode.
+
 ## Extend SDKs
 
 To add an API method across all 13 SDKs, keep the upstream schema and a second local file. Download [openapi.yaml](/openapi.yaml) and [extra.yaml](/extra.yaml) into the same directory. The extra file declares `GET /featured` and reuses the upstream `Book` schema.

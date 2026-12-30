@@ -246,6 +246,29 @@ Two more options shape a hosted server:
 
 `Use` is applied when the server starts (and for `mcp list`), so it works for both stdio and `--http`. Wrappers run after JSON Schema validation. An `AddTools` name collision, an invalid tool name, a missing handler, or a non-object input schema fails `mcp` and `mcp list` with an error naming the tool. A tool with no `InputSchema` takes no arguments.
 
+#### MCP Apps
+
+An MCP App is an HTML view that a supporting host shows with a tool's result. List apps under `mcp.apps` in `.bartolo.json`, or register one in code:
+
+```go
+mcpserver.Use(
+    mcpserver.AddApp(mcpserver.App{
+        URI:   "ui://acme/orders",
+        Name:  "orders",
+        HTML:  ordersHTML, // one HTML5 document
+        Tools: []string{"orders_list"},
+    }),
+    // A helper only the view calls. It has no view of its own.
+    mcpserver.PatchTool("orders_refresh", func(t *mcpserver.ToolDef) {
+        t.UI = &mcpserver.ToolUI{Visibility: []string{mcpserver.VisibleToApp}}
+    }),
+)
+```
+
+The host hides an app-only tool from the model, and the server leaves it out of discovery and code mode.
+
+Linked tools keep returning their normal results, so clients without MCP Apps support still work. The [MCP server guide](website/src/docs/mcp.md#attach-an-mcp-app) covers the config, and [docs/mcp-conformance.md](docs/mcp-conformance.md#configuring-the-server-the-mcp-block) lists every field.
+
 ### Excluded operations
 
 Some operations are not bridged as tools and are reported (with reasons) in the generate summary:

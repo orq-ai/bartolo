@@ -121,3 +121,25 @@ func TestDiscoveryStructuredResults(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoveryLeavesOutAppOnlyTools(t *testing.T) {
+	cfg := &config{discover: true}
+	PatchTool("echo_echo", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToModel}} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToApp}} })(cfg)
+	_, listed, err := prepareTools(generatedEchoTools, cfg, filterOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := newSession(t, listed)
+
+	codeCall(t, cs, searchOperationsTool, map[string]any{"query": "delete"}, false, `"total":0`)
+	codeCall(t, cs, searchOperationsTool, map[string]any{"query": "echo"}, false, `"name":"echo_echo"`)
+	for _, tool := range []string{describeOperationTool, callReadOperationTool, callOperationTool} {
+		codeCall(t, cs, tool, map[string]any{"name": "echo_delete"}, true, `no operation named "echo_delete"`)
+	}
+	codeCall(t, cs, callOperationTool, map[string]any{"name": "echo_echo", "arguments": map[string]any{"name": "a"}}, false, `"echoed":"a"`)
+
+	// The host, not the server, hides the listed tool; the app calls it directly.
+	assertJSON(t, "echo_delete _meta", toolMetas(t, cs)["echo_delete"], `{"ui":{"visibility":["app"]}}`)
+	codeCall(t, cs, "echo_delete", nil, false, `"ok":true`)
+}

@@ -48,7 +48,7 @@ type operationCatalog struct {
 }
 
 func newOperationCatalog(defs []ToolDef) *operationCatalog {
-	ops := slices.Clone(defs)
+	ops := slices.DeleteFunc(slices.Clone(defs), func(d ToolDef) bool { return !d.modelMayUse() })
 	sort.Slice(ops, func(i, j int) bool { return ops[i].Name < ops[j].Name })
 	return &operationCatalog{ops: ops, resolved: map[string]*jsonschema.Resolved{}}
 }
@@ -142,7 +142,7 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 			OutputSchema:  callOutputSchema,
 			dynamicResult: true,
 			ReadOnly:      true,
-			OpenWorld:     slices.ContainsFunc(defs, func(op ToolDef) bool { return op.ReadOnly && op.OpenWorld }),
+			OpenWorld:     slices.ContainsFunc(c.ops, func(op ToolDef) bool { return op.ReadOnly && op.OpenWorld }),
 			Handler:       c.callReadOnly,
 		},
 		{
@@ -155,7 +155,7 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 			OutputSchema:  callOutputSchema,
 			dynamicResult: true,
 			Destructive:   true,
-			OpenWorld:     slices.ContainsFunc(defs, func(op ToolDef) bool { return op.OpenWorld }),
+			OpenWorld:     slices.ContainsFunc(c.ops, func(op ToolDef) bool { return op.OpenWorld }),
 			Handler:       c.call,
 		},
 	}

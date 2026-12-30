@@ -5,5 +5,16 @@
   "icons": [{"src": "https://github.com/orq-ai.png", "mime_type": "image/png", "sizes": ["48x48"]}],
   "list_ttl_seconds": 300,
   "trace_context": true,
-  "server_card": {"name": "ai.orq/bartolo-conformance", "endpoint": "/mcp", "repository": "https://github.com/orq-ai/bartolo"}
+  "server_card": {"name": "ai.orq/bartolo-conformance", "endpoint": "/mcp", "repository": "https://github.com/orq-ai/bartolo"},
+  "apps": [
+    {
+      "uri": "ui://bartolo-conformance/widgets",
+      "name": "widgets",
+      "title": "Widgets",
+      "description": "The result of the widget list tool as text.",
+      "html": "apps/widgets.html",
+      "tools": ["widgets_list"],
+      "prefers_border": true
+    }
+  ]
 }

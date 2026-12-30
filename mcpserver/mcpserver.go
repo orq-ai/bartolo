@@ -75,8 +75,13 @@ type ToolDef struct {
 	// structured error result.
 	Handler ToolHandler
 
+	// UI is the tool's MCP Apps metadata (SEP-1865): a link to the app whose
+	// view renders its results, a visibility restriction, or both. Nil when it
+	// has neither.
+	UI *ToolUI
+
 	// hidden marks a generated tool KeepTools left out: not listed, and only
-	// reachable through DiscoverTools.
+	// reachable through DiscoverTools, whose meta-tools skip app-only tools.
 	hidden bool
 	// Discovery calls preserve object results and wrap only unstructured
 	// values in structuredContent. Their text stays compatible with old clients.

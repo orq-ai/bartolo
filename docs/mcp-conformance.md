@@ -21,7 +21,7 @@ name.
 | Requirement set | Passing checks | Baselined |
 | --- | --- | --- |
 | `2025-11-25` | 46 | 22 |
-| `2026-07-28` | 125 | 29 |
+| `2026-07-28` | 126 | 29 |
 
 Tasks (SEP-2663) and other extensions run but are not scored: SEP-1730 makes
 extensions optional for every SDK tier.
@@ -34,7 +34,7 @@ extensions optional for every SDK tier.
 | --- | --- | --- |
 | [2575](https://modelcontextprotocol.io/seps/2575-stateless-mcp) | Stateless MCP: `server/discover`, per-request `_meta` | conformance `server-stateless` (24 checks) |
 | [2567](https://modelcontextprotocol.io/seps/2567-sessionless-mcp) | Sessionless: no `Mcp-Session-Id`, stateless HTTP | conformance `server-stateless`, `dns-rebinding-protection` |
-| [2549](https://modelcontextprotocol.io/seps/2549-TTL-for-list-results) | `ttlMs` / `cacheScope` on list and discover results | conformance `caching` (7 checks); `mcp.list_ttl_seconds` |
+| [2549](https://modelcontextprotocol.io/seps/2549-TTL-for-list-results) | `ttlMs` / `cacheScope` on list and discover results | conformance `caching` (8 checks); `mcp.list_ttl_seconds` |
 | [2243](https://modelcontextprotocol.io/seps/2243-http-standardization) | `Mcp-Method` / `Mcp-Name` and `x-mcp-header` parameters | conformance `http-header-validation`, `http-custom-header-server-validation`; `x-bartolo-mcp-header` |
 | [2106](https://modelcontextprotocol.io/seps/2106-json-schema-2020-12), [1613](https://modelcontextprotocol.io/seps/1613-establish-json-schema-2020-12-as-default-dialect-f) | Tool schemas are JSON Schema 2020-12, passed through intact | conformance `json-schema-2020-12`, `tools-list` |
 | [2164](https://modelcontextprotocol.io/seps/2164-resource-not-found-error) | Resource not found is `-32602` | conformance `sep-2164-resource-not-found` |
@@ -47,19 +47,21 @@ extensions optional for every SDK tier.
 | [973](https://modelcontextprotocol.io/seps/973-expose-additional-metadata-for-implementations-res) | Server title, description, website, icons | `mcp.title`, `mcp.website_url`, `mcp.icons`; `mcpserver` tests |
 | [2127](https://modelcontextprotocol.io/seps/2127-mcp-server-cards) | Server Card at `<endpoint>/server-card` | `mcp.server_card`; served cards validated against the official schema |
 | [414](https://modelcontextprotocol.io/seps/414-request-meta) | W3C trace context from `_meta` (or HTTP headers) reaches the API | `mcp.trace_context` (default on); `mcpserver` tests |
+| [1865](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp) | MCP Apps: HTML views as `ui://` resources, linked from tools through `_meta.ui` | `mcp.apps`, `mcpserver.AddApp`; `mcpserver` tests |
 
 **➖ Not used by design.** A generated server turns an API into tools.
 
 - **2322, 1577, 1330, 1034, 1036.** It never asks the client for anything: no multi round-trip requests (2322), sampling (1577), or elicitation (1330, 1034, 1036).
-- **Completion.** It has no prompts or resource templates to complete, and declares prompts and resources with none to list.
+- **Completion.** It has no prompts or resource templates to complete, and declares prompts and resources, whose lists are empty unless apps or resources are registered.
 - **1699.** SSE polling is gone in `2026-07-28`, and the server is stateless.
 
-**❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730) and the server declares none.
+**❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730). The server
+declares only `io.modelcontextprotocol/ui` (MCP Apps), and only when it has an
+app. Without one it declares no extensions.
 
 - **Tasks** (2663, previously 1686).
-- **MCP Apps** (1865).
 - **Skills** (2640).
-- **The extensions framework** (2133).
+- **The extensions framework** (2133), beyond declaring MCP Apps support.
 
 **Not server requirements.**
 
@@ -70,7 +72,9 @@ extensions optional for every SDK tier.
 
 `.bartolo.json` takes an optional `mcp` block; `bartolo generate` validates it
 with the checks the server runs at startup and renders it into the generated
-`mcpOptions()`. Every field is optional.
+`mcpOptions()`. Every field is optional, except that an app needs `uri`, `name`
+and `html`. Only the names in `apps[].tools` wait for the server to check them,
+because a name can belong to a tool added in custom code.
 
 ```json
 {
@@ -87,7 +91,20 @@ with the checks the server runs at startup and renders it into the generated
       "endpoint": "/mcp",
       "public_url": "https://mcp.acme.example/mcp",
       "repository": "https://github.com/acme/mcp"
-    }
+    },
+    "apps": [
+      {
+        "uri": "ui://acme/orders",
+        "name": "orders",
+        "title": "Orders",
+        "description": "A table of orders.",
+        "html": "apps/orders.html",
+        "tools": ["orders_list"],
+        "csp": { "connect_domains": ["https://api.acme.example"] },
+        "permissions": ["clipboard_write"],
+        "prefers_border": true
+      }
+    ]
   }
 }
 ```
@@ -102,10 +119,32 @@ with the checks the server runs at startup and renders it into the generated
 | `server_card.endpoint` | 2127 | `/mcp` | The MCP path; the card is served at `<endpoint>/server-card`. |
 | `server_card.public_url` | 2127 | from the request | The endpoint's public URL, else built from `X-Forwarded-Proto`/`X-Forwarded-Host`. |
 | `server_card.repository` | 2127 | none | Source repository URL. |
+| `apps[].uri`, `apps[].name` | 1865 | required | Resource identity. The URI uses the `ui://` scheme and is unique. |
+| `apps[].html` | 1865 | required | UTF-8 HTML file, relative to the directory of `.bartolo.json`. `bartolo generate` reads it into the generated code. |
+| `apps[].title`, `apps[].description` | 1865 | none | Display name and summary of the view. |
+| `apps[].tools` | 1865 | none | Tools whose results the app renders. A tool named by two apps fails `bartolo generate`. A name with no tool fails `mcp` and `mcp list`. |
+| `apps[].csp` | 1865 | host default | Origins the view asks to use: `connect_domains`, `resource_domains`, `frame_domains`, `base_uri_domains`. Each entry is one source, such as `https://api.acme.example`, without spaces, `;` or `,`. Wildcard subdomains such as `https://*.acme.example` are passed through as written. |
+| `apps[].permissions` | 1865 | none | Browser features the view asks for: `camera`, `microphone`, `geolocation`, `clipboard_write`. |
+| `apps[].domain` | 1865 | none | Dedicated sandbox origin, in the format the host expects. |
+| `apps[].prefers_border` | 1865 | host decides | Ask the host to draw (`true`) or omit (`false`) a border. |
 
 The same options exist in code (`mcpserver.SetMetadata`, `SetListTTL`,
 `SetTraceContext`, `SetProtocolVersions`, `PublishServerCard`) and can be
-overridden from `cli/custom` through `mcpserver.Use`.
+overridden from `cli/custom` through `mcpserver.Use`. `mcpserver.AddApp` adds an
+app to the ones in the config.
+
+Apps are listed in `resources/list` and served with the MIME type
+`text/html;profile=mcp-app`. The server lists a tool's `_meta.ui` to every client,
+whether or not the client advertises the extension. Hosts without MCP Apps
+support ignore it and use the normal tool result. A tool whose visibility leaves
+out `model` stays listed for the host to hide, and discovery and code mode leave
+it out. The spec says a server should
+check the client's capabilities before it registers UI tools. A generated server
+does not, because its tool list is static and cacheable and every tool returns
+text content.
+
+Code mode and tools that `KeepTools` leaves out limit where a view opens, as
+[Attach an MCP App](../website/src/docs/mcp.md#attach-an-mcp-app) describes.
 
 ## Routing parameters through headers: `x-bartolo-mcp-header`
 

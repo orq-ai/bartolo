@@ -124,6 +124,41 @@ Configure these inside `mcp`. Transport and authentication are selected at [runt
 | `trace_context` | Forward W3C trace context to the API. Defaults to true. |
 | `protocol_versions` | Restrict negotiation to a list of supported revisions. Omit for the normal supported set. |
 | `server_card` | Publish an HTTP server card. Set a reverse-DNS `name` and a server `description` in the parent block. Optional keys are `endpoint`, `public_url`, and `repository`. |
+| `apps` | Array of [MCP Apps](#mcp-apps), HTML views linked to tools. |
+
+## MCP Apps
+
+Each entry in `mcp.apps` describes one HTML view. `uri`, `name` and `html` are required. See [how to attach an app](/docs/mcp/#attach-an-mcp-app).
+
+```json
+{
+  "mcp": {
+    "apps": [
+      {
+        "uri": "ui://shelf/books",
+        "name": "books",
+        "html": "apps/books.html",
+        "tools": ["books_list"],
+        "csp": { "resource_domains": ["https://covers.example"] },
+        "permissions": ["clipboard_write"],
+        "prefers_border": true
+      }
+    ]
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `uri` | Resource URI. It must start with `ui://`, name a host or a path, like `ui://shelf/books`, and be unique. |
+| `name` | Resource name. |
+| `title`, `description` | Display name and summary of the view. |
+| `html` | Path to the HTML file, relative to the directory of `.bartolo.json`. The file must be UTF-8. A missing, empty or non-UTF-8 file stops generation. |
+| `tools` | Exact names of the tools whose results the view renders. A tool can link to only one app, which generation checks. A name with no tool stops the server and `mcp list`, not generation, because the name can belong to a tool added in Go. |
+| `csp` | Origins the view needs. `connect_domains` covers network requests, `resource_domains` covers scripts, styles, images, fonts and media, `frame_domains` covers nested frames and `base_uri_domains` covers the document base URI. Each entry is one source, such as `https://api.acme.example`, without spaces, `;` or `,`. Wildcard subdomains such as `https://*.acme.example` are passed through as written. |
+| `permissions` | Browser features the view asks for. Use `camera`, `microphone`, `geolocation` or `clipboard_write`. |
+| `domain` | Dedicated sandbox origin to ask the host for. The format depends on the host. |
+| `prefers_border` | Ask the host to draw (`true`) or omit (`false`) a border. Omit the key to let the host decide. |
 
 ## SDK options
 

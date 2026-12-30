@@ -1,10 +1,20 @@
 package main
 
 import (
+	"encoding/json"
+	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/orq-ai/bartolo/mcpserver"
+	"github.com/stretchr/testify/assert"
 )
 
 func headerSpec(annotation string) string {
@@ -66,6 +76,10 @@ func TestMCPHeaderAnnotationRejectsWhatTheSDKRefuses(t *testing.T) {
 func intPtr(n int) *int    { return &n }
 func boolPtr(b bool) *bool { return &b }
 
+// appHTML has what a careless quoting would break: backquotes, quotes, a
+// backslash, template braces and newlines.
+const appHTML = "<!doctype html>\n<script>const s = `a ${1} \"b\" \\n {{ .X }}`;</script>\n"
+
 func fullMCPConfig() *MCPConfig {
 	return &MCPConfig{
 		Title:            "Acme",
@@ -80,15 +94,38 @@ func fullMCPConfig() *MCPConfig {
 		TraceContext:     boolPtr(false),
 		ProtocolVersions: []string{"2026-07-28", "2025-11-25"},
 		ServerCard:       &MCPServerCardConfig{Name: "example.acme/api", Endpoint: "/v2/mcp", Repository: "https://github.com/acme/mcp"},
+		Apps: []MCPAppConfig{{
+			URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.",
+			HTML: "apps/orders.html", content: appHTML, Tools: []string{"orders_list"},
+			CSP:         &MCPAppCSPConfig{ConnectDomains: []string{"https://api.acme.example"}},
+			Permissions: []string{"clipboard_write"}, PrefersBorder: boolPtr(false),
+		}, {
+			URI: "ui://acme/plain", Name: "plain", HTML: "apps/plain.html", content: "<p>plain</p>",
+		}},
+	}
+}
+
+// writeFiles moves the test into an empty directory holding files.
+func writeFiles(t *testing.T, files map[string]string) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	for path, content := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
 func TestMCPConfigCheck(t *testing.T) {
-	if err := fullMCPConfig().check(); err != nil {
+	writeFiles(t, map[string]string{"apps/orders.html": appHTML, "apps/plain.html": "<p>plain</p>", "apps/empty.html": ""})
+	if err := fullMCPConfig().loadAndCheck(); err != nil {
 		t.Fatalf("a valid config was refused: %v", err)
 	}
 	var none *MCPConfig
-	if err := none.check(); err != nil {
+	if err := none.loadAndCheck(); err != nil {
 		t.Errorf("no mcp block must be valid: %v", err)
 	}
 	for name, mutate := range map[string]func(*MCPConfig){
@@ -102,10 +139,16 @@ func TestMCPConfigCheck(t *testing.T) {
 		"setup without card":       func(c *MCPConfig) { c.ServerCard = nil },
 		"overlapping endpoints":    func(c *MCPConfig) { c.CodeModeEndpoint = c.ServerCard.Endpoint },
 		"unlinked code endpoint":   func(c *MCPConfig) { c.Mode, c.CodeMode = "normal", false },
+		"unknown app permission":   func(c *MCPConfig) { c.Apps[0].Permissions = []string{"clipboard-write"} },
+		"app without a name":       func(c *MCPConfig) { c.Apps[0].Name = "" },
+		"app URI not ui://":        func(c *MCPConfig) { c.Apps[0].URI = "https://acme.example/orders" },
+		"duplicate app URI":        func(c *MCPConfig) { c.Apps[1].URI = c.Apps[0].URI },
+		"empty CSP origin":         func(c *MCPConfig) { c.Apps[0].CSP.ConnectDomains = []string{""} },
+		"app HTML file empty":      func(c *MCPConfig) { c.Apps[0].HTML = "apps/empty.html" },
 	} {
 		c := fullMCPConfig()
 		mutate(c)
-		if err := c.check(); err == nil {
+		if err := c.loadAndCheck(); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
 	}
@@ -127,12 +170,187 @@ func TestMCPConfigRendersValidGo(t *testing.T) {
 		`mcpserver.PublishSetupPage()`,
 		`mcpserver.SetListTTL(120 * time.Second)`,
 		`mcpserver.SetTraceContext(false)`,
-		`mcpserver.SetProtocolVersions([]string{"2026-07-28", "2025-11-25"}...)`,
-		`mcpserver.PublishServerCard(mcpserver.ServerCard{Name: "example.acme/api", Endpoint: "/v2/mcp"`,
+		`mcpserver.SetProtocolVersions("2026-07-28", "2025-11-25")`,
+		`mcpserver.SetMetadata(mcpserver.Metadata{Title: "Acme", Description: "Acme's API as MCP tools.", WebsiteURL: "https://acme.example", ` +
+			`Icons: []mcpserver.Icon{mcpserver.Icon{Src: "https://acme.example/icon.png", MIMEType: "image/png", Sizes: []string{"48x48"}}}})`,
+		`mcpserver.PublishServerCard(mcpserver.ServerCard{Name: "example.acme/api", Endpoint: "/v2/mcp", Repository: "https://github.com/acme/mcp"})`,
 		`"time"`,
+		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.", HTML: ` + strconv.Quote(appHTML) +
+			`, Tools: []string{"orders_list"}, CSP: &mcpserver.AppCSP{ConnectDomains: []string{"https://api.acme.example"}}, ` +
+			`Permissions: mcpserver.AppPermissions{ClipboardWrite: true}, PrefersBorder: new(false)})`,
+		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/plain", Name: "plain", HTML: "<p>plain</p>"})`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("generated source lacks %s", want)
 		}
+	}
+}
+
+// fill sets v and everything below it to a non-zero value, and records the
+// struct fields it passed as "Type.Field" and the strings it wrote.
+func fill(t *testing.T, v reflect.Value, path string, fields, values map[string]bool) {
+	t.Helper()
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(path)
+		values[path] = true
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fill(t, v.Elem(), path, fields, values)
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 2, 2))
+		for i := range v.Len() {
+			fill(t, v.Index(i), path+"."+strconv.Itoa(i), fields, values)
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			name := v.Type().Field(i).Name
+			fields[v.Type().String()+"."+name] = true
+			fill(t, v.Field(i), path+"."+name, fields, values)
+		}
+	default:
+		t.Fatalf("%s: teach fill and goLiteral about %s", path, v.Type())
+	}
+}
+
+// Every field of mcpserver.App, nested ones included, reaches the generated
+// source.
+func TestMCPAppSourceHasEveryField(t *testing.T) {
+	var app mcpserver.App
+	wantFields, wantValues := map[string]bool{}, map[string]bool{}
+	fill(t, reflect.ValueOf(&app).Elem(), "App", wantFields, wantValues)
+
+	source := goLiteral(reflect.ValueOf(app))
+	expr, err := parser.ParseExpr(source)
+	if err != nil {
+		t.Fatalf("source does not parse: %v\n%s", err, source)
+	}
+	gotFields, gotValues := map[string]bool{}, map[string]bool{}
+	ast.Inspect(expr, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.CompositeLit:
+			for _, element := range node.Elts {
+				if field, ok := element.(*ast.KeyValueExpr); ok {
+					gotFields[types.ExprString(node.Type)+"."+types.ExprString(field.Key)] = true
+				}
+			}
+		case *ast.BasicLit:
+			value, err := strconv.Unquote(node.Value)
+			if err != nil {
+				t.Fatalf("%s: %v", node.Value, err)
+			}
+			gotValues[value] = true
+		}
+		return true
+	})
+	if !reflect.DeepEqual(gotFields, wantFields) {
+		t.Errorf("fields = %v, want %v\n%s", gotFields, wantFields, source)
+	}
+	if !reflect.DeepEqual(gotValues, wantValues) {
+		t.Errorf("strings = %v, want %v\n%s", gotValues, wantValues, source)
+	}
+}
+
+// Every documented key of an apps entry must survive bartolo rewriting
+// .bartolo.json, and the HTML itself must stay out of it.
+func TestMCPAppConfigJSONRoundTrip(t *testing.T) {
+	const entry = `{
+		"uri": "ui://acme/orders", "name": "orders", "title": "Orders", "description": "A table of orders.",
+		"html": "apps/orders.html", "tools": ["orders_list"],
+		"csp": {"connect_domains": ["https://a.example"], "resource_domains": ["https://b.example"],
+			"frame_domains": ["https://c.example"], "base_uri_domains": ["https://d.example"]},
+		"permissions": ["camera", "microphone", "geolocation", "clipboard_write"],
+		"domain": "orders.example", "prefers_border": false
+	}`
+	var app MCPAppConfig
+	decoder := json.NewDecoder(strings.NewReader(entry))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&app); err != nil {
+		t.Fatal(err)
+	}
+	app.content = appHTML
+	data, err := json.Marshal(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.JSONEq(t, entry, string(data))
+
+	source := goLiteral(reflect.ValueOf(app.runtimeApp()))
+	for _, part := range []string{
+		`ConnectDomains: []string{"https://a.example"}, ResourceDomains: []string{"https://b.example"}`,
+		`FrameDomains: []string{"https://c.example"}, BaseURIDomains: []string{"https://d.example"}`,
+		`Camera: true, Microphone: true, Geolocation: true, ClipboardWrite: true`,
+		`Domain: "orders.example"`,
+	} {
+		if !strings.Contains(source, part) {
+			t.Errorf("source lacks %s\n%s", part, source)
+		}
+	}
+}
+
+// The html path is relative to .bartolo.json. A file generate cannot use fails
+// before anything is written, and the error names it.
+func TestMCPAppHTMLFile(t *testing.T) {
+	writeFiles(t, map[string]string{
+		"apps/orders.html": appHTML, "apps/empty.html": " \n", "apps/latin1.html": "<p>caf\xe9</p>",
+		"openapi.yaml": headerSpec("{type: string}"),
+	})
+	project := func(html string) *ProjectConfig {
+		return &ProjectConfig{AppName: "acme", MCP: &MCPConfig{
+			Apps: []MCPAppConfig{{URI: "ui://acme/orders", Name: "orders", HTML: html}},
+		}}
+	}
+	for html, want := range map[string][]string{
+		"apps/missing.html": {"apps/missing.html"},
+		"apps/empty.html":   {"apps/empty.html", "no HTML"},
+		"apps/latin1.html":  {"apps/latin1.html", "not valid UTF-8"},
+		"":                  {"html is required"},
+	} {
+		err := generateProject("openapi.yaml", project(html), false)
+		if err == nil {
+			t.Fatalf("html %q: expected an error", html)
+		}
+		for _, part := range append(want, "mcp.apps[0]", "ui://acme/orders") {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("html %q: error = %v, want it to contain %q", html, err, part)
+			}
+		}
+		if _, err := os.Stat("cli"); !os.IsNotExist(err) {
+			t.Fatalf("html %q: generation wrote files before failing", html)
+		}
+	}
+
+	config := project("apps/orders.html")
+	if err := ensureConfigTargets(config); err != nil {
+		t.Fatal(err)
+	}
+	if got := config.MCP.Apps[0].runtimeApp().HTML; got != appHTML {
+		t.Errorf("HTML = %q", got)
+	}
+}
+
+// Each permission in the config sets its own field and no other.
+func TestMCPAppPermissions(t *testing.T) {
+	want := map[string]mcpserver.AppPermissions{
+		"camera":          {Camera: true},
+		"microphone":      {Microphone: true},
+		"geolocation":     {Geolocation: true},
+		"clipboard_write": {ClipboardWrite: true},
+	}
+	for _, permission := range mcpAppPermissions {
+		app := MCPAppConfig{Permissions: []string{permission.name}}
+		if got := app.runtimeApp().Permissions; got != want[permission.name] {
+			t.Errorf("%s: permissions = %+v, want %+v", permission.name, got, want[permission.name])
+		}
+	}
+
+	c := &MCPConfig{Apps: []MCPAppConfig{{URI: "ui://acme/orders", Permissions: []string{"usb"}}}}
+	writeFiles(t, map[string]string{"orders.html": appHTML})
+	c.Apps[0].HTML = "orders.html"
+	err := c.loadAndCheck()
+	if list := "camera, microphone, geolocation, clipboard_write"; err == nil || !strings.Contains(err.Error(), list) {
+		t.Errorf("error = %v, want it to list %s", err, list)
 	}
 }

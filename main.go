@@ -3711,7 +3711,7 @@ func ensureConfigTargets(config *ProjectConfig) error {
 		}
 	}
 	config.Targets = nil
-	if err := config.MCP.check(); err != nil {
+	if err := config.MCP.loadAndCheck(); err != nil {
 		return err
 	}
 	if err := config.Commands.check(); err != nil {
