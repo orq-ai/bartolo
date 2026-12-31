@@ -2,10 +2,8 @@ package main
 
 import (
 	"encoding/json"
-	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orq-ai/bartolo/mcpserver"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -221,86 +218,23 @@ func TestMCPConfigRendersValidGo(t *testing.T) {
 		`mcpserver.PublishSetupPage()`,
 		`mcpserver.SetListTTL(120 * time.Second)`,
 		`mcpserver.SetTraceContext(false)`,
-		`mcpserver.SetProtocolVersions("2026-07-28", "2025-11-25")`,
+		`mcpserver.SetProtocolVersions([]string{"2026-07-28", "2025-11-25"}...)`,
 		`mcpserver.SetMetadata(mcpserver.Metadata{Title: "Acme", Description: "Acme's API as MCP tools.", WebsiteURL: "https://acme.example", ` +
-			`Icons: []mcpserver.Icon{mcpserver.Icon{Src: "https://acme.example/icon.png", MIMEType: "image/png", Sizes: []string{"48x48"}}}})`,
-		`mcpserver.PublishServerCard(mcpserver.ServerCard{Name: "example.acme/api", Endpoint: "/v2/mcp", Repository: "https://github.com/acme/mcp"})`,
+			`Icons: []mcpserver.Icon{{Src: "https://acme.example/icon.png", MIMEType: "image/png", Sizes: []string{"48x48"}}}})`,
+		`mcpserver.PublishServerCard(mcpserver.ServerCard{Name: "example.acme/api", Endpoint: "/v2/mcp", PublicURL: "", Repository: "https://github.com/acme/mcp"})`,
 		`"time"`,
 		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.", HTML: ` + strconv.Quote(appHTML) +
-			`, Tools: []string{"orders_list"}, CSP: &mcpserver.AppCSP{ConnectDomains: []string{"https://api.acme.example"}}, ` +
-			`Permissions: []string{"clipboardWrite"}, PrefersBorder: new(false)})`,
+			`, Tools: []string{"orders_list"}, CSP: mcpserver.AppCSP{ConnectDomains: []string{"https://api.acme.example"}}, ` +
+			`Permissions: []mcpserver.Permission{"clipboardWrite"}, PrefersBorder: new(false)})`,
 		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/plain", Name: "plain", HTML: "<p>plain</p>"})`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("generated source lacks %s", want)
 		}
 	}
-}
-
-// fill sets v and everything below it to a non-zero value, and records the
-// struct fields it passed as "Type.Field" and the strings it wrote.
-func fill(t *testing.T, v reflect.Value, path string, fields, values map[string]bool) {
-	t.Helper()
-	switch v.Kind() {
-	case reflect.String:
-		v.SetString(path)
-		values[path] = true
-	case reflect.Bool:
-		v.SetBool(true)
-	case reflect.Pointer:
-		v.Set(reflect.New(v.Type().Elem()))
-		fill(t, v.Elem(), path, fields, values)
-	case reflect.Slice:
-		v.Set(reflect.MakeSlice(v.Type(), 2, 2))
-		for i := range v.Len() {
-			fill(t, v.Index(i), path+"."+strconv.Itoa(i), fields, values)
-		}
-	case reflect.Struct:
-		for i := range v.NumField() {
-			name := v.Type().Field(i).Name
-			fields[v.Type().String()+"."+name] = true
-			fill(t, v.Field(i), path+"."+name, fields, values)
-		}
-	default:
-		t.Fatalf("%s: teach fill and goLiteral about %s", path, v.Type())
-	}
-}
-
-// Every field of mcpserver.App, nested ones included, reaches the generated
-// source.
-func TestMCPAppSourceHasEveryField(t *testing.T) {
-	var app mcpserver.App
-	wantFields, wantValues := map[string]bool{}, map[string]bool{}
-	fill(t, reflect.ValueOf(&app).Elem(), "App", wantFields, wantValues)
-
-	source := goLiteral(reflect.ValueOf(app))
-	expr, err := parser.ParseExpr(source)
-	if err != nil {
-		t.Fatalf("source does not parse: %v\n%s", err, source)
-	}
-	gotFields, gotValues := map[string]bool{}, map[string]bool{}
-	ast.Inspect(expr, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.CompositeLit:
-			for _, element := range node.Elts {
-				if field, ok := element.(*ast.KeyValueExpr); ok {
-					gotFields[types.ExprString(node.Type)+"."+types.ExprString(field.Key)] = true
-				}
-			}
-		case *ast.BasicLit:
-			value, err := strconv.Unquote(node.Value)
-			if err != nil {
-				t.Fatalf("%s: %v", node.Value, err)
-			}
-			gotValues[value] = true
-		}
-		return true
-	})
-	if !reflect.DeepEqual(gotFields, wantFields) {
-		t.Errorf("fields = %v, want %v\n%s", gotFields, wantFields, source)
-	}
-	if !reflect.DeepEqual(gotValues, wantValues) {
-		t.Errorf("strings = %v, want %v\n%s", gotValues, wantValues, source)
+	goMod := renderTemplate("templates/go.mod.tmpl", nil, map[string]string{"ModulePath": "example.com/acme"})
+	if !strings.Contains(goMod, "\ngo 1.26") {
+		t.Errorf("templates/go.mod.tmpl must declare go 1.26 for new(bool) syntax:\n%s", goMod)
 	}
 }
 
@@ -328,16 +262,25 @@ func TestMCPAppConfigJSONRoundTrip(t *testing.T) {
 	}
 	assert.JSONEq(t, entry, string(data))
 
-	source := goLiteral(reflect.ValueOf(app.runtimeApp()))
+	source := appOptionSource(app.runtimeApp())
 	for _, part := range []string{
 		`ConnectDomains: []string{"https://a.example"}, ResourceDomains: []string{"https://b.example"}`,
 		`FrameDomains: []string{"https://c.example"}, BaseURIDomains: []string{"https://d.example"}`,
-		`Permissions: []string{"camera", "microphone", "geolocation", "clipboardWrite"}`,
+		`Permissions: []mcpserver.Permission{"camera", "microphone", "geolocation", "clipboardWrite"}`,
 		`Domain: "orders.example"`,
+		`PrefersBorder: new(false)`,
 	} {
 		if !strings.Contains(source, part) {
 			t.Errorf("source lacks %s\n%s", part, source)
 		}
+	}
+	app.PrefersBorder = boolPtr(true)
+	if s := appOptionSource(app.runtimeApp()); !strings.Contains(s, `PrefersBorder: new(true)`) {
+		t.Errorf("prefers_border=true missing:\n%s", s)
+	}
+	app.PrefersBorder = nil
+	if s := appOptionSource(app.runtimeApp()); strings.Contains(s, `PrefersBorder`) {
+		t.Errorf("nil prefers_border should be omitted:\n%s", s)
 	}
 }
 
@@ -380,18 +323,73 @@ func TestMCPAppHTMLFile(t *testing.T) {
 	}
 }
 
-// A sync with no spec only writes the scaffold, and still has to load the apps.
-func TestMCPAppSyncWithoutSpec(t *testing.T) {
-	writeFiles(t, map[string]string{
-		"apps/orders.html": appHTML,
-		".bartolo.json": `{"app_name": "acme", "module_path": "example.com/acme",
-			"mcp": {"apps": [{"uri": "ui://acme/orders", "name": "orders", "html": "apps/orders.html"}]}}`,
-	})
-	t.Setenv("PATH", "") // keeps sync from running go mod tidy
-	syncCmd(nil, nil)
-	if _, err := os.Stat(filepath.Join("cmd", "acme", "main.go")); err != nil {
-		t.Fatal(err)
+// Target conflicts are reported before reading app HTML files from disk.
+func TestMCPAppTargetConflictCheckedBeforeLoadingHTML(t *testing.T) {
+	writeFiles(t, map[string]string{"openapi.yaml": headerSpec("{type: string}")})
+	err := generateProject("openapi.yaml", &ProjectConfig{
+		AppName: "acme",
+		Targets: []string{"cli"},
+		MCP: &MCPConfig{
+			Apps: []MCPAppConfig{{URI: "ui://acme/orders", Name: "orders", HTML: "apps/missing.html"}},
+		},
+	}, false)
+	want := `.bartolo.json: add "mcp" to targets or remove the mcp block`
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %s", err, want)
 	}
+}
+
+// Sync loads app HTML both without a spec (preserving mcp.apps in .bartolo.json)
+// and with a spec (re-embedding updated HTML in generated mcp_tools.go).
+func TestMCPAppSync(t *testing.T) {
+	const configJSON = `{"app_name": "acme", "module_path": "example.com/acme",
+		"mcp": {"apps": [{"uri": "ui://acme/orders", "name": "orders", "html": "apps/orders.html"}]}}`
+
+	t.Run("without spec preserves apps config", func(t *testing.T) {
+		writeFiles(t, map[string]string{"apps/orders.html": appHTML, ".bartolo.json": configJSON})
+		t.Setenv("PATH", "") // keeps sync from running go mod tidy
+		if err := syncProject(""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join("cmd", "acme", "main.go")); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := os.ReadFile(".bartolo.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(saved), `"ui://acme/orders"`) || strings.Contains(string(saved), "<!doctype html>") {
+			t.Errorf(".bartolo.json should keep mcp.apps without HTML content:\n%s", saved)
+		}
+	})
+
+	t.Run("without spec fails on missing HTML", func(t *testing.T) {
+		writeFiles(t, map[string]string{".bartolo.json": configJSON})
+		err := syncProject("")
+		if err == nil || !strings.Contains(err.Error(), `mcp.apps[0].html "apps/orders.html"`) {
+			t.Fatalf("error = %v, want missing HTML error", err)
+		}
+	})
+
+	t.Run("with spec embeds updated HTML", func(t *testing.T) {
+		const updated = "<!doctype html><title>Updated</title>\n"
+		writeFiles(t, map[string]string{
+			"apps/orders.html": updated,
+			"openapi.yaml":     headerSpec("{type: string}"),
+			".bartolo.json":    configJSON,
+		})
+		t.Setenv("PATH", "")
+		if err := syncProject("openapi.yaml"); err != nil {
+			t.Fatal(err)
+		}
+		src, err := os.ReadFile(filepath.Join("cli", "generated", "mcp_tools.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), strconv.Quote(updated)) {
+			t.Errorf("mcp_tools.go lacks updated HTML:\n%s", src)
+		}
+	})
 }
 
 // The runtime refuses a permission the spec does not name, and generate reports

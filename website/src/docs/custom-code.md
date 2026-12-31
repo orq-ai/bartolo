@@ -73,9 +73,11 @@ mcpserver.Use(
 To control who can use a tool, set `ToolDef.Visibility` with `PatchTool`. This marks `books_get` as a helper for the view to call. No app names it under `Tools`, so it has no view of its own.
 
 ```go
-mcpserver.PatchTool("books_get", func(t *mcpserver.ToolDef) {
-    t.Visibility = []string{mcpserver.VisibleToApp}
-})
+mcpserver.Use(
+    mcpserver.PatchTool("books_get", func(t *mcpserver.ToolDef) {
+        t.Visibility = []mcpserver.Visibility{mcpserver.VisibleToApp}
+    }),
+)
 ```
 
 `App.Tools` is how a tool is linked to a view, and a tool can be linked to one app only. Visibility is separate from the link and defaults to both `VisibleToModel` and `VisibleToApp`. See [Attach an MCP App](/docs/mcp/#attach-an-mcp-app) for what visibility does and does not protect.

@@ -59,9 +59,9 @@ func SetMetadata(m Metadata) Option {
 	return func(c *config) { c.settings.metadata = m }
 }
 
-// SetListTTL sets how long clients may cache server/discover and tools/list
-// results (SEP-2549). Zero means "always refetch". The default is five
-// minutes: the tool set is fixed for the life of the process.
+// SetListTTL sets how long clients may cache list and discover results
+// (SEP-2549). Zero means "always refetch". The default is five minutes: the
+// tool and resource sets are fixed for the life of the process.
 func SetListTTL(ttl time.Duration) Option {
 	return func(c *config) { c.settings.listTTL = &ttl }
 }
@@ -248,7 +248,7 @@ func rejectUndeclaredMethods(next mcp.MethodHandler) mcp.MethodHandler {
 		if undeclaredMethods[method] {
 			return nil, &jsonrpc.Error{
 				Code:    jsonrpc.CodeMethodNotFound,
-				Message: fmt.Sprintf("%s is not supported: this server offers tools only", method),
+				Message: fmt.Sprintf("%s is not declared by this server", method),
 			}
 		}
 		return next(ctx, method, req)

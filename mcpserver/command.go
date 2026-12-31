@@ -98,9 +98,11 @@ type serverInfo struct {
 	name         string
 	version      string
 	instructions string
-	// cacheScope is "private" when HTTP requests are authenticated, so a shared
-	// intermediary never serves the tool list to a caller that could not have
-	// fetched it; "public" otherwise.
+	// cacheScope is the default cache scope for list and discover results:
+	// "private" when HTTP requests are authenticated (so a shared intermediary
+	// never serves a caller's results to another caller), "public" otherwise.
+	// buildServer overrides tools/list to "private" whenever app-only tools
+	// exist.
 	cacheScope string
 	// forwardCredentials makes every tool call reach the upstream API with the
 	// caller's own Authorization header (--http-auth forward).

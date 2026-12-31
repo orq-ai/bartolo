@@ -21,8 +21,9 @@ server:
   # No prompts or resource templates to complete: completion is not declared.
   - completion-complete:completion-complete
 
-  # Fixture prompts and resources: the server declares both capabilities but
-  # lists none (an API has no prompts or static resources).
+  # Fixture prompts and static resources: the server declares both capabilities
+  # but has none of the conformance suite's fixture prompts or static resources
+  # (only the MCP App ui:// resource).
   - prompts-get-simple:prompts-get-simple
   - prompts-get-with-args:prompts-get-with-args
   - prompts-get-embedded-resource:prompts-get-embedded-resource

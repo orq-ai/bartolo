@@ -112,7 +112,7 @@ because a name can belong to a tool added in custom code.
 | Key | SEP | Default | |
 | --- | --- | --- | --- |
 | `title`, `description`, `website_url`, `icons` | 973 | none | Server identity shown by clients. Icons are `https:` URLs or `data:image/` URIs. |
-| `list_ttl_seconds` | 2549 | `300` | How long clients may cache `server/discover` and `tools/list`. `0` means always refetch. |
+| `list_ttl_seconds` | 2549 | `300` | How long clients may cache list and discover results (`server/discover`, `tools/list`, `resources/list`). `0` means always refetch. |
 | `trace_context` | 414 | `true` | Propagate `traceparent`, `tracestate`, `baggage` to the API. |
 | `protocol_versions` | 2575 | all the SDK supports | Narrow the accepted versions, e.g. `["2026-07-28"]`. |
 | `server_card.name` | 2127 | | Reverse-DNS `namespace/name`. Requires `description` (1-100 characters). |
@@ -121,9 +121,10 @@ because a name can belong to a tool added in custom code.
 | `server_card.repository` | 2127 | none | Source repository URL. |
 | `apps` | 1865 | none | MCP Apps, HTML views linked to tools. See the [app fields](../website/src/docs/configuration.md#mcp-apps). |
 
-The same options exist in code (`mcpserver.SetMetadata`, `SetListTTL`,
+The server-level options also exist in code (`mcpserver.SetMetadata`, `SetListTTL`,
 `SetTraceContext`, `SetProtocolVersions`, `PublishServerCard`) and can be
-overridden from `cli/custom` through `mcpserver.Use`.
+overridden from `cli/custom` through `mcpserver.Use`. `mcpserver.AddApp`
+appends additional apps with distinct URIs.
 
 Apps are listed in `resources/list` and served with the MIME type
 `text/html;profile=mcp-app`. The spec says a server should check the client's

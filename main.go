@@ -3711,6 +3711,9 @@ func ensureConfigTargets(config *ProjectConfig) error {
 		}
 	}
 	config.Targets = nil
+	if err := config.MCP.loadApps(); err != nil {
+		return err
+	}
 	if err := config.MCP.check(); err != nil {
 		return err
 	}
@@ -4546,9 +4549,6 @@ func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) 
 	// A lone mcp block previously configured server metadata while keeping
 	// the CLI enabled. Remember this before normalizing the legacy targets.
 	implicitMCP := config != nil && config.Targets == nil && config.CLI == nil && config.SDK == nil && !config.Config.Enabled() && config.MCP != nil
-	if err := config.loadApps(); err != nil {
-		return err
-	}
 	if err := ensureConfigTargets(config); err != nil {
 		return err
 	}
@@ -4629,35 +4629,43 @@ func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) 
 }
 
 func syncCmd(cmd *cobra.Command, args []string) {
-	config, err := loadProjectConfig()
-	if err != nil {
+	var specArg string
+	if len(args) > 0 {
+		specArg = args[0]
+	}
+	if err := syncProject(specArg); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func syncProject(specArg string) error {
+	config, err := loadProjectConfig()
+	if err != nil {
+		return err
+	}
 	if config == nil {
-		log.Fatal("missing .bartolo.json; run `bartolo init` first")
+		return fmt.Errorf("missing .bartolo.json; run `bartolo init` first")
 	}
 	config.BartoloVersion = bartoloVersion
 	if config.AppVersion == "" {
 		config.AppVersion = "0.1.0"
 	}
 	specPath := config.LastSpecPath
-	if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
-		specPath = args[0]
+	if strings.TrimSpace(specArg) != "" {
+		specPath = specArg
 	}
 	if specPath == "" {
-		if err := config.loadApps(); err != nil {
-			log.Fatal(err)
-		}
 		err = writeProjectScaffold(config, true)
 	} else {
 		err = generateProject(specPath, config, true)
 	}
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if config.TargetCLI() || config.TargetMCP() {
 		runGoModTidy()
 	}
+	return nil
 }
 
 func main() {

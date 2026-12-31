@@ -77,13 +77,17 @@ type ToolDef struct {
 
 	// Visibility says who may use the tool: VisibleToModel, VisibleToApp, or
 	// both. Empty leaves the host default, which is both. A tool without
-	// VisibleToModel is also left out of DiscoverTools and code mode.
-	Visibility []string
+	// VisibleToModel requires at least one registered app, fails startup if
+	// dropped by KeepTools, is left out of DiscoverTools and code mode, is
+	// hidden from tools/list for clients known to lack MCP Apps support, and
+	// marks tools/list cacheScope "private".
+	Visibility []Visibility
 
 	// appURI is the URI of the app that names the tool in App.Tools.
 	appURI string
 	// hidden marks a generated tool KeepTools left out: not listed, and only
-	// reachable through DiscoverTools, whose meta-tools skip app-only tools.
+	// reachable through DiscoverTools (or code mode when DiscoverTools is on).
+	// linkApps rejects a hidden app-only tool at startup.
 	hidden bool
 	// Discovery calls preserve object results and wrap only unstructured
 	// values in structuredContent. Their text stays compatible with old clients.

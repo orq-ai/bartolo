@@ -87,13 +87,17 @@ func TestCodeModeSearchAndExecute(t *testing.T) {
 
 func TestCodeModeLeavesOutAppOnlyTools(t *testing.T) {
 	cfg := &config{executor: codemode.Run}
-	PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = []string{VisibleToModel} })(cfg)
-	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []string{VisibleToApp} })(cfg)
+	AddApp(ordersApp())(cfg)
+	PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToModel} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) {
+		d.Visibility = []Visibility{VisibleToApp}
+		d.OpenWorld = true
+	})(cfg)
 	_, defs, err := prepareTools(generatedEchoTools, cfg, filterOptions{codeMode: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !defs[1].ReadOnly || defs[1].Destructive {
+	if !defs[1].ReadOnly || defs[1].Destructive || defs[1].OpenWorld {
 		t.Error("behavior hints must describe only the reachable operations")
 	}
 	cs := newSession(t, defs)
@@ -106,8 +110,9 @@ func TestCodeModeLeavesOutAppOnlyTools(t *testing.T) {
 
 func TestCodeModeWithOnlyAppOnlyTools(t *testing.T) {
 	cfg := &config{executor: codemode.Run}
+	AddApp(ordersApp())(cfg)
 	for _, name := range []string{"echo_echo", "echo_delete"} {
-		PatchTool(name, func(d *ToolDef) { d.Visibility = []string{VisibleToApp} })(cfg)
+		PatchTool(name, func(d *ToolDef) { d.Visibility = []Visibility{VisibleToApp} })(cfg)
 	}
 	_, _, err := prepareTools(generatedEchoTools, cfg, filterOptions{codeMode: true})
 	if err == nil || !strings.Contains(err.Error(), "not every remaining tool is app-only") {

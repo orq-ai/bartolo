@@ -124,11 +124,27 @@ func TestDiscoveryStructuredResults(t *testing.T) {
 
 func TestDiscoveryLeavesOutAppOnlyTools(t *testing.T) {
 	cfg := &config{discover: true}
-	PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = []string{VisibleToModel} })(cfg)
-	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []string{VisibleToApp} })(cfg)
+	AddApp(ordersApp())(cfg)
+	PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToModel} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) {
+		d.Visibility = []Visibility{VisibleToApp}
+		d.OpenWorld = true
+	})(cfg)
+	AddTools(ToolDef{
+		Name:       "app_read",
+		ReadOnly:   true,
+		OpenWorld:  true,
+		Visibility: []Visibility{VisibleToApp},
+		Handler:    func(context.Context, map[string]any) (any, error) { return map[string]any{"ok": true}, nil },
+	})(cfg)
 	_, listed, err := prepareTools(generatedEchoTools, cfg, filterOptions{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, tool := range listed {
+		if (tool.Name == callReadOperationTool || tool.Name == callOperationTool) && tool.OpenWorld {
+			t.Errorf("%s should not inherit OpenWorld from app-only tools", tool.Name)
+		}
 	}
 	cs := sessionWith(t, serverInfo{name: "t"}, listed, uiClient())
 

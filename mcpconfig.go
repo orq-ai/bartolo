@@ -6,8 +6,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -34,8 +32,8 @@ type MCPConfig struct {
 	CodeModeEndpoint string `json:"code_mode_endpoint,omitempty"`
 	SetupPage        bool   `json:"setup_page,omitempty"`
 
-	// ListTTLSeconds is how long clients may cache server/discover and
-	// tools/list results (SEP-2549). Default 300.
+	// ListTTLSeconds is how long clients may cache list and discover results
+	// (SEP-2549). Default 300.
 	ListTTLSeconds *int `json:"list_ttl_seconds,omitempty"`
 	// TraceContext propagates a caller's W3C trace context to the API
 	// (SEP-414). Default true.
@@ -83,18 +81,37 @@ type MCPAppCSPConfig struct {
 	BaseURIDomains  []string `json:"base_uri_domains,omitempty"`
 }
 
-func (c *ProjectConfig) loadApps() error {
-	if c == nil || c.MCP == nil {
-		return nil
-	}
-	return c.MCP.loadApps()
+// MCPIconConfig is one server icon (SEP-973).
+type MCPIconConfig struct {
+	Src      string   `json:"src"`
+	MIMEType string   `json:"mime_type,omitempty"`
+	Sizes    []string `json:"sizes,omitempty"`
 }
 
-// loadApps reads each app's HTML file. Bartolo reads .bartolo.json from the
-// working directory, so a relative path is already relative to it.
+// MCPServerCardConfig configures the Server Card (SEP-2127).
+type MCPServerCardConfig struct {
+	// Name is the reverse-DNS server name, "namespace/name".
+	Name string `json:"name"`
+	// Endpoint is the URL path clients connect to. Default "/mcp".
+	Endpoint string `json:"endpoint,omitempty"`
+	// PublicURL is the endpoint's full public URL; by default it is built from
+	// each request.
+	PublicURL  string `json:"public_url,omitempty"`
+	Repository string `json:"repository,omitempty"`
+}
+
+// loadApps reads each app's HTML file that has not already been loaded.
+// Bartolo reads .bartolo.json from the working directory, so a relative path
+// is already relative to it.
 func (c *MCPConfig) loadApps() error {
+	if c == nil {
+		return nil
+	}
 	for i := range c.Apps {
 		app := &c.Apps[i]
+		if app.content != "" {
+			continue
+		}
 		if app.HTML == "" {
 			return fmt.Errorf(".bartolo.json mcp.apps[%d].html is required (app %q)", i, app.URI)
 		}
@@ -122,10 +139,15 @@ func (a *MCPAppConfig) runtimeApp() mcpserver.App {
 	app := mcpserver.App{
 		URI: a.URI, Name: a.Name, Title: a.Title, Description: a.Description,
 		HTML: a.content, Tools: a.Tools, Domain: a.Domain, PrefersBorder: a.PrefersBorder,
-		Permissions: a.Permissions,
+	}
+	if len(a.Permissions) > 0 {
+		app.Permissions = make([]mcpserver.Permission, len(a.Permissions))
+		for i, p := range a.Permissions {
+			app.Permissions[i] = mcpserver.Permission(p)
+		}
 	}
 	if csp := a.CSP; csp != nil {
-		app.CSP = &mcpserver.AppCSP{
+		app.CSP = mcpserver.AppCSP{
 			ConnectDomains:  csp.ConnectDomains,
 			ResourceDomains: csp.ResourceDomains,
 			FrameDomains:    csp.FrameDomains,
@@ -135,68 +157,9 @@ func (a *MCPAppConfig) runtimeApp() mcpserver.App {
 	return app
 }
 
-// goLiteral renders v as a Go expression, leaving out zero fields. It reads the
-// value itself, so a field cannot be validated but missing from the generated
-// code. It handles the kinds the arguments of mcpOptions are made of; a
-// duration must be whole seconds.
-func goLiteral(v reflect.Value) string {
-	switch v.Kind() {
-	case reflect.String:
-		return strconv.Quote(v.String())
-	case reflect.Bool:
-		return strconv.FormatBool(v.Bool())
-	case reflect.Int64:
-		if d, ok := v.Interface().(time.Duration); ok && d%time.Second == 0 {
-			return fmt.Sprintf("%d * time.Second", d/time.Second)
-		}
-	case reflect.Pointer:
-		switch v.Elem().Kind() {
-		case reflect.Bool:
-			return "new(" + goLiteral(v.Elem()) + ")"
-		case reflect.Struct:
-			return "&" + goLiteral(v.Elem())
-		}
-	case reflect.Slice:
-		items := make([]string, v.Len())
-		for i := range items {
-			items[i] = goLiteral(v.Index(i))
-		}
-		return v.Type().String() + "{" + strings.Join(items, ", ") + "}"
-	case reflect.Struct:
-		var fields []string
-		for i := range v.NumField() {
-			field := v.Field(i)
-			if field.IsZero() || (field.Kind() == reflect.Slice && field.Len() == 0) {
-				continue
-			}
-			fields = append(fields, v.Type().Field(i).Name+": "+goLiteral(field))
-		}
-		return v.Type().String() + "{" + strings.Join(fields, ", ") + "}"
-	}
-	panic(fmt.Sprintf("cannot render %s as Go source", v.Type()))
-}
-
-// MCPIconConfig is one server icon (SEP-973).
-type MCPIconConfig struct {
-	Src      string   `json:"src"`
-	MIMEType string   `json:"mime_type,omitempty"`
-	Sizes    []string `json:"sizes,omitempty"`
-}
-
-// MCPServerCardConfig configures the Server Card (SEP-2127).
-type MCPServerCardConfig struct {
-	// Name is the reverse-DNS server name, "namespace/name".
-	Name string `json:"name"`
-	// Endpoint is the URL path clients connect to. Default "/mcp".
-	Endpoint string `json:"endpoint,omitempty"`
-	// PublicURL is the endpoint's full public URL; by default it is built from
-	// each request.
-	PublicURL  string `json:"public_url,omitempty"`
-	Repository string `json:"repository,omitempty"`
-}
-
 // check reports a configuration the generated server could not honor, using the
-// same validation the server runs at startup. Apps must be loaded first.
+// same validation the server runs at startup. Apps must be loaded first (see
+// ensureConfigTargets).
 func (c *MCPConfig) check() error {
 	if c == nil {
 		return nil
@@ -217,99 +180,147 @@ func (c *MCPConfig) check() error {
 	return nil
 }
 
-// mcpOption is one option of the generated server, both as the value check
-// validates and as the Go source mcpOptions is written with.
-type mcpOption struct {
-	value  mcpserver.Option
-	source string
-}
-
-func option0(fn func() mcpserver.Option) mcpOption {
-	return renderOption(fn, fn())
-}
-
-func option1[A any](fn func(A) mcpserver.Option, a A) mcpOption {
-	return renderOption(fn, fn(a), a)
-}
-
-func option2[A, B any](fn func(A, B) mcpserver.Option, a A, b B) mcpOption {
-	return renderOption(fn, fn(a, b), a, b)
-}
-
-func optionVariadic[A any](fn func(...A) mcpserver.Option, args ...A) mcpOption {
-	values := make([]any, len(args))
-	for i, arg := range args {
-		values[i] = arg
-	}
-	return renderOption(fn, fn(args...), values...)
-}
-
-// renderOption writes the call fn(args...) that produced value. fn must be a
-// top-level function: its symbol name is the one the generated code calls.
-func renderOption(fn any, value mcpserver.Option, args ...any) mcpOption {
-	name := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
-	literals := make([]string, len(args))
-	for i, arg := range args {
-		literals[i] = goLiteral(reflect.ValueOf(arg))
-	}
-	return mcpOption{
-		value:  value,
-		source: name[strings.LastIndex(name, "/")+1:] + "(" + strings.Join(literals, ", ") + ")",
-	}
-}
-
-func (c *MCPConfig) options() []mcpOption {
-	if c == nil {
-		return nil
-	}
-	var opts []mcpOption
+// runtimeOptions are the options optionSource renders, as values, so check
+// validates what the generated server will run with.
+func (c *MCPConfig) runtimeOptions() []mcpserver.Option {
+	var opts []mcpserver.Option
 	if c.Mode != "" || c.CodeModeEndpoint != "" {
-		opts = append(opts, option2(mcpserver.SetServingMode, c.Mode, c.CodeModeEndpoint))
+		opts = append(opts, mcpserver.SetServingMode(c.Mode, c.CodeModeEndpoint))
 	}
 	if c.SetupPage {
-		opts = append(opts, option0(mcpserver.PublishSetupPage))
+		opts = append(opts, mcpserver.PublishSetupPage())
 	}
-	if c.Title != "" || c.Description != "" || c.WebsiteURL != "" || len(c.Icons) > 0 {
+	if c.hasMetadata() {
 		meta := mcpserver.Metadata{Title: c.Title, Description: c.Description, WebsiteURL: c.WebsiteURL}
 		for _, icon := range c.Icons {
 			meta.Icons = append(meta.Icons, mcpserver.Icon{Src: icon.Src, MIMEType: icon.MIMEType, Sizes: icon.Sizes})
 		}
-		opts = append(opts, option1(mcpserver.SetMetadata, meta))
+		opts = append(opts, mcpserver.SetMetadata(meta))
 	}
 	if c.ListTTLSeconds != nil {
-		opts = append(opts, option1(mcpserver.SetListTTL, time.Duration(*c.ListTTLSeconds)*time.Second))
+		opts = append(opts, mcpserver.SetListTTL(time.Duration(*c.ListTTLSeconds)*time.Second))
 	}
 	if c.TraceContext != nil {
-		opts = append(opts, option1(mcpserver.SetTraceContext, *c.TraceContext))
+		opts = append(opts, mcpserver.SetTraceContext(*c.TraceContext))
 	}
 	if len(c.ProtocolVersions) > 0 {
-		opts = append(opts, optionVariadic(mcpserver.SetProtocolVersions, c.ProtocolVersions...))
+		opts = append(opts, mcpserver.SetProtocolVersions(c.ProtocolVersions...))
 	}
 	if card := c.ServerCard; card != nil {
-		opts = append(opts, option1(mcpserver.PublishServerCard, mcpserver.ServerCard{
+		opts = append(opts, mcpserver.PublishServerCard(mcpserver.ServerCard{
 			Name: card.Name, Endpoint: card.Endpoint, PublicURL: card.PublicURL, Repository: card.Repository,
 		}))
 	}
 	for i := range c.Apps {
-		opts = append(opts, option1(mcpserver.AddApp, c.Apps[i].runtimeApp()))
+		opts = append(opts, mcpserver.AddApp(c.Apps[i].runtimeApp()))
 	}
 	return opts
 }
 
-func (c *MCPConfig) runtimeOptions() []mcpserver.Option {
-	var values []mcpserver.Option
-	for _, option := range c.options() {
-		values = append(values, option.value)
-	}
-	return values
+func (c *MCPConfig) hasMetadata() bool {
+	return c.Title != "" || c.Description != "" || c.WebsiteURL != "" || len(c.Icons) > 0
 }
 
+// optionSource renders runtimeOptions as Go expressions for the generated
+// mcpOptions func. Keep the two in step.
 func (c *MCPConfig) optionSource() []string {
-	var sources []string
-	for _, option := range c.options() {
-		sources = append(sources, option.source)
+	if c == nil {
+		return nil
 	}
-	return sources
+	var opts []string
+	if c.Mode != "" || c.CodeModeEndpoint != "" {
+		opts = append(opts, fmt.Sprintf("mcpserver.SetServingMode(%q, %q)", c.Mode, c.CodeModeEndpoint))
+	}
+	if c.SetupPage {
+		opts = append(opts, "mcpserver.PublishSetupPage()")
+	}
+	if c.hasMetadata() {
+		var icons []string
+		for _, icon := range c.Icons {
+			icons = append(icons, fmt.Sprintf("{Src: %q, MIMEType: %q, Sizes: %s}", icon.Src, icon.MIMEType, goStrings(icon.Sizes)))
+		}
+		opts = append(opts, fmt.Sprintf("mcpserver.SetMetadata(mcpserver.Metadata{Title: %q, Description: %q, WebsiteURL: %q, Icons: []mcpserver.Icon{%s}})",
+			c.Title, c.Description, c.WebsiteURL, strings.Join(icons, ", ")))
+	}
+	if c.ListTTLSeconds != nil {
+		opts = append(opts, fmt.Sprintf("mcpserver.SetListTTL(%d * time.Second)", *c.ListTTLSeconds))
+	}
+	if c.TraceContext != nil {
+		opts = append(opts, fmt.Sprintf("mcpserver.SetTraceContext(%t)", *c.TraceContext))
+	}
+	if len(c.ProtocolVersions) > 0 {
+		opts = append(opts, fmt.Sprintf("mcpserver.SetProtocolVersions(%s...)", goStrings(c.ProtocolVersions)))
+	}
+	if card := c.ServerCard; card != nil {
+		opts = append(opts, fmt.Sprintf("mcpserver.PublishServerCard(mcpserver.ServerCard{Name: %q, Endpoint: %q, PublicURL: %q, Repository: %q})",
+			card.Name, card.Endpoint, card.PublicURL, card.Repository))
+	}
+	for i := range c.Apps {
+		opts = append(opts, appOptionSource(c.Apps[i].runtimeApp()))
+	}
+	return opts
+}
+
+func appOptionSource(app mcpserver.App) string {
+	var fields []string
+	addString := func(name, value string) {
+		if value != "" {
+			fields = append(fields, name+": "+strconv.Quote(value))
+		}
+	}
+	addString("URI", app.URI)
+	addString("Name", app.Name)
+	addString("Title", app.Title)
+	addString("Description", app.Description)
+	addString("HTML", app.HTML)
+	if len(app.Tools) > 0 {
+		fields = append(fields, "Tools: "+goStrings(app.Tools))
+	}
+	if csp := appCSPSource(app.CSP); csp != "" {
+		fields = append(fields, "CSP: "+csp)
+	}
+	if len(app.Permissions) > 0 {
+		fields = append(fields, "Permissions: "+goTypedStrings("[]mcpserver.Permission", app.Permissions))
+	}
+	addString("Domain", app.Domain)
+	if app.PrefersBorder != nil {
+		fields = append(fields, fmt.Sprintf("PrefersBorder: new(%t)", *app.PrefersBorder))
+	}
+	return "mcpserver.AddApp(mcpserver.App{" + strings.Join(fields, ", ") + "})"
+}
+
+func appCSPSource(csp mcpserver.AppCSP) string {
+	var fields []string
+	for _, entry := range []struct {
+		name   string
+		values []string
+	}{
+		{"ConnectDomains", csp.ConnectDomains},
+		{"ResourceDomains", csp.ResourceDomains},
+		{"FrameDomains", csp.FrameDomains},
+		{"BaseURIDomains", csp.BaseURIDomains},
+	} {
+		if len(entry.values) > 0 {
+			fields = append(fields, entry.name+": "+goStrings(entry.values))
+		}
+	}
+	if len(fields) == 0 {
+		return ""
+	}
+	return "mcpserver.AppCSP{" + strings.Join(fields, ", ") + "}"
+}
+
+// goStrings renders values as a Go []string literal.
+func goStrings(values []string) string {
+	return goTypedStrings("[]string", values)
+}
+
+func goTypedStrings[T ~string](typ string, values []T) string {
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = strconv.Quote(string(v))
+	}
+	return typ + "{" + strings.Join(quoted, ", ") + "}"
 }
 
 // MCPServerOptions are the Go expressions passed to mcpserver.Command in the

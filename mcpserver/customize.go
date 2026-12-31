@@ -45,8 +45,13 @@ func ResetForTest() {
 // AddTools appends extra tools to the generated set. Names that collide with a
 // generated tool (after RemoveTools) fail at serve/list time.
 func AddTools(tools ...ToolDef) Option {
+	cloned := make([]ToolDef, len(tools))
+	for i, tool := range tools {
+		tool.Visibility = slices.Clone(tool.Visibility)
+		cloned[i] = tool
+	}
 	return func(c *config) {
-		c.extra = append(c.extra, tools...)
+		c.extra = append(c.extra, cloned...)
 	}
 }
 
@@ -139,8 +144,8 @@ func mergeConfig(cmdCfg *config) *config {
 }
 
 // applyCustomizations runs KeepTools, then RemoveTools, then PatchTool, then
-// AddTools, then links AddApp apps to their tools, then WrapAll, and validates
-// the result. It does not apply --tools/--groups/--read-only filters.
+// AddTools, then validates the tools, links AddApp apps to their tools, and
+// applies WrapAll. It does not apply --tools/--groups/--read-only filters.
 func applyCustomizations(defs []ToolDef, cfg *config) ([]ToolDef, error) {
 	out, err := keepTools(defs, cfg.keep)
 	if err != nil {

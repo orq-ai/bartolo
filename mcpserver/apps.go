@@ -20,23 +20,30 @@ const UIExtension = "io.modelcontextprotocol/ui"
 // AppMIMEType is the MIME type of an MCP App's HTML resource.
 const AppMIMEType = "text/html;profile=mcp-app"
 
+// Visibility controls who may use a tool (ToolDef.Visibility).
+type Visibility string
+
 // Tool visibility values (ToolDef.Visibility).
 const (
 	// VisibleToModel lists the tool to the model.
-	VisibleToModel = "model"
+	VisibleToModel Visibility = "model"
 	// VisibleToApp lets the app's view call the tool.
-	VisibleToApp = "app"
+	VisibleToApp Visibility = "app"
 )
+
+// Permission names a browser feature an MCP App may ask the host for
+// (App.Permissions).
+type Permission string
 
 // Browser features an app may ask for (App.Permissions).
 const (
-	PermissionCamera         = "camera"
-	PermissionMicrophone     = "microphone"
-	PermissionGeolocation    = "geolocation"
-	PermissionClipboardWrite = "clipboardWrite"
+	PermissionCamera         Permission = "camera"
+	PermissionMicrophone     Permission = "microphone"
+	PermissionGeolocation    Permission = "geolocation"
+	PermissionClipboardWrite Permission = "clipboardWrite"
 )
 
-var appPermissions = []string{PermissionCamera, PermissionMicrophone, PermissionGeolocation, PermissionClipboardWrite}
+var appPermissions = []Permission{PermissionCamera, PermissionMicrophone, PermissionGeolocation, PermissionClipboardWrite}
 
 // App is an MCP App (SEP-1865): an HTML view a host renders in a sandboxed
 // iframe next to the results of the tools linked to it. It is served as a
@@ -54,15 +61,16 @@ type App struct {
 	// HTML is the view: one self-contained HTML5 document. Required.
 	HTML string
 	// Tools names the tools, generated or from AddTools, whose results the app
-	// renders. Each of those tools is listed with a link to this app. A tool can
-	// be linked to one app only. A name with no tool fails serve and list.
+	// renders. When listed, each of those tools carries a link to this app. A
+	// tool can be linked to one app only. A name with no tool fails serve and
+	// list.
 	Tools []string
-	// CSP lists the origins the view may reach. Nil keeps the host's default,
-	// which allows none.
-	CSP *AppCSP
+	// CSP lists the origins the view may reach. An empty AppCSP keeps the
+	// host's default, which allows none.
+	CSP AppCSP
 	// Permissions are the browser features the view asks the host for, from the
 	// Permission constants.
-	Permissions []string
+	Permissions []Permission
 	// Domain asks the host for a dedicated sandbox origin. Its format depends
 	// on the host.
 	Domain string
@@ -90,32 +98,53 @@ func AddApp(app App) Option {
 	return func(c *config) { c.resources = append(c.resources, lowered) }
 }
 
+func (a App) clone() App {
+	out := a
+	out.Tools = slices.Clone(a.Tools)
+	out.Permissions = slices.Clone(a.Permissions)
+	out.CSP = AppCSP{
+		ConnectDomains:  slices.Clone(a.CSP.ConnectDomains),
+		ResourceDomains: slices.Clone(a.CSP.ResourceDomains),
+		FrameDomains:    slices.Clone(a.CSP.FrameDomains),
+		BaseURIDomains:  slices.Clone(a.CSP.BaseURIDomains),
+	}
+	if a.PrefersBorder != nil {
+		border := *a.PrefersBorder
+		out.PrefersBorder = &border
+	}
+	return out
+}
+
 // resource lowers the app to the resource that serves it, copying what it takes
 // from the caller. The _meta goes on both the list entry and the content item:
 // hosts read either and prefer the latter.
 func (a App) resource() resourceDefinition {
-	err := a.validate()
+	cloned := a.clone()
+	err := cloned.validate()
 	if err != nil {
-		err = fmt.Errorf("app %q: %w", a.URI, err)
+		err = fmt.Errorf("app %q: %w", cloned.URI, err)
 	}
-	meta := a.meta()
-	contents := mcp.ResourceContents{URI: a.URI, MIMEType: AppMIMEType, Text: a.HTML, Meta: meta}
 	return resourceDefinition{
 		metadata: &mcp.Resource{
-			URI:         a.URI,
-			Name:        a.Name,
-			Title:       a.Title,
-			Description: a.Description,
+			URI:         cloned.URI,
+			Name:        cloned.Name,
+			Title:       cloned.Title,
+			Description: cloned.Description,
 			MIMEType:    AppMIMEType,
-			Meta:        meta,
+			Meta:        cloned.meta(),
 		},
 		handler: func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-			item := contents
-			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{&item}}, nil
+			item := &mcp.ResourceContents{
+				URI:      cloned.URI,
+				MIMEType: AppMIMEType,
+				Text:     cloned.HTML,
+				Meta:     cloned.meta(),
+			}
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{item}}, nil
 		},
 		err:   err,
 		isApp: true,
-		tools: slices.Clone(a.Tools),
+		tools: cloned.Tools,
 	}
 }
 
@@ -132,11 +161,16 @@ func (a App) validate() error {
 	if !utf8.ValidString(a.HTML) {
 		return errors.New("the HTML is not valid UTF-8")
 	}
+	for _, name := range a.Tools {
+		if !validToolName.MatchString(name) {
+			return fmt.Errorf("tool %q: name must match %s", name, validToolName)
+		}
+	}
+	if strings.ContainsFunc(a.Domain, spaceOrControl) {
+		return fmt.Errorf("domain %q must not contain spaces or control characters", a.Domain)
+	}
 	if err := checkValues("permission", a.Permissions, appPermissions); err != nil {
 		return err
-	}
-	if a.CSP == nil {
-		return nil
 	}
 	for _, domains := range [][]string{a.CSP.ConnectDomains, a.CSP.ResourceDomains, a.CSP.FrameDomains, a.CSP.BaseURIDomains} {
 		for _, domain := range domains {
@@ -196,25 +230,36 @@ func linkApps(defs []ToolDef, resources []resourceDefinition) ([]ToolDef, error)
 			defs[indexTool(defs, name)].appURI = resource.metadata.URI
 		}
 	}
-	for _, d := range defs {
-		if err := checkValues("visibility", d.Visibility, []string{VisibleToModel, VisibleToApp}); err != nil {
+	appsExist := hasApp(resources)
+	for i, d := range defs {
+		if err := checkValues("visibility", d.Visibility, []Visibility{VisibleToModel, VisibleToApp}); err != nil {
 			return nil, fmt.Errorf("tool %q: %w", d.Name, err)
 		}
-		if d.hidden && !d.modelMayUse() {
-			return nil, fmt.Errorf("tool %q is app-only and removed by KeepTools, so it can never be called", d.Name)
+		defs[i].Visibility = slices.Clone(d.Visibility)
+		if !d.modelMayUse() {
+			if !appsExist {
+				return nil, fmt.Errorf("tool %q is app-only, but the server has no apps", d.Name)
+			}
+			if d.hidden {
+				return nil, fmt.Errorf("tool %q is app-only and removed by KeepTools, so it can never be called", d.Name)
+			}
 		}
 	}
 	return defs, nil
 }
 
 // checkValues rejects a value that is unknown or listed twice.
-func checkValues(kind string, values, valid []string) error {
+func checkValues[T ~string](kind string, values, valid []T) error {
+	validNames := make([]string, len(valid))
+	for i, v := range valid {
+		validNames[i] = string(v)
+	}
 	for i, v := range values {
 		if !slices.Contains(valid, v) {
-			return fmt.Errorf("unknown %s %q, want %s", kind, v, strings.Join(valid, ", "))
+			return fmt.Errorf("unknown %s %q, want %s", kind, v, strings.Join(validNames, ", "))
 		}
 		if slices.Contains(values[:i], v) {
-			return fmt.Errorf("duplicate %s %q, want each of %s at most once", kind, v, strings.Join(valid, ", "))
+			return fmt.Errorf("duplicate %s %q, want each of %s at most once", kind, v, strings.Join(validNames, ", "))
 		}
 	}
 	return nil
@@ -265,8 +310,27 @@ func lacksApps(req mcp.Request) bool {
 	if capabilities == nil {
 		return false
 	}
-	_, supported := capabilities.Extensions[UIExtension]
-	return !supported
+	return !supportsAppMIME(capabilities.Extensions[UIExtension])
+}
+
+// supportsAppMIME reports whether a client's io.modelcontextprotocol/ui
+// extension capability advertises AppMIMEType (SEP-1865 requires mimeTypes).
+func supportsAppMIME(ext any) bool {
+	obj, ok := ext.(map[string]any)
+	if !ok || obj == nil {
+		return false
+	}
+	switch types := obj["mimeTypes"].(type) {
+	case []string:
+		return slices.Contains(types, AppMIMEType)
+	case []any:
+		return slices.ContainsFunc(types, func(v any) bool {
+			s, ok := v.(string)
+			return ok && s == AppMIMEType
+		})
+	default:
+		return false
+	}
 }
 
 // meta is the tool's _meta, or nil when it has no app and the default
@@ -277,7 +341,7 @@ func (d ToolDef) meta() mcp.Meta {
 		ui["resourceUri"] = d.appURI
 	}
 	if len(d.Visibility) > 0 {
-		ui["visibility"] = d.Visibility
+		ui["visibility"] = slices.Clone(d.Visibility)
 	}
 	if len(ui) == 0 {
 		return nil
@@ -295,7 +359,7 @@ func (a App) meta() mcp.Meta {
 	if len(a.Permissions) > 0 {
 		permissions := map[string]any{}
 		for _, name := range a.Permissions {
-			permissions[name] = map[string]any{}
+			permissions[string(name)] = map[string]any{}
 		}
 		ui["permissions"] = permissions
 	}
@@ -311,11 +375,8 @@ func (a App) meta() mcp.Meta {
 	return mcp.Meta{"ui": ui}
 }
 
-func (c *AppCSP) meta() map[string]any {
+func (c AppCSP) meta() map[string]any {
 	out := map[string]any{}
-	if c == nil {
-		return out
-	}
 	for key, domains := range map[string][]string{
 		"connectDomains":  c.ConnectDomains,
 		"resourceDomains": c.ResourceDomains,

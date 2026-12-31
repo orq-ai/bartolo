@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -70,32 +71,39 @@ func toolMetas(t *testing.T, cs *mcp.ClientSession) map[string]mcp.Meta {
 func TestAppLinksTools(t *testing.T) {
 	const link = `{"ui":{"resourceUri":"ui://acme/orders"}}`
 	const appLink = `{"ui":{"resourceUri":"ui://acme/orders","visibility":["app"]}}`
-	appOnly := func(d *ToolDef) { d.Visibility = []string{VisibleToApp} }
+	appOnly := func(d *ToolDef) { d.Visibility = []Visibility{VisibleToApp} }
 
 	for name, tc := range map[string]struct {
-		opts []Option
-		tool string
-		want string
+		opts   []Option
+		tool   string
+		want   string
+		absent []string
 	}{
-		"named by the app":     {[]Option{AddApp(ordersApp("echo_echo"))}, "echo_echo", link},
-		"not named by the app": {[]Option{AddApp(ordersApp("echo_echo"))}, "echo_delete", `null`},
-		"named and patched keeps the visibility": {[]Option{AddApp(ordersApp("echo_echo")),
-			PatchTool("echo_echo", appOnly)}, "echo_echo", appLink},
-		"custom tool named by an app": {[]Option{AddApp(ordersApp("plain")), AddTools(noopTool("plain"))}, "plain", link},
-		"renamed tool": {[]Option{AddApp(ordersApp("renamed")),
-			PatchTool("echo_echo", func(d *ToolDef) { d.Name = "renamed" })}, "renamed", link},
-		"visibility without a view": {[]Option{PatchTool("echo_echo", appOnly)}, "echo_echo", `{"ui":{"visibility":["app"]}}`},
-		"named twice by one app":    {[]Option{AddApp(ordersApp("echo_echo", "echo_echo"))}, "echo_echo", link},
-		"hidden tool may be named":  {[]Option{AddApp(ordersApp("echo_echo", "echo_delete")), KeepTools("echo_echo")}, "echo_echo", link},
-		"hidden tool visible to the model may be named": {[]Option{AddApp(ordersApp("echo_delete")), KeepTools("echo_echo"),
-			PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []string{VisibleToModel, VisibleToApp} })}, "echo_echo", `null`},
+		"named by the app":     {opts: []Option{AddApp(ordersApp("echo_echo"))}, tool: "echo_echo", want: link},
+		"not named by the app": {opts: []Option{AddApp(ordersApp("echo_echo"))}, tool: "echo_delete", want: `null`},
+		"named and patched keeps the visibility": {opts: []Option{AddApp(ordersApp("echo_echo")),
+			PatchTool("echo_echo", appOnly)}, tool: "echo_echo", want: appLink},
+		"custom tool named by an app": {opts: []Option{AddApp(ordersApp("plain")), AddTools(noopTool("plain"))}, tool: "plain", want: link},
+		"renamed tool": {opts: []Option{AddApp(ordersApp("renamed")),
+			PatchTool("echo_echo", func(d *ToolDef) { d.Name = "renamed" })}, tool: "renamed", want: link},
+		"visibility without a view": {opts: []Option{AddApp(ordersApp()), PatchTool("echo_echo", appOnly)}, tool: "echo_echo", want: `{"ui":{"visibility":["app"]}}`},
+		"named twice by one app":    {opts: []Option{AddApp(ordersApp("echo_echo", "echo_echo"))}, tool: "echo_echo", want: link},
+		"hidden tool may be named":  {opts: []Option{AddApp(ordersApp("echo_echo", "echo_delete")), KeepTools("echo_echo")}, tool: "echo_echo", want: link, absent: []string{"echo_delete"}},
+		"hidden tool visible to the model may be named": {opts: []Option{AddApp(ordersApp("echo_delete")), KeepTools("echo_echo"),
+			PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToModel, VisibleToApp} })}, tool: "echo_echo", want: `null`, absent: []string{"echo_delete"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			meta, ok := toolMetas(t, appSession(t, tc.opts...))[tc.tool]
+			metas := toolMetas(t, appSession(t, tc.opts...))
+			meta, ok := metas[tc.tool]
 			if !ok {
 				t.Fatalf("%s is not listed", tc.tool)
 			}
 			assertJSON(t, "_meta", meta, tc.want)
+			for _, hidden := range tc.absent {
+				if _, ok := metas[hidden]; ok {
+					t.Errorf("hidden tool %q should not be listed", hidden)
+				}
+			}
 		})
 	}
 }
@@ -103,7 +111,7 @@ func TestAppLinksTools(t *testing.T) {
 // Two tools can share one Visibility slice in custom code, and each still links
 // to its own app.
 func TestAppLinksToolsSharingVisibility(t *testing.T) {
-	shared := []string{VisibleToApp}
+	shared := []Visibility{VisibleToApp}
 	set := func(d *ToolDef) { d.Visibility = shared }
 	second := App{URI: "ui://acme/second", Name: "second", HTML: "<p>2</p>", Tools: []string{"echo_delete"}}
 	metas := toolMetas(t, appSession(t, AddApp(ordersApp("echo_echo")), AddApp(second),
@@ -113,25 +121,24 @@ func TestAppLinksToolsSharingVisibility(t *testing.T) {
 }
 
 func TestAppResource(t *testing.T) {
-	border := false
 	full := ordersApp()
 	full.Title, full.Description = "Orders", "A table of orders."
-	full.CSP = &AppCSP{
+	full.CSP = AppCSP{
 		ConnectDomains:  []string{"https://api.acme.example"},
 		ResourceDomains: []string{"https://cdn.acme.example"},
 		FrameDomains:    []string{"https://frame.acme.example"},
 		BaseURIDomains:  []string{"https://base.acme.example"},
 	}
-	full.Permissions = []string{PermissionCamera, PermissionMicrophone, PermissionGeolocation, PermissionClipboardWrite}
+	full.Permissions = []Permission{PermissionCamera, PermissionMicrophone, PermissionGeolocation, PermissionClipboardWrite}
 	full.Domain = "orders.acme.example"
-	full.PrefersBorder = &border
+	full.PrefersBorder = new(false)
 
 	partial := ordersApp()
-	partial.CSP = &AppCSP{ConnectDomains: []string{"https://api.acme.example"}, FrameDomains: []string{}}
-	partial.Permissions = []string{PermissionClipboardWrite}
+	partial.CSP = AppCSP{ConnectDomains: []string{"https://api.acme.example"}, FrameDomains: []string{}}
+	partial.Permissions = []Permission{PermissionClipboardWrite}
 
 	emptyCSP := ordersApp()
-	emptyCSP.CSP = &AppCSP{ConnectDomains: []string{}}
+	emptyCSP.CSP = AppCSP{ConnectDomains: []string{}}
 
 	for name, tc := range map[string]struct {
 		app  App
@@ -206,11 +213,14 @@ func TestAppURIForms(t *testing.T) {
 	}
 }
 
-// Both HTTP endpoints serve the app, though code mode lists no linked tool.
+// Both HTTP endpoints serve the app; only the normal endpoint lists linked and
+// app-only tools (with private cacheScope), while code mode lists search/execute
+// with public cacheScope and no UI metadata.
 func TestAppsOnBothHTTPViews(t *testing.T) {
 	cfg := &config{executor: codemode.Run}
 	SetServingMode("both", "")(cfg)
-	AddApp(ordersApp("echo_echo"))(cfg)
+	AddApp(ordersApp("echo_echo", "echo_delete"))(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToApp} })(cfg)
 	cmd := Command("t", "1", generatedEchoTools, WithCodeMode(codemode.Run))
 	runtime := mergeConfig(cfg)
 	defs, dual, err := runtime.prepareViews(generatedEchoTools, filterOptions{}, cmd.Flags(), true)
@@ -223,16 +233,47 @@ func TestAppsOnBothHTTPViews(t *testing.T) {
 	}
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
+
 	for _, endpoint := range []string{"/mcp", "/mcp/code"} {
 		t.Run(endpoint, func(t *testing.T) {
-			cs := connectMCP(t, srv.URL+endpoint, http.DefaultClient)
-			assertJSON(t, "extensions", cs.InitializeResult().Capabilities.Extensions, `{"io.modelcontextprotocol/ui":{}}`)
-			read, err := cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: ordersURI})
+			plain := connectMCPWith(t, srv.URL+endpoint, http.DefaultClient, nil)
+			ui := connectMCPWith(t, srv.URL+endpoint, http.DefaultClient, uiClient())
+			assertJSON(t, "extensions", plain.InitializeResult().Capabilities.Extensions, `{"io.modelcontextprotocol/ui":{}}`)
+			read, err := plain.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: ordersURI})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(read.Contents) != 1 || read.Contents[0].Text != ordersApp().HTML {
 				t.Errorf("contents = %v", read.Contents)
+			}
+
+			plainList, err := plain.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			uiList, err := ui.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if endpoint == "/mcp" {
+				if plainList.CacheScope != "private" || uiList.CacheScope != "private" {
+					t.Errorf("normal cacheScope = (%q, %q), want private", plainList.CacheScope, uiList.CacheScope)
+				}
+				if _, ok := toolMetas(t, plain)["echo_delete"]; ok {
+					t.Errorf("plain client on /mcp should not see app-only tool")
+				}
+				uiMetas := toolMetas(t, ui)
+				assertJSON(t, "echo_echo", uiMetas["echo_echo"], `{"ui":{"resourceUri":"ui://acme/orders"}}`)
+				assertJSON(t, "echo_delete", uiMetas["echo_delete"], `{"ui":{"resourceUri":"ui://acme/orders","visibility":["app"]}}`)
+			} else {
+				if plainList.CacheScope != "public" || uiList.CacheScope != "public" {
+					t.Errorf("code cacheScope = (%q, %q), want public", plainList.CacheScope, uiList.CacheScope)
+				}
+				for _, tool := range uiList.Tools {
+					if tool.Meta != nil {
+						t.Errorf("code tool %q should have no _meta, got %v", tool.Name, tool.Meta)
+					}
+				}
 			}
 		})
 	}
@@ -244,7 +285,7 @@ func appOnlyServer(t *testing.T, protocolVersions ...string) (serverInfo, []Tool
 	t.Helper()
 	cfg := &config{}
 	AddApp(ordersApp("echo_echo", "echo_delete"))(cfg)
-	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []string{VisibleToApp} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToApp} })(cfg)
 	runtime, defs, err := prepareTools(generatedEchoTools, cfg, filterOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -260,6 +301,12 @@ func uiClient() *mcp.ClientOptions {
 	return &mcp.ClientOptions{Capabilities: capabilities}
 }
 
+func clientWithUIExtension(settings map[string]any) *mcp.ClientOptions {
+	capabilities := &mcp.ClientCapabilities{}
+	capabilities.Extensions = map[string]any{UIExtension: settings}
+	return &mcp.ClientOptions{Capabilities: capabilities}
+}
+
 // Before 2026-07-28 the capabilities come from initialize, from then on from
 // each request's _meta.
 func TestAppOnlyToolsFollowClientCapabilities(t *testing.T) {
@@ -268,8 +315,11 @@ func TestAppOnlyToolsFollowClientCapabilities(t *testing.T) {
 			client *mcp.ClientOptions
 			listed bool
 		}{
-			"without the extension": {nil, false},
-			"with the extension":    {uiClient(), true},
+			"without the extension":  {nil, false},
+			"null extension value":   {clientWithUIExtension(nil), false},
+			"empty extension object": {clientWithUIExtension(map[string]any{}), false},
+			"non-HTML UI mimeTypes":  {clientWithUIExtension(map[string]any{"mimeTypes": []string{"text/uri-list"}}), false},
+			"with HTML UI mimeTypes": {uiClient(), true},
 		} {
 			t.Run(version+" "+name, func(t *testing.T) {
 				info, defs := appOnlyServer(t, version)
@@ -292,12 +342,22 @@ func TestAppOnlyToolsFollowClientCapabilities(t *testing.T) {
 	}
 }
 
-// The client never declares the extension. Over stateless HTTP the server only
-// learns that from 2026-07-28 on.
+// Over stateless HTTP the server only sees per-request client capabilities from
+// 2026-07-28 on; both UI and non-UI clients can still call app-only tools.
 func TestAppOnlyToolsOverHTTP(t *testing.T) {
-	for version, listed := range map[string]bool{"2025-11-25": true, "2026-07-28": false} {
-		t.Run(version, func(t *testing.T) {
-			info, defs := appOnlyServer(t, version)
+	for _, tc := range []struct {
+		name    string
+		version string
+		client  *mcp.ClientOptions
+		listed  bool
+	}{
+		{"2025-11-25 non-UI", "2025-11-25", nil, true},
+		{"2025-11-25 UI", "2025-11-25", uiClient(), true},
+		{"2026-07-28 non-UI", "2026-07-28", nil, false},
+		{"2026-07-28 UI", "2026-07-28", uiClient(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, defs := appOnlyServer(t, tc.version)
 			server, err := buildServer(info, defs)
 			if err != nil {
 				t.Fatal(err)
@@ -308,26 +368,146 @@ func TestAppOnlyToolsOverHTTP(t *testing.T) {
 			}
 			srv := httptest.NewServer(handler)
 			t.Cleanup(srv.Close)
-			cs := connectMCP(t, srv.URL+"/mcp", http.DefaultClient)
-			if got := cs.InitializeResult().ProtocolVersion; got != version {
-				t.Fatalf("negotiated %s, want %s", got, version)
+			cs := connectMCPWith(t, srv.URL+"/mcp", http.DefaultClient, tc.client)
+			if got := cs.InitializeResult().ProtocolVersion; got != tc.version {
+				t.Fatalf("negotiated %s, want %s", got, tc.version)
 			}
-			if _, ok := toolMetas(t, cs)["echo_delete"]; ok != listed {
-				t.Errorf("app-only tool listed = %t, want %t", ok, listed)
+			if _, ok := toolMetas(t, cs)["echo_delete"]; ok != tc.listed {
+				t.Errorf("app-only tool listed = %t, want %t", ok, tc.listed)
+			}
+			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "echo_delete", Arguments: map[string]any{}})
+			if err != nil || res.IsError {
+				t.Errorf("CallTool(echo_delete): res=%+v err=%v", res, err)
 			}
 		})
 	}
 }
 
+// Caller ReceivingMiddleware runs outside hideAppOnlyTools, so it sees the
+// filtered list sent to each client.
+func TestHideAppOnlyToolsRunsBeforeCallerMiddleware(t *testing.T) {
+	var seen []string
+	info, defs := appOnlyServer(t, "2026-07-28")
+	info.receivingMiddleware = []mcp.Middleware{func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if list, ok := res.(*mcp.ListToolsResult); ok {
+				seen = nil
+				for _, tool := range list.Tools {
+					seen = append(seen, tool.Name)
+				}
+			}
+			return res, err
+		}
+	}}
+
+	for name, tc := range map[string]struct {
+		client *mcp.ClientOptions
+		want   []string
+	}{
+		"non-UI client": {nil, []string{"echo_echo"}},
+		"UI client":     {uiClient(), []string{"echo_delete", "echo_echo"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs := sessionWith(t, info, defs, tc.client)
+			if _, err := cs.ListTools(t.Context(), nil); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(seen, tc.want) {
+				t.Errorf("caller middleware saw %v, want %v", seen, tc.want)
+			}
+		})
+	}
+}
+
+// Concurrent tools/list (mixed clients) and resources/read on a shared HTTP
+// server must not race or share mutable Meta maps across responses.
+func TestAppConcurrentHTTPReadsAndLists(t *testing.T) {
+	app := ordersApp("echo_echo", "echo_delete")
+	app.CSP = AppCSP{ConnectDomains: []string{"https://api.acme.example"}}
+	app.Permissions = []Permission{PermissionClipboardWrite}
+	app.PrefersBorder = new(true)
+
+	cfg := &config{}
+	AddApp(app)(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToApp} })(cfg)
+	runtime, defs, err := prepareTools(generatedEchoTools, cfg, filterOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := runtime.serverInfo("t", "1")
+	info.receivingMiddleware = []mcp.Middleware{func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if read, ok := res.(*mcp.ReadResourceResult); ok && len(read.Contents) > 0 && read.Contents[0].Meta != nil {
+				// Mutating one response's Meta must not race with or corrupt other reads.
+				read.Contents[0].Meta["injected"] = true
+			}
+			return res, err
+		}
+	}}
+	server, err := buildServer(info, defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := buildHTTPHandler(t.Context(), server, httpServeOptions{authMode: authModeNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	plain := connectMCPWith(t, srv.URL+"/mcp", http.DefaultClient, nil)
+	ui := connectMCPWith(t, srv.URL+"/mcp", http.DefaultClient, uiClient())
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			if _, ok := toolMetas(t, plain)["echo_delete"]; ok {
+				t.Errorf("plain client saw app-only tool")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, ok := toolMetas(t, ui)["echo_delete"]; !ok {
+				t.Errorf("UI client missed app-only tool")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			read, err := ui.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: ordersURI})
+			if err != nil || len(read.Contents) != 1 {
+				t.Errorf("ReadResource: %v", err)
+				return
+			}
+			uiMeta, _ := read.Contents[0].Meta["ui"].(map[string]any)
+			if uiMeta == nil || uiMeta["prefersBorder"] != true {
+				t.Errorf("unexpected ui meta: %v", read.Contents[0].Meta)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 // A list that differs by client must not be shared between clients.
 func TestAppOnlyToolsMakeTheToolListPrivate(t *testing.T) {
 	info, defs := appOnlyServer(t)
+	cfgRO := &config{}
+	AddApp(ordersApp("echo_echo", "echo_delete"))(cfgRO)
+	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToApp} })(cfgRO)
+	rtRO, defsRO, err := prepareTools(generatedEchoTools, cfgRO, filterOptions{readOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		cs   *mcp.ClientSession
 		want string
 	}{
-		"app-only tool":    {sessionWith(t, info, defs), "private"},
-		"no app-only tool": {appSession(t, AddApp(ordersApp("echo_echo"))), "public"},
+		"app-only tool":                 {sessionWith(t, info, defs), "private"},
+		"no app-only tool":              {appSession(t, AddApp(ordersApp("echo_echo"))), "public"},
+		"read-only drops app-only tool": {sessionWith(t, rtRO.serverInfo("t", "1"), defsRO), "public"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tools, err := tc.cs.ListTools(t.Context(), nil)
@@ -348,20 +528,33 @@ func TestAppOnlyToolsMakeTheToolListPrivate(t *testing.T) {
 	}
 }
 
-// The server serves what AddApp was given, not what the caller's slices hold later.
+// The server serves what AddApp and AddTools were given, not what the caller's
+// slices or pointers hold later.
 func TestAddAppCopiesTheApp(t *testing.T) {
+	border := true
 	app := ordersApp("echo_echo")
-	app.CSP = &AppCSP{ConnectDomains: []string{"https://api.acme.example"}}
+	app.CSP = AppCSP{ConnectDomains: []string{"https://api.acme.example"}}
+	app.Permissions = []Permission{PermissionClipboardWrite}
+	app.PrefersBorder = &border
 	opt := AddApp(app)
-	app.Tools[0], app.CSP.ConnectDomains[0] = "echo_delete", "https://other.example"
+	app.Tools[0], app.CSP.ConnectDomains[0], app.Permissions[0], border = "echo_delete", "https://other.example", PermissionCamera, false
 
-	cs := appSession(t, opt)
-	assertJSON(t, "echo_echo", toolMetas(t, cs)["echo_echo"], `{"ui":{"resourceUri":"ui://acme/orders"}}`)
+	vis := []Visibility{VisibleToApp}
+	custom := noopTool("helper")
+	custom.Visibility = vis
+	addCustom := AddTools(custom)
+	vis[0] = VisibleToModel
+
+	cs := appSession(t, opt, addCustom)
+	metas := toolMetas(t, cs)
+	assertJSON(t, "echo_echo", metas["echo_echo"], `{"ui":{"resourceUri":"ui://acme/orders"}}`)
+	assertJSON(t, "helper", metas["helper"], `{"ui":{"visibility":["app"]}}`)
 	read, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: ordersURI})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, "content _meta", read.Contents[0].Meta, `{"ui":{"csp":{"connectDomains":["https://api.acme.example"]}}}`)
+	assertJSON(t, "content _meta", read.Contents[0].Meta,
+		`{"ui":{"csp":{"connectDomains":["https://api.acme.example"]},"permissions":{"clipboardWrite":{}},"prefersBorder":true}}`)
 }
 
 // Errors that need no tool list also fail CheckOptions, which generate calls.
@@ -394,23 +587,27 @@ func TestAppValidation(t *testing.T) {
 		"relative resource URI": {[]Option{AddResource(&mcp.Resource{URI: "x", Name: "x"}, read)}, `resource "x": the URI must be absolute`},
 		"duplicate resource": {[]Option{AddResource(&mcp.Resource{URI: "file:///x", Name: "x"}, read), AddResource(&mcp.Resource{URI: "file:///x", Name: "y"}, read)},
 			`resource "file:///x": duplicate resource URI`},
-		"empty connect domain":  {[]Option{with(func(a *App) { a.CSP = &AppCSP{ConnectDomains: []string{""}} })}, "empty CSP domain"},
-		"empty resource domain": {[]Option{with(func(a *App) { a.CSP = &AppCSP{ResourceDomains: []string{""}} })}, "empty CSP domain"},
-		"empty frame domain":    {[]Option{with(func(a *App) { a.CSP = &AppCSP{FrameDomains: []string{""}} })}, "empty CSP domain"},
-		"empty base domain":     {[]Option{with(func(a *App) { a.CSP = &AppCSP{BaseURIDomains: []string{""}} })}, "empty CSP domain"},
-		"blank CSP domain":      {[]Option{with(func(a *App) { a.CSP = &AppCSP{BaseURIDomains: []string{" "}} })}, `CSP domain " " must be a single source without spaces, ";" or ","`},
-		"two origins in one":    {[]Option{with(func(a *App) { a.CSP = &AppCSP{ConnectDomains: []string{"https://a.example https://b.example"}} })}, "must be a single source"},
-		"CSP directive":         {[]Option{with(func(a *App) { a.CSP = &AppCSP{ResourceDomains: []string{"https://a.example;script-src"}} })}, "must be a single source"},
-		"CSP list":              {[]Option{with(func(a *App) { a.CSP = &AppCSP{FrameDomains: []string{"https://a.example,https://b.example"}} })}, "must be a single source"},
+		"empty connect domain":  {[]Option{with(func(a *App) { a.CSP = AppCSP{ConnectDomains: []string{""}} })}, "empty CSP domain"},
+		"empty resource domain": {[]Option{with(func(a *App) { a.CSP = AppCSP{ResourceDomains: []string{""}} })}, "empty CSP domain"},
+		"empty frame domain":    {[]Option{with(func(a *App) { a.CSP = AppCSP{FrameDomains: []string{""}} })}, "empty CSP domain"},
+		"empty base domain":     {[]Option{with(func(a *App) { a.CSP = AppCSP{BaseURIDomains: []string{""}} })}, "empty CSP domain"},
+		"blank CSP domain":      {[]Option{with(func(a *App) { a.CSP = AppCSP{BaseURIDomains: []string{" "}} })}, `CSP domain " " must be a single source without spaces, ";" or ","`},
+		"two origins in one":    {[]Option{with(func(a *App) { a.CSP = AppCSP{ConnectDomains: []string{"https://a.example https://b.example"}} })}, "must be a single source"},
+		"CSP directive":         {[]Option{with(func(a *App) { a.CSP = AppCSP{ResourceDomains: []string{"https://a.example;script-src"}} })}, "must be a single source"},
+		"CSP list":              {[]Option{with(func(a *App) { a.CSP = AppCSP{FrameDomains: []string{"https://a.example,https://b.example"}} })}, "must be a single source"},
 		"space in URI":          {[]Option{with(func(a *App) { a.URI = "ui://acme/my orders" })}, `app "ui://acme/my orders": the URI`},
 		"no host, query":        {[]Option{with(func(a *App) { a.URI = "ui://?x" })}, `app "ui://?x": the URI`},
 		"no host, root path":    {[]Option{with(func(a *App) { a.URI = "ui:///" })}, `app "ui:///": the URI must start with "ui://" and name a host or a path`},
 		"no host, fragment":     {[]Option{with(func(a *App) { a.URI = "ui:///#" })}, `app "ui:///#": the URI`},
 		"HTML not UTF-8":        {[]Option{with(func(a *App) { a.HTML = "<p>caf\xe9</p>" })}, `app "ui://acme/orders": the HTML is not valid UTF-8`},
-		"unknown permission": {[]Option{with(func(a *App) { a.Permissions = []string{"clipboard_write"} })},
+		"unknown permission": {[]Option{with(func(a *App) { a.Permissions = []Permission{"clipboard_write"} })},
 			`app "ui://acme/orders": unknown permission "clipboard_write", want camera, microphone, geolocation, clipboardWrite`},
-		"duplicate permission": {[]Option{with(func(a *App) { a.Permissions = []string{PermissionCamera, PermissionCamera} })},
+		"duplicate permission": {[]Option{with(func(a *App) { a.Permissions = []Permission{PermissionCamera, PermissionCamera} })},
 			`app "ui://acme/orders": duplicate permission "camera", want each of camera, microphone, geolocation, clipboardWrite at most once`},
+		"empty tool name":     {[]Option{with(func(a *App) { a.Tools = []string{""} })}, `app "ui://acme/orders": tool "": name must match`},
+		"invalid tool name":   {[]Option{with(func(a *App) { a.Tools = []string{"orders list"} })}, `app "ui://acme/orders": tool "orders list": name must match`},
+		"whitespace domain":   {[]Option{with(func(a *App) { a.Domain = " " })}, `app "ui://acme/orders": domain " " must not contain spaces or control characters`},
+		"control char domain": {[]Option{with(func(a *App) { a.Domain = "orders.example\r\n" })}, `must not contain spaces or control characters`},
 		"two apps name one tool": {[]Option{AddApp(ordersApp("echo_echo")), AddApp(App{URI: "ui://acme/second", Name: "second", HTML: "<p>2</p>", Tools: []string{"echo_echo"}})},
 			`app "ui://acme/second": tool "echo_echo" is already linked to app "ui://acme/orders"`},
 	} {
@@ -436,16 +633,18 @@ func TestAppValidation(t *testing.T) {
 }
 
 func TestAppLinkValidation(t *testing.T) {
-	visibility := func(values ...string) Option {
+	visibility := func(values ...Visibility) Option {
 		return PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = values })
 	}
 	for name, tc := range map[string]struct {
 		opts []Option
 		want string
 	}{
-		"hidden app-only tool": {[]Option{visibility(VisibleToApp), KeepTools("echo_delete")},
+		"app-only tool without any app": {[]Option{visibility(VisibleToApp)},
+			`tool "echo_echo" is app-only, but the server has no apps`},
+		"hidden app-only tool": {[]Option{AddApp(ordersApp()), visibility(VisibleToApp), KeepTools("echo_delete")},
 			`tool "echo_echo" is app-only and removed by KeepTools, so it can never be called`},
-		"hidden app-only tool with discovery": {[]Option{visibility(VisibleToApp), KeepTools("echo_delete"), DiscoverTools()},
+		"hidden app-only tool with discovery": {[]Option{AddApp(ordersApp()), visibility(VisibleToApp), KeepTools("echo_delete"), DiscoverTools()},
 			`tool "echo_echo" is app-only and removed by KeepTools`},
 		"unknown tool":       {[]Option{AddApp(ordersApp("x"))}, `app "ui://acme/orders": no tool named x`},
 		"every unknown tool": {[]Option{AddApp(ordersApp("a", "echo_echo", "b"))}, `app "ui://acme/orders": no tool named a, b`},
@@ -469,32 +668,45 @@ func TestAppLinkValidation(t *testing.T) {
 
 func TestAppInManifest(t *testing.T) {
 	t.Cleanup(ResetForTest)
-	Use(AddApp(ordersApp("echo_echo")))
-	list := func(args ...string) string {
+	Use(
+		AddApp(ordersApp("echo_echo")),
+		PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToApp} }),
+	)
+	runList := func(opts []Option, args ...string) (string, error) {
 		t.Helper()
-		cmd := Command("t", "1", generatedEchoTools)
+		cmd := Command("t", "1", generatedEchoTools, opts...)
 		cmd.SetArgs(append([]string{"list"}, args...))
 		var out bytes.Buffer
 		cmd.SetOut(&out)
-		if err := cmd.Execute(); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
+		cmd.SetErr(&bytes.Buffer{})
+		err := cmd.Execute()
+		return out.String(), err
 	}
 
+	out, err := runList(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var tools []map[string]any
-	if err := json.Unmarshal([]byte(list()), &tools); err != nil {
+	if err := json.Unmarshal([]byte(out), &tools); err != nil {
 		t.Fatal(err)
 	}
 	if len(tools) != 2 {
 		t.Fatalf("listed %d tools, want 2", len(tools))
 	}
 	assertJSON(t, "echo_echo _meta", tools[0]["_meta"], `{"ui":{"resourceUri":"ui://acme/orders"}}`)
-	if _, ok := tools[1]["_meta"]; ok {
-		t.Errorf("an unlinked tool has _meta: %v", tools[1])
-	}
+	assertJSON(t, "echo_delete _meta", tools[1]["_meta"], `{"ui":{"visibility":["app"]}}`)
+
 	// A filter that drops the linked tool is not an error.
-	if out := list("--tools", "echo_delete"); strings.Contains(out, "echo_echo") {
-		t.Errorf("--tools did not filter: %s", out)
+	if out, err := runList(nil, "--tools", "echo_delete"); err != nil || strings.Contains(out, "echo_echo") {
+		t.Errorf("--tools did not filter: err=%v out=%s", err, out)
+	}
+	// Command options and Use options merge and report duplicate URIs.
+	if _, err := runList([]Option{AddApp(ordersApp())}); err == nil || !strings.Contains(err.Error(), "duplicate resource URI") {
+		t.Errorf("duplicate app between Command and Use: err = %v", err)
+	}
+	// Unknown tools named by an app fail `mcp list`.
+	if _, err := runList([]Option{AddApp(App{URI: "ui://acme/bad", Name: "bad", HTML: "<p>x</p>", Tools: []string{"missing_tool"}})}); err == nil || !strings.Contains(err.Error(), "no tool named missing_tool") {
+		t.Errorf("unknown app tool in mcp list: err = %v", err)
 	}
 }

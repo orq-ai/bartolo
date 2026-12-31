@@ -30,11 +30,12 @@ const (
 
 // DiscoverTools keeps the generated tools that KeepTools leaves out reachable
 // instead of dropping them. Four listed meta-tools let a model find any
-// operation (search_operations), read its input schema (describe_operation),
-// and run it (call_read_operation for read-only operations, call_operation for
-// any). A large API stays fully usable while the tool list, which the model
-// reads on every turn, stays short. The --groups and --read-only filters apply
-// to what the meta-tools can reach.
+// model-usable operation (search_operations), read its input schema
+// (describe_operation), and run it (call_read_operation for read-only
+// operations, call_operation for any). App-only tools (ToolDef.Visibility
+// without VisibleToModel) are excluded. A large API stays fully usable while
+// the tool list, which the model reads on every turn, stays short. The --groups
+// and --read-only filters apply to what the meta-tools can reach.
 func DiscoverTools() Option {
 	return func(c *config) { c.discover = true }
 }
