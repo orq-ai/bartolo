@@ -120,7 +120,7 @@ Configure these inside `mcp`. Transport and authentication are selected at [runt
 | `code_mode_endpoint` | Alternate HTTP path in `both` mode. Defaults to the primary endpoint followed by `/code`. |
 | `setup_page` | Serve a public HTML connection guide with a copyable client configuration. Requires `server_card`. Defaults to `false`. |
 | `icons` | Array of icons with `src` and optional `mime_type` and `sizes`. |
-| `list_ttl_seconds` | How long clients can cache discovery and tool listings. Defaults to 300 seconds. |
+| `list_ttl_seconds` | How long clients can cache discovery results, tool and resource listings, and resource reads. Defaults to 300 seconds. |
 | `trace_context` | Forward W3C trace context to the API. Defaults to true. |
 | `protocol_versions` | Restrict negotiation to a list of supported revisions. Omit for the normal supported set. |
 | `server_card` | Publish an HTTP server card. Set a reverse-DNS `name` and a server `description` in the parent block. Optional keys are `endpoint`, `public_url`, and `repository`. |
@@ -155,7 +155,7 @@ Each entry in `mcp.apps` describes one HTML view. `uri`, `name` and `html` are r
 | `name` | Resource name. |
 | `title`, `description` | Display name and summary of the view. |
 | `html` | Path to the HTML file, relative to the directory of `.bartolo.json`. The file must be UTF-8. A missing, empty or non-UTF-8 file stops generation. The server can also [read it from disk](/docs/mcp/#develop-a-view) while you work on it. |
-| `tools` | Exact names of the tools whose results the view renders. A tool can link to only one app, which generation checks. A name with no tool stops the server and `mcp list`, not generation, because the name can belong to a tool added in Go. |
+| `tools` | Exact names of the tools whose results the view renders. A tool can link to only one app, which generation checks. A name with no tool stops the server and `mcp list`, not generation, because the name can belong to a tool added in Go. Without `tools` the app is served as a resource, but no tool opens it. |
 | `app_tools` | Exact names of the [app-only tools](/docs/mcp/#app-only-tools), which the view can call and the model is not offered. Several apps can name the same tool. Names are checked like those under `tools`. |
 | `csp` | Origins the view needs. `connect_domains` covers network requests, `resource_domains` covers scripts, styles, images, fonts and media, `frame_domains` covers nested frames and `base_uri_domains` covers the document base URI. Each entry is one source, such as `https://api.acme.example`, without spaces, `;` or `,`. Wildcard subdomains such as `https://*.acme.example` are passed through as written. |
 | `permissions` | Browser features the view asks for. Use `camera`, `microphone`, `geolocation` or `clipboardWrite`, each at most once. |

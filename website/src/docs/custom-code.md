@@ -55,7 +55,7 @@ Rebuild and run `./shelf mcp list` to check the description. Use `AddTools` for 
 
 ## Add an MCP App
 
-You can [attach an app in `.bartolo.json`](/docs/mcp/#attach-an-mcp-app) without writing Go. Use `AddApp` when you build the HTML in code or link a tool you added yourself. This example assumes `booksHTML` is a string holding the HTML document.
+You can [attach an app in `.bartolo.json`](/docs/mcp/#attach-an-mcp-app) without writing Go. Use `AddApp` when you build the HTML in code. An app in `.bartolo.json` can already name a tool you add in Go. This example assumes `booksHTML` is a string holding the HTML document.
 
 ```go
 mcpserver.Use(
@@ -70,7 +70,7 @@ mcpserver.Use(
 
 `AddApp` adds to the apps in the config. Each app needs its own URI. `CSP`, `Permissions`, `Domain` and `PrefersBorder` match the [configuration fields](/docs/configuration/#mcp-apps). `Permissions` takes the constants `PermissionCamera`, `PermissionMicrophone`, `PermissionGeolocation` and `PermissionClipboardWrite`.
 
-`AppOnlyTools` names the [app-only tools](/docs/mcp/#app-only-tools) of the view, like `app_tools` in the config. `File` is the path [`--apps-dir`](/docs/mcp/#develop-a-view) reads the view from, relative to that directory, such as `apps/books.html`. It must stay inside the directory. An app without `File` always uses `HTML`.
+`AppOnlyTools` names the [app-only tools](/docs/mcp/#app-only-tools) of the view, like `app_tools` in the config. `File` is the path [`--apps-dir`](/docs/mcp/#develop-a-view) reads the view from, relative to that directory, such as `apps/books.html`. It must stay inside the directory. An app without `File` always uses `HTML`. `HTML` is required even with `File`. It is the copy served without `--apps-dir`.
 
 You can also set `ToolDef.Visibility` with `PatchTool`. This marks `books_get` as app-only without naming it in an app.
 
@@ -88,7 +88,9 @@ The server needs at least one app for an app-only tool. It also fails to start i
 
 ### Send data only to the view
 
-Return a `mcpserver.ToolResult` to attach `_meta` to a result. `Value` is handled like a bare return value and `Meta` is sent as the result's `_meta`. The view receives both. MCP Apps keeps `_meta` out of the model's context, but the client receives it, so do not put secrets there. A `*mcpserver.ToolResult` works too. Error results carry no `Meta` from the handler. A wrapper added with `WrapAll` receives the `ToolResult` as the handler returned it, so a wrapper that inspects results must expect one.
+Return a `mcpserver.ToolResult`, or a pointer to one, to attach `_meta` to a result. `Value` is handled like a bare return value and `Meta` is sent as the result's `_meta`. The view reads it from `params._meta` of `ui/notifications/tool-result`. The specification says `_meta` is not meant for the model's context, but the host decides, and the client always receives it, so do not put secrets there.
+
+Error results carry no `Meta`. `DiscoverTools` and code mode pass on `Value` only. A wrapper added with `WrapAll` receives the `ToolResult` as the handler returned it, so a wrapper that inspects results must expect one.
 
 This example adds a timestamp to each `books_list` result. Add `context` and `time` to the imports.
 

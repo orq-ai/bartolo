@@ -179,7 +179,7 @@ Replace `MY_CLI_API_KEY` with the auth env var your CLI reports under `my-cli do
 
 ### HTTP mode
 
-Serve over Streamable HTTP instead of stdio. HTTP is **stateless** (MCP 2026-07-28): each request is self-describing and there is no session, so any number of replicas can run behind a plain load balancer. List and discover results (`server/discover`, `tools/list`, `resources/list`) carry a five-minute `ttlMs`, with `cacheScope: private` whenever inbound auth is on (and on `tools/list` whenever an app-only tool is configured, and on `resources/list` whenever the endpoint serves an MCP App).
+Serve over Streamable HTTP instead of stdio. HTTP is **stateless** (MCP 2026-07-28): each request is self-describing and there is no session, so any number of replicas can run behind a plain load balancer. List and discover results (`server/discover`, `tools/list`, `resources/list`) carry a five-minute `ttlMs`, with `cacheScope: private` whenever inbound auth is on (and on `tools/list` whenever the endpoint lists an app-only tool, and on `resources/list` whenever it serves an MCP App).
 
 ```sh
 my-cli mcp --http 127.0.0.1:8484
