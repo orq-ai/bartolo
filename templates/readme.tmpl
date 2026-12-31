@@ -145,7 +145,7 @@ The following schemes require manual configuration:
 {{- if not .TargetCLI }}
 ## MCP Server
 
-This project generates an **MCP-first** binary speaking spec `2026-07-28`. Running `{{ .CommandName }}` with no arguments serves the API's operations as [Model Context Protocol](https://modelcontextprotocol.io) tools over stdio — the transport MCP clients spawn directly. Results are returned as structured content, and upstream API errors surface as structured tool errors.
+This project generates an **MCP-first** binary speaking spec `2026-07-28`. Running `{{ .CommandName }}` with no arguments serves {{ if not .MCPSkillsOnly }}the API's operations as [Model Context Protocol](https://modelcontextprotocol.io) tools{{ if .HasMCPSkills }} and Agent Skills{{ end }}{{ else }}Agent Skills through the [Model Context Protocol](https://modelcontextprotocol.io){{ end }} over stdio — the transport MCP clients spawn directly.{{ if not .MCPSkillsOnly }} Results are returned as structured content, and upstream API errors surface as structured tool errors.{{ end }}
 
 Add it to Claude Code:
 
@@ -173,13 +173,21 @@ Or configure Claude Desktop (`claude_desktop_config.json`):
 Alternatively, bootstrap credentials with a stored profile via `{{ .AuthDoc.ProfileCommand }}` before wiring the server into a client.
 {{- end }}
 
-Print the tool manifest as JSON (handy for debugging):
+Print the {{ if .MCPSkillsOnly }}skills{{ else }}tool manifest{{ end }} as JSON (handy for debugging):
 
 ```sh
-{{ .CommandName }} mcp list
+{{ .CommandName }} mcp list{{ if .MCPSkillsOnly }} --skills{{ end }}
 ```
+{{- if and .HasMCPSkills .HasMCPTools }}
 
-Filter the exposed tools with `--tools`, `--groups`, or `--read-only`. Serve over Streamable HTTP (stateless, spec 2026-07-28) instead of stdio:
+Print the skills in the same way:
+
+```sh
+{{ .CommandName }} mcp list --skills
+```
+{{- end }}
+
+{{ if not .MCPSkillsOnly }}Filter the exposed tools with `--tools`, `--groups`, or `--read-only`. {{ end }}Serve over Streamable HTTP (stateless, spec 2026-07-28) instead of stdio:
 
 ```sh
 {{ .CommandName }} mcp --http 127.0.0.1:8484
@@ -208,11 +216,11 @@ This CLI groups commands by product/resource noun inferred from the OpenAPI tags
 
 This CLI exposes operations directly at the root level. Use `{{ .CommandName }} --help` to inspect the available commands.
 {{- end }}
-{{- if .HasMCPTools }}
+{{- if .HasMCPServer }}
 
 ## MCP Server
 
-This CLI is also an MCP (Model Context Protocol) server speaking spec `2026-07-28`. `{{ .CommandName }} mcp` exposes the API operations as tools for clients such as Claude Code, Claude Desktop, and Cursor. Results are returned as structured content, and upstream API errors surface as structured tool errors.
+This CLI is also an MCP (Model Context Protocol) server speaking spec `2026-07-28`. `{{ .CommandName }} mcp` {{ if not .MCPSkillsOnly }}exposes the API operations as tools{{ if .HasMCPSkills }} and serves Agent Skills{{ end }}{{ else }}serves Agent Skills{{ end }} for clients such as Claude Code, Claude Desktop, and Cursor.{{ if not .MCPSkillsOnly }} Results are returned as structured content, and upstream API errors surface as structured tool errors.{{ end }}
 
 Add it to Claude Code:
 
@@ -240,13 +248,21 @@ Or configure Claude Desktop (`claude_desktop_config.json`):
 Alternatively, authenticate with a stored profile via `{{ .AuthDoc.ProfileCommand }}` before wiring the server into a client.
 {{- end }}
 
-Print the tool manifest as JSON (handy for debugging):
+Print the {{ if .MCPSkillsOnly }}skills{{ else }}tool manifest{{ end }} as JSON (handy for debugging):
 
 ```sh
-{{ .CommandName }} mcp list
+{{ .CommandName }} mcp list{{ if .MCPSkillsOnly }} --skills{{ end }}
 ```
+{{- if and .HasMCPSkills .HasMCPTools }}
 
-Filter the exposed tools with `--tools`, `--groups`, or `--read-only`. Serve over Streamable HTTP (stateless, spec 2026-07-28) instead of stdio:
+Print the skills in the same way:
+
+```sh
+{{ .CommandName }} mcp list --skills
+```
+{{- end }}
+
+{{ if not .MCPSkillsOnly }}Filter the exposed tools with `--tools`, `--groups`, or `--read-only`. {{ end }}Serve over Streamable HTTP (stateless, spec 2026-07-28) instead of stdio:
 
 ```sh
 {{ .CommandName }} mcp --http 127.0.0.1:8484

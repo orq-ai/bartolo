@@ -80,6 +80,7 @@ func fullMCPConfig() *MCPConfig {
 		TraceContext:     boolPtr(false),
 		ProtocolVersions: []string{"2026-07-28", "2025-11-25"},
 		ServerCard:       &MCPServerCardConfig{Name: "example.acme/api", Endpoint: "/v2/mcp", Repository: "https://github.com/acme/mcp"},
+		Skills:           &MCPSkillsConfig{Dir: "skills"},
 	}
 }
 
@@ -114,6 +115,7 @@ func TestMCPConfigCheck(t *testing.T) {
 // Every option the mcp block can produce must render as valid Go.
 func TestMCPConfigRendersValidGo(t *testing.T) {
 	api := mustProcessAPI(t, "acme", loadTestSpec(t, headerSpec("{type: string}")))
+	api.TargetMCP = true
 	api.MCPConfig = fullMCPConfig()
 	src := renderCommandTemplate("templates/generated_mcp.tmpl", buildMCPTemplateData(api))
 	if _, err := parser.ParseFile(token.NewFileSet(), "mcp_tools.go", src, 0); err != nil {
@@ -130,6 +132,9 @@ func TestMCPConfigRendersValidGo(t *testing.T) {
 		`mcpserver.SetProtocolVersions([]string{"2026-07-28", "2025-11-25"}...)`,
 		`mcpserver.PublishServerCard(mcpserver.ServerCard{Name: "example.acme/api", Endpoint: "/v2/mcp"`,
 		`"time"`,
+		`mcpskills "github.com/orq-ai/bartolo/mcpserver/skills"`,
+		`mcpskills.Add(mcpSkills())`,
+		`//go:embed all:_skills`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("generated source lacks %s", want)

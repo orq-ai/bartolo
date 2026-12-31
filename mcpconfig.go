@@ -38,6 +38,8 @@ type MCPConfig struct {
 	// ServerCard publishes an MCP Server Card (SEP-2127) next to the HTTP
 	// endpoint. It needs Description.
 	ServerCard *MCPServerCardConfig `json:"server_card,omitempty"`
+	// Skills are the Agent Skills the server offers (SEP-2640).
+	Skills *MCPSkillsConfig `json:"skills,omitempty"`
 }
 
 // MCPIconConfig is one server icon (SEP-973).
@@ -71,6 +73,14 @@ func (c *MCPConfig) check() error {
 	if c.CodeModeEndpoint != "" && !c.includesCode() {
 		return fmt.Errorf(".bartolo.json mcp.code_mode_endpoint requires code_mode or a code-capable mode")
 	}
+	if c.Skills != nil && c.Skills.Source != nil {
+		if c.Skills.Dir == "" {
+			return fmt.Errorf(".bartolo.json mcp.skills.source requires mcp.skills.dir")
+		}
+		if err := c.Skills.Source.check(); err != nil {
+			return err
+		}
+	}
 	if err := mcpserver.CheckOptions(c.runtimeOptions()...); err != nil {
 		return fmt.Errorf(".bartolo.json mcp: %w", err)
 	}
@@ -78,7 +88,8 @@ func (c *MCPConfig) check() error {
 }
 
 // runtimeOptions are the options optionSource renders, as values, so check
-// validates exactly what the generated server will run with.
+// validates exactly what the generated server will run with. Skills are left
+// out: loadSkills validates those from their files.
 func (c *MCPConfig) runtimeOptions() []mcpserver.Option {
 	var opts []mcpserver.Option
 	if c.Mode != "" || c.CodeModeEndpoint != "" {
@@ -144,6 +155,9 @@ func (c *MCPConfig) optionSource() []string {
 	}
 	if len(c.ProtocolVersions) > 0 {
 		opts = append(opts, fmt.Sprintf("mcpserver.SetProtocolVersions(%s...)", goStrings(c.ProtocolVersions)))
+	}
+	if c.Skills != nil {
+		opts = append(opts, "mcpskills.Add(mcpSkills())")
 	}
 	if card := c.ServerCard; card != nil {
 		opts = append(opts, fmt.Sprintf("mcpserver.PublishServerCard(mcpserver.ServerCard{Name: %q, Endpoint: %q, PublicURL: %q, Repository: %q})",

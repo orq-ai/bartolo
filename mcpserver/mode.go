@@ -50,6 +50,9 @@ func (c *config) prepareViews(tools func() []ToolDef, filters filterOptions, fla
 	if err != nil {
 		return nil, nil, err
 	}
+	if c.loadedExtensions, err = c.loadExtensions(); err != nil {
+		return nil, nil, err
+	}
 	defs, err := c.loadTools(tools)
 	if err != nil {
 		return nil, nil, err

@@ -120,10 +120,36 @@ Configure these inside `mcp`. Transport and authentication are selected at [runt
 | `code_mode_endpoint` | Alternate HTTP path in `both` mode. Defaults to the primary endpoint followed by `/code`. |
 | `setup_page` | Serve a public HTML connection guide with a copyable client configuration. Requires `server_card`. Defaults to `false`. |
 | `icons` | Array of icons with `src` and optional `mime_type` and `sizes`. |
-| `list_ttl_seconds` | How long clients can cache discovery and tool listings. Defaults to 300 seconds. |
+| `list_ttl_seconds` | How long clients can cache discovery, tool listings and skill listings. Defaults to 300 seconds. |
 | `trace_context` | Forward W3C trace context to the API. Defaults to true. |
 | `protocol_versions` | Restrict negotiation to a list of supported revisions. Omit for the normal supported set. |
 | `server_card` | Publish an HTTP server card. Set a reverse-DNS `name` and a server `description` in the parent block. Optional keys are `endpoint`, `public_url`, and `repository`. |
+| `skills` | Serve [Agent Skills](/docs/mcp/#serve-agent-skills) to MCP clients. Set `dir` to a directory with one subdirectory per skill. Relative paths start at the project directory. The directory must not overlap `cli/generated`. The optional `source` names a [git repository to fetch the skills from](#skills-source). |
+
+### Skills source
+
+Set `mcp.skills.source` to fill `mcp.skills.dir` from a git repository. Only [`bartolo skills fetch`](/docs/commands/#fetch-agent-skills) contacts the repository.
+
+```json
+{
+  "mcp": {
+    "skills": {
+      "dir": ".agents/skills",
+      "source": {
+        "repo": "https://github.com/acme/agent-skills",
+        "ref": "v1.4.0",
+        "path": "skills"
+      }
+    }
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `repo` | Required. An `https` or `ssh` URL, or a local path. A relative path starts at the project directory. Do not put credentials in the URL, because this file and the lock are committed. |
+| `ref` | Required. A tag, branch or commit SHA. |
+| `path` | Directory of the repository that holds the skills, such as `skills`. Defaults to the repository root. It cannot contain `..` or end with a slash. |
 
 ## SDK options
 

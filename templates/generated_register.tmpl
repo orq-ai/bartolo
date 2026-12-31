@@ -5,7 +5,7 @@ package generated
 
 import (
 	bartolocli "github.com/orq-ai/bartolo/cli"
-	{{- if .HasMCPTools }}
+	{{- if .HasMCPServer }}
 	"github.com/orq-ai/bartolo/mcpserver"
 	"github.com/spf13/viper"
 	{{- end }}
@@ -33,7 +33,7 @@ func Register(root *cobra.Command) {
 	{{- end }}
 	{{- end }}
 	{{- end }}
-	{{- if .HasMCPTools }}
+	{{- if .HasMCPServer }}
 	mcpCommand := mcpserver.Command(viper.GetString("app-name"), root.Version, mcpTools, mcpOptions()...)
 	root.AddCommand(mcpCommand)
 	{{- if not .TargetCLI }}

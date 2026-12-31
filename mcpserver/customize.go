@@ -114,6 +114,7 @@ func snapshotUseOpts() []Option {
 // mergeConfig copies cmdCfg and applies Use() options on top.
 func mergeConfig(cmdCfg *config) *config {
 	runtime := &config{
+		serverName:          cmdCfg.serverName,
 		instructions:        cmdCfg.instructions,
 		envPrefix:           cmdCfg.envPrefix,
 		extra:               slices.Clone(cmdCfg.extra),
@@ -123,6 +124,7 @@ func mergeConfig(cmdCfg *config) *config {
 		remove:              slices.Clone(cmdCfg.remove),
 		routes:              slices.Clone(cmdCfg.routes),
 		resources:           slices.Clone(cmdCfg.resources),
+		extensions:          slices.Clone(cmdCfg.extensions),
 		httpMiddleware:      slices.Clone(cmdCfg.httpMiddleware),
 		forwardOAuth:        cmdCfg.forwardOAuth,
 		receivingMiddleware: slices.Clone(cmdCfg.receivingMiddleware),

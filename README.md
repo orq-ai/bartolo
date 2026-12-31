@@ -107,10 +107,11 @@ What gets generated:
 - The first successful JSON response supplies the output schema. It keeps short field descriptions and four levels of structure, shares identical fields across alternatives and allows nested nulls. The generator omits strict response constraints so a small upstream change does not invalidate a completed operation. Operations that only return HTTP 204 or 205 report success with an empty object.
 - Results returned as `structuredContent` (plus a JSON text block). A non-object response is wrapped as `{"result": ...}`. Upstream API errors surface as `isError` tool results with a structured `{status, body}` payload (body redacted like the CLI's) rather than protocol errors.
 - Tool annotations derived from the HTTP method: `readOnlyHint` for GET/HEAD, `destructiveHint` for PUT/PATCH/DELETE, `idempotentHint` for GET/HEAD/PUT/DELETE, and `openWorldHint` false (closed API domain). `x-bartolo-mcp-hints` overrides any of them per operation (see [Schema Shaping](#schema-shaping)).
+- Agent Skills, when `mcp.skills.dir` in `.bartolo.json` names a directory of them. `generate` validates and embeds the files, and the server offers them through the MCP Skills extension (SEP-2640). To take the skills from another git repository, set `mcp.skills.source` and run `bartolo skills fetch` before `bartolo sync`. See [Serve Agent Skills](website/src/docs/mcp.md#serve-agent-skills).
 - Cancelling a tool call (or dropping its HTTP request) aborts the upstream API request.
 - Outbound auth reuses the CLI's existing runtime, so the same env vars and profiles authenticate MCP tool calls.
 
-Inspect the tool manifest without a client:
+Inspect the tool manifest without a client. Use `mcp list --skills` to list the skills.
 
 ```sh
 my-cli mcp list
@@ -214,7 +215,7 @@ The flags compose, so `--groups files --read-only` offers the read-only tools wi
 
 ### Protocol options and conformance
 
-An optional `mcp` block in `.bartolo.json` sets the server's identity and icons, list caching, trace-context propagation, accepted protocol versions, and an MCP Server Card. `x-bartolo-mcp-header` on a parameter lets gateways route on its value. Generated servers run the official MCP conformance suite in CI (`make conformance`). [docs/mcp-conformance.md](docs/mcp-conformance.md) maps every SEP to how it is supported and verified, and documents each option.
+An optional `mcp` block in `.bartolo.json` sets the server's identity and icons, list caching, trace-context propagation, accepted protocol versions, an MCP Server Card, and Agent Skills. `x-bartolo-mcp-header` on a parameter lets gateways route on its value. Generated servers run the official MCP conformance suite in CI (`make conformance`). [docs/mcp-conformance.md](docs/mcp-conformance.md) maps every SEP to how it is supported and verified, and documents each option.
 
 ### Custom MCP tools
 
@@ -238,10 +239,12 @@ func Register(root *cobra.Command) {
 }
 ```
 
-Two more options shape a hosted server:
+More options shape the server:
 
 - `mcpserver.KeepTools("agents_list", "agents_create", ...)` narrows the generated tools to an allow-list, for an API too large to expose whole. A listed name with no generated tool is an error, so an operation renamed in the API fails `mcp list` (and CI) instead of quietly disappearing. Tools from `AddTools` are always kept.
 - `mcpserver.DiscoverTools()` keeps the tools `KeepTools` leaves out reachable instead of dropping them. Four meta-tools are listed after the kept ones: `search_operations` finds any operation, `describe_operation` returns its argument schema, `call_read_operation` runs a read-only one, and `call_operation` runs any. The whole API stays usable while the tool list — which the model reads on every turn — stays short. `--groups` and `--read-only` also bound what the meta-tools reach.
+- `skills.Add(fsys)`, from `github.com/orq-ai/bartolo/mcpserver/skills`, serves the Agent Skills in an `fs.FS`, in addition to those from `mcp.skills` in `.bartolo.json`.
+- `mcpserver.AddExtension(id, fsys, load)` adds another MCP protocol extension. `skills.Add` is built on it.
 - `mcpserver.HTTPRoute("GET /v2/healthz", handler)` mounts an extra route next to the MCP endpoint — health-check aliases, discovery documents. These routes skip inbound auth and cross-origin protection.
 
 `Use` is applied when the server starts (and for `mcp list`), so it works for both stdio and `--http`. Wrappers run after JSON Schema validation. An `AddTools` name collision, an invalid tool name, a missing handler, or a non-object input schema fails `mcp` and `mcp list` with an error naming the tool. A tool with no `InputSchema` takes no arguments.
@@ -256,6 +259,19 @@ Some operations are not bridged as tools and are reported (with reasons) in the 
 - Operations marked `x-bartolo-mcp-ignore` (or the legacy `x-mcp-ignore`).
 
 Cookie parameters are not exposed as MCP tool arguments. Native SDKs support cookie parameters.
+
+### Upgrading Bartolo in a generated project
+
+A project without Agent Skills upgrades as usual.
+
+A project that uses skills imports `github.com/orq-ai/bartolo/mcpserver/skills`. This is the case when `mcp.skills` is set in `.bartolo.json`, or when custom code imports the package. It needs an unreleased snapshot of the MCP Go SDK, and Go orders that snapshot below the tagged `v1.9.1`. If the project's `go.mod` already lists `github.com/modelcontextprotocol/go-sdk v1.9.1`, select the snapshot yourself after you upgrade Bartolo:
+
+```sh
+go get github.com/modelcontextprotocol/go-sdk@v1.9.1-0.20261229200759-635373be5187
+go mod tidy && go build ./...
+```
+
+Without this step, the build fails with `no required module provides package github.com/modelcontextprotocol/go-sdk/extensions/skills`, or `go mod tidy` fails with `does not contain package github.com/modelcontextprotocol/go-sdk/extensions/skills`.
 
 ## Go SDK
 

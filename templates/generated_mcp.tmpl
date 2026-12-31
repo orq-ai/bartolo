@@ -4,7 +4,15 @@
 package generated
 
 import (
+	{{- if .API.HasMCPSkills }}
+	"embed"
+	{{- end }}
+	{{- if .Tools }}
 	"encoding/json"
+	{{- end }}
+	{{- if .API.HasMCPSkills }}
+	"io/fs"
+	{{- end }}
 	{{- if .API.MCPNeedsTime }}
 	"time"
 	{{- end }}
@@ -12,6 +20,9 @@ import (
 	"github.com/orq-ai/bartolo/mcpserver"
 	{{- if .API.MCPHasCodeMode }}
 	"github.com/orq-ai/bartolo/mcpserver/codemode"
+	{{- end }}
+	{{- if .API.HasMCPSkills }}
+	mcpskills "github.com/orq-ai/bartolo/mcpserver/skills"
 	{{- end }}
 )
 
@@ -31,6 +42,23 @@ func mcpOptions() []mcpserver.Option {
 		{{- end }}
 	}
 }
+
+{{- if .API.HasMCPSkills }}
+
+// skillFiles is the copy of the mcp.skills directory of .bartolo.json.
+//
+//go:embed all:{{ .API.EmbeddedSkillsDir }}
+var skillFiles embed.FS
+
+// mcpSkills returns the skills with their paths relative to that directory.
+func mcpSkills() fs.FS {
+	dir, err := fs.Sub(skillFiles, {{ .API.EmbeddedSkillsDir | printf "%q" }})
+	if err != nil {
+		panic(err)
+	}
+	return dir
+}
+{{- end }}
 
 // mcpTools returns the MCP tool definitions for every non-excluded operation.
 // mcpserver.APITool routes each call's validated arguments per Routes, and the

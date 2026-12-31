@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +32,7 @@ var validToolName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
 type Option func(*config)
 
 type config struct {
+	serverName   string
 	instructions string
 	envPrefix    string
 
@@ -43,6 +45,8 @@ type config struct {
 	wraps               []func(ToolHandler) ToolHandler
 	routes              []httpRoute
 	resources           []resourceDefinition
+	extensions          []extensionSource
+	loadedExtensions    []loadedExtension // set by prepareViews
 	httpMiddleware      []func(http.Handler) http.Handler
 	forwardOAuth        *oauthProvider
 	receivingMiddleware []mcp.Middleware
@@ -106,6 +110,7 @@ type serverInfo struct {
 	// caller's own Authorization header (--http-auth forward).
 	forwardCredentials  bool
 	resources           []resourceDefinition
+	extensions          []loadedExtension
 	receivingMiddleware []mcp.Middleware
 	// settings are the protocol-level choices from SetMetadata, SetListTTL,
 	// SetProtocolVersions, SetTraceContext, and PublishServerCard.
@@ -149,7 +154,7 @@ func matchesSet(set map[string]bool, name string) bool {
 // large generated tool table is only materialized when the command actually
 // runs) and returns the full tool set.
 func Command(appName, version string, tools func() []ToolDef, opts ...Option) *cobra.Command {
-	cfg := &config{}
+	cfg := &config{serverName: appName}
 	for _, o := range opts {
 		o(cfg)
 	}
@@ -176,6 +181,7 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 				cacheScope:          "public",
 				settings:            runtime.settings,
 				resources:           runtime.resources,
+				extensions:          runtime.loadedExtensions,
 				receivingMiddleware: runtime.receivingMiddleware,
 			}
 
@@ -214,8 +220,8 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 }
 
 func commandLong(appName, envPrefix string) string {
-	return "Serve this API's operations as MCP tools for use with MCP clients such as\n" +
-		"Claude Desktop, Claude Code, and Cursor.\n\n" +
+	return "Serve this API over MCP, for use with MCP clients such as Claude Desktop,\n" +
+		"Claude Code, and Cursor.\n\n" +
 		"Transports:\n" +
 		"  (default)      serve over stdio — the transport MCP clients spawn directly.\n" +
 		"  --http <addr>  serve stateless Streamable HTTP at <addr> (e.g. 127.0.0.1:8484).\n\n" +
@@ -272,7 +278,8 @@ func rejectHTTPOnlyFlags(flags *pflag.FlagSet) error {
 }
 
 func listCommand(tools func() []ToolDef, cfg *config, filters *filterOptions) *cobra.Command {
-	return &cobra.Command{
+	var skills bool
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "Print the MCP tool manifest as JSON",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -281,9 +288,14 @@ func listCommand(tools func() []ToolDef, cfg *config, filters *filterOptions) *c
 			if err != nil {
 				return err
 			}
+			if skills {
+				return writeJSON(cmd.OutOrStdout(), extensionSkills(runtime.loadedExtensions))
+			}
 			return writeManifest(cmd.OutOrStdout(), selected)
 		},
 	}
+	cmd.Flags().BoolVar(&skills, "skills", false, "Print the skills the server offers instead of its tools")
+	return cmd
 }
 
 // tokenEnvVar returns the environment-variable name that holds the static bearer
@@ -357,9 +369,13 @@ func writeManifest(w io.Writer, defs []ToolDef) error {
 			OutputSchema: d.OutputSchema,
 		})
 	}
+	return writeJSON(w, manifest)
+}
+
+func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	return enc.Encode(manifest)
+	return enc.Encode(v)
 }
 
 // redirectStdout keeps stdout clean: on stdio it carries JSON-RPC, so nothing
@@ -392,18 +408,19 @@ func serveStdio(ctx context.Context, info serverInfo, defs []ToolDef) error {
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
 
-// buildServer constructs an *mcp.Server with the configured tools and resources.
+// buildServer constructs an *mcp.Server with the configured tools, resources
+// and extensions.
 //
-// The server declares tools and resources, plus prompts it has none of (see
-// capabilities): never logging, deprecated as of 2026-07-28 (SEP-2577), which
-// the SDK would otherwise advertise. The tool and resource sets never change
-// while the server runs, so there is no list_changed to send.
+// It never declares logging, deprecated as of 2026-07-28 (SEP-2577), which the
+// SDK would otherwise advertise. The tool and resource sets never change while
+// the server runs, so there is no list_changed to send.
 // SDK diagnostics go to stderr, never stdout.
 func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 	if err := info.settings.validate(); err != nil {
 		return nil, err
 	}
-	if err := validateResources(info.resources); err != nil {
+	resources := slices.Concat(info.resources, extensionResources(info.extensions))
+	if err := validateResources(resources); err != nil {
 		return nil, err
 	}
 	cacheScope := info.cacheScope
@@ -411,17 +428,32 @@ func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 		cacheScope = "public"
 	}
 	ttlMs := int(info.settings.ttl() / time.Millisecond)
+	setCache := func(c *mcp.Cacheable) {
+		c.TTLMs = ttlMs
+		c.CacheScope = cacheScope
+	}
+	caps := capabilities()
+	for _, e := range info.extensions {
+		caps.AddExtension(e.id, nil)
+	}
 	server := mcp.NewServer(info.settings.implementation(info.name, info.version), &mcp.ServerOptions{
 		Instructions:              info.instructions,
-		Capabilities:              capabilities(),
+		Capabilities:              caps,
 		Logger:                    slog.New(slog.NewTextHandler(cli.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		SupportedProtocolVersions: info.settings.protocolVersions,
 		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
-			c.TTLMs = ttlMs
-			c.CacheScope = cacheScope
+			setCache(c)
 		},
 	})
-	server.AddReceivingMiddleware(rejectUndeclaredMethods)
+	for _, e := range info.extensions {
+		if e.Install == nil {
+			continue
+		}
+		if err := e.Install(server, setCache); err != nil {
+			return nil, fmt.Errorf("extension %q: %w", e.id, err)
+		}
+	}
+	server.AddReceivingMiddleware(rejectUndeclaredMethods(len(info.extensions) == 0))
 	if err := installReceivingMiddleware(server, info.receivingMiddleware); err != nil {
 		return nil, err
 	}
@@ -431,7 +463,7 @@ func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 			return nil, fmt.Errorf("registering tool %q: %w", def.Name, err)
 		}
 	}
-	for _, resource := range info.resources {
+	for _, resource := range resources {
 		metadata, err := cloneResource(resource.metadata)
 		if err != nil {
 			return nil, err
