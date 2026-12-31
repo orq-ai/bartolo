@@ -30,11 +30,12 @@ const (
 
 // DiscoverTools keeps the generated tools that KeepTools leaves out reachable
 // instead of dropping them. Four listed meta-tools let a model find any
-// operation (search_operations), read its input schema (describe_operation),
-// and run it (call_read_operation for read-only operations, call_operation for
-// any). A large API stays fully usable while the tool list, which the model
-// reads on every turn, stays short. The --groups and --read-only filters apply
-// to what the meta-tools can reach.
+// model-usable operation (search_operations), read its input schema
+// (describe_operation), and run it (call_read_operation for read-only
+// operations, call_operation for any). App-only tools (ToolDef.Visibility
+// without VisibleToModel) are excluded. A large API stays fully usable while
+// the tool list, which the model reads on every turn, stays short. The --groups
+// and --read-only filters apply to what the meta-tools can reach.
 func DiscoverTools() Option {
 	return func(c *config) { c.discover = true }
 }
@@ -48,7 +49,7 @@ type operationCatalog struct {
 }
 
 func newOperationCatalog(defs []ToolDef) *operationCatalog {
-	ops := slices.Clone(defs)
+	ops := slices.DeleteFunc(slices.Clone(defs), func(d ToolDef) bool { return !d.modelMayUse() })
 	sort.Slice(ops, func(i, j int) bool { return ops[i].Name < ops[j].Name })
 	return &operationCatalog{ops: ops, resolved: map[string]*jsonschema.Resolved{}}
 }
@@ -142,7 +143,7 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 			OutputSchema:  callOutputSchema,
 			dynamicResult: true,
 			ReadOnly:      true,
-			OpenWorld:     slices.ContainsFunc(defs, func(op ToolDef) bool { return op.ReadOnly && op.OpenWorld }),
+			OpenWorld:     slices.ContainsFunc(c.ops, func(op ToolDef) bool { return op.ReadOnly && op.OpenWorld }),
 			Handler:       c.callReadOnly,
 		},
 		{
@@ -155,7 +156,7 @@ func discoveryTools(defs []ToolDef) []ToolDef {
 			OutputSchema:  callOutputSchema,
 			dynamicResult: true,
 			Destructive:   true,
-			OpenWorld:     slices.ContainsFunc(defs, func(op ToolDef) bool { return op.OpenWorld }),
+			OpenWorld:     slices.ContainsFunc(c.ops, func(op ToolDef) bool { return op.OpenWorld }),
 			Handler:       c.call,
 		},
 	}
@@ -389,7 +390,10 @@ func (c *operationCatalog) invoke(ctx context.Context, op ToolDef, opArgs map[st
 	if err := validateArguments(op.Name, schema, opArgs); err != nil {
 		return nil, err
 	}
-	return op.Handler(ctx, opArgs)
+	out, err := op.Handler(ctx, opArgs)
+	// Apps are not reachable this way, so a ToolResult's metadata has no reader.
+	value, _ := splitResult(out)
+	return value, err
 }
 
 func (c *operationCatalog) lookup(args map[string]any) (ToolDef, error) {

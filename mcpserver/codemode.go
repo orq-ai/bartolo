@@ -46,11 +46,11 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 	if run == nil {
 		return nil, errors.New("code mode needs a JavaScript executor")
 	}
-	if len(defs) == 0 {
-		return nil, errors.New("no operations available for code mode; check --tools, --groups and --read-only")
-	}
 	c := newOperationCatalog(defs)
-	readOnly := !slices.ContainsFunc(defs, func(op ToolDef) bool { return !op.ReadOnly })
+	if len(c.ops) == 0 {
+		return nil, errors.New("no operations available for code mode; check --tools, --groups and --read-only, and that not every remaining tool is app-only")
+	}
+	readOnly := !slices.ContainsFunc(c.ops, func(op ToolDef) bool { return !op.ReadOnly })
 	properties := map[string]any{
 		"code": map[string]any{
 			"type": "string", "minLength": 1, "maxLength": maxCodeBytes,
@@ -80,7 +80,7 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 		{
 			Name: "search", Title: "Search API operations",
 			Description: fmt.Sprintf("Find API operations before calling execute. Search across %d operations by keyword or group for paginated summaries. "+
-				"Omit arguments for group counts. Pass name alone for one operation's schemas and side effects. This lookup runs no API calls.", len(defs)),
+				"Omit arguments for group counts. Pass name alone for one operation's schemas and side effects. This lookup runs no API calls.", len(c.ops)),
 			ReadOnly: true, Idempotent: true, InputSchema: codeSearchInput, OutputSchema: codeSearchOutput,
 			Handler: func(ctx context.Context, args map[string]any) (any, error) {
 				if _, ok := args["name"]; ok {
@@ -96,8 +96,8 @@ func codeTools(defs []ToolDef, run CodeExecutor) ([]ToolDef, error) {
 			Name: "execute", Title: "Run JavaScript against API operations",
 			Description: description,
 			ReadOnly:    readOnly,
-			Destructive: slices.ContainsFunc(defs, func(op ToolDef) bool { return op.Destructive }),
-			OpenWorld:   slices.ContainsFunc(defs, func(op ToolDef) bool { return op.OpenWorld }),
+			Destructive: slices.ContainsFunc(c.ops, func(op ToolDef) bool { return op.Destructive }),
+			OpenWorld:   slices.ContainsFunc(c.ops, func(op ToolDef) bool { return op.OpenWorld }),
 			InputSchema: input,
 			OutputSchema: json.RawMessage(`{"type":"object","properties":{"result":{
 				"type":["object","array","string","number","boolean","null"],

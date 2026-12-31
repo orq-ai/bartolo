@@ -98,18 +98,35 @@ type serverInfo struct {
 	name         string
 	version      string
 	instructions string
-	// cacheScope is "private" when HTTP requests are authenticated, so a shared
-	// intermediary never serves the tool list to a caller that could not have
-	// fetched it; "public" otherwise.
+	// cacheScope is the default cache scope for list and discover results:
+	// "private" when HTTP requests are authenticated (so a shared intermediary
+	// never serves a caller's results to another caller), "public" otherwise.
+	// buildServer overrides tools/list to "private" whenever app-only tools
+	// exist, and resources/list whenever it serves an app.
 	cacheScope string
 	// forwardCredentials makes every tool call reach the upstream API with the
 	// caller's own Authorization header (--http-auth forward).
-	forwardCredentials  bool
+	forwardCredentials bool
+	// appsDir is where apps with a File are read from (--apps-dir).
+	appsDir             string
 	resources           []resourceDefinition
 	receivingMiddleware []mcp.Middleware
 	// settings are the protocol-level choices from SetMetadata, SetListTTL,
 	// SetProtocolVersions, SetTraceContext, and PublishServerCard.
 	settings settings
+}
+
+// serverInfo is what every view of the server shares.
+func (c *config) serverInfo(name, version string) serverInfo {
+	return serverInfo{
+		name:                name,
+		version:             version,
+		instructions:        c.instructions,
+		cacheScope:          "public",
+		settings:            c.settings,
+		resources:           c.resources,
+		receivingMiddleware: c.receivingMiddleware,
+	}
 }
 
 // filterTools narrows the tool list per the --tools / --groups / --read-only
@@ -157,6 +174,7 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 	var (
 		filters filterOptions
 		http    httpFlags
+		appsDir string
 	)
 
 	cmd := &cobra.Command{
@@ -169,14 +187,12 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 			if err != nil {
 				return err
 			}
-			info := serverInfo{
-				name:                appName,
-				version:             version,
-				instructions:        runtime.instructions,
-				cacheScope:          "public",
-				settings:            runtime.settings,
-				resources:           runtime.resources,
-				receivingMiddleware: runtime.receivingMiddleware,
+			info := runtime.serverInfo(appName, version)
+			if cmd.Flags().Changed("apps-dir") {
+				if err := checkAppsDir(appsDir); err != nil {
+					return err
+				}
+				info.appsDir = appsDir
 			}
 
 			if http.addr == "" {
@@ -209,6 +225,7 @@ func Command(appName, version string, tools func() []ToolDef, opts ...Option) *c
 		cmd.Flags().String("code-mode-endpoint", "", "Code path for --mode both (default: append /code to the MCP path)")
 	}
 	bindHTTPFlags(cmd.Flags(), &http)
+	cmd.Flags().StringVar(&appsDir, "apps-dir", "", "Read each app's HTML from this directory instead of the built-in copy, on every read (for developing views)")
 	cmd.AddCommand(listCommand(tools, cfg, &filters))
 	return cmd
 }
@@ -260,6 +277,17 @@ func bindHTTPFlags(flags *pflag.FlagSet, h *httpFlags) {
 	flags.StringVar(&h.oauthAudience, "http-oauth-audience", "", "OAuth audience / canonical resource URI (required for --http-auth oauth)")
 	flags.StringVar(&h.oauthJWKS, "http-oauth-jwks", "", "JWKS URL (default: discovered from the issuer's AS metadata)")
 	flags.StringSliceVar(&h.oauthScopes, "http-oauth-scopes", nil, "Required OAuth scopes, comma-separated (all must be present)")
+}
+
+func checkAppsDir(dir string) error {
+	stat, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("--apps-dir: %w", err)
+	}
+	if !stat.IsDir() {
+		return fmt.Errorf("--apps-dir: %s is not a directory", dir)
+	}
+	return nil
 }
 
 func rejectHTTPOnlyFlags(flags *pflag.FlagSet) error {
@@ -342,6 +370,7 @@ type manifestTool struct {
 	Annotations  *mcp.ToolAnnotations `json:"annotations,omitempty"`
 	InputSchema  json.RawMessage      `json:"inputSchema,omitempty"`
 	OutputSchema json.RawMessage      `json:"outputSchema,omitempty"`
+	Meta         mcp.Meta             `json:"_meta,omitempty"`
 }
 
 // writeManifest prints the selected tools as a JSON array to w.
@@ -355,6 +384,7 @@ func writeManifest(w io.Writer, defs []ToolDef) error {
 			Annotations:  d.annotations(),
 			InputSchema:  d.InputSchema,
 			OutputSchema: d.OutputSchema,
+			Meta:         d.meta(),
 		})
 	}
 	enc := json.NewEncoder(w)
@@ -392,7 +422,8 @@ func serveStdio(ctx context.Context, info serverInfo, defs []ToolDef) error {
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
 
-// buildServer constructs an *mcp.Server with the configured tools and resources.
+// buildServer constructs an *mcp.Server with the configured tools, resources
+// and apps.
 //
 // The server declares tools and resources, plus prompts it has none of (see
 // capabilities): never logging, deprecated as of 2026-07-28 (SEP-2577), which
@@ -411,17 +442,46 @@ func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 		cacheScope = "public"
 	}
 	ttlMs := int(info.settings.ttl() / time.Millisecond)
+	appOnly := appOnlyTools(defs)
+	resources := servedResources(info.resources, defs)
+	appURIs, fromDisk := map[string]bool{}, map[string]bool{}
+	for _, resource := range resources {
+		if app := resource.app; app != nil {
+			appURIs[app.URI] = true
+			fromDisk[app.URI] = info.appsDir != "" && app.File != ""
+		}
+	}
 	server := mcp.NewServer(info.settings.implementation(info.name, info.version), &mcp.ServerOptions{
 		Instructions:              info.instructions,
-		Capabilities:              capabilities(),
+		Capabilities:              capabilities(resources),
 		Logger:                    slog.New(slog.NewTextHandler(cli.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		SupportedProtocolVersions: info.settings.protocolVersions,
-		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
+		SetCacheable: func(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
 			c.TTLMs = ttlMs
 			c.CacheScope = cacheScope
+			// These lists depend on the client's capabilities.
+			switch req := req.(type) {
+			case *mcp.ListToolsRequest:
+				if len(appOnly) > 0 {
+					c.CacheScope = "private"
+				}
+			case *mcp.ListResourcesRequest:
+				if len(appURIs) > 0 {
+					c.CacheScope = "private"
+				}
+			case *mcp.ReadResourceRequest:
+				// A cached copy would hide an edit to the file.
+				if fromDisk[req.Params.URI] {
+					c.TTLMs = 0
+				}
+			}
 		},
 	})
 	server.AddReceivingMiddleware(rejectUndeclaredMethods)
+	// Added before the caller's middleware, which then sees the lists as sent.
+	if len(appOnly) > 0 || len(appURIs) > 0 {
+		server.AddReceivingMiddleware(hideFromNonApps(appOnly, appURIs))
+	}
 	if err := installReceivingMiddleware(server, info.receivingMiddleware); err != nil {
 		return nil, err
 	}
@@ -431,12 +491,16 @@ func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 			return nil, fmt.Errorf("registering tool %q: %w", def.Name, err)
 		}
 	}
-	for _, resource := range info.resources {
+	for _, resource := range resources {
 		metadata, err := cloneResource(resource.metadata)
 		if err != nil {
 			return nil, err
 		}
-		server.AddResource(metadata, resourceHandler(resource.handler, info))
+		handler := resource.handler
+		if info.appsDir != "" && resource.app != nil {
+			handler = resource.app.handler(info.appsDir)
+		}
+		server.AddResource(metadata, resourceHandler(handler, info))
 	}
 	return server, nil
 }
@@ -470,6 +534,7 @@ func registerTool(server *mcp.Server, def ToolDef, info serverInfo) (err error) 
 		Description: def.Description,
 		InputSchema: inputSchema,
 		Annotations: def.annotations(),
+		Meta:        def.meta(),
 	}
 	if len(def.OutputSchema) > 0 {
 		tool.OutputSchema = def.OutputSchema
@@ -558,22 +623,57 @@ func callerAuthorization(req *mcp.CallToolRequest) string {
 	return req.Extra.Header.Get("Authorization")
 }
 
+// splitResult separates a handler's return value from the metadata a
+// ToolResult adds to it. A wrapper may put one ToolResult inside another, so
+// it unwraps them all, the outer metadata winning. The metadata is copied,
+// because the SDK writes into a result's _meta.
+func splitResult(out any) (any, mcp.Meta) {
+	var meta mcp.Meta
+	for {
+		var result ToolResult
+		switch r := out.(type) {
+		case ToolResult:
+			result = r
+		case *ToolResult:
+			if r == nil {
+				return nil, meta
+			}
+			result = *r
+		default:
+			return out, meta
+		}
+		for key, value := range result.Meta {
+			if _, set := meta[key]; !set {
+				if meta == nil {
+					meta = mcp.Meta{}
+				}
+				meta[key] = value
+			}
+		}
+		out = result.Value
+	}
+}
+
 // successResult returns the value as serialized JSON text and, where clients
 // accept it, as structuredContent. Clients before 2026-07-28 require
 // structuredContent to be an object, so a tool without an output schema sends
 // arrays and scalars as text only. A tool with an output schema must always
 // send structuredContent, so an empty response body becomes {}.
 func successResult(def ToolDef, out any) *mcp.CallToolResult {
+	out, meta := splitResult(out)
+	if _, err := json.Marshal(meta); err != nil {
+		return errorResult(fmt.Sprintf("failed to serialize result metadata: %v", err))
+	}
 	hasSchema := len(def.OutputSchema) > 0
 	if text, ok := out.(string); ok && !hasSchema {
 		// Plain text from a custom tool is the text itself, not a JSON string.
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+		return &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
 		return errorResult(fmt.Sprintf("failed to serialize result: %v", err))
 	}
-	res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}
+	res := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}
 
 	switch {
 	case hasSchema && string(data) == "null":

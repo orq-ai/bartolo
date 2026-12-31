@@ -179,7 +179,7 @@ Replace `MY_CLI_API_KEY` with the auth env var your CLI reports under `my-cli do
 
 ### HTTP mode
 
-Serve over Streamable HTTP instead of stdio. HTTP is **stateless** (MCP 2026-07-28): each request is self-describing and there is no session, so any number of replicas can run behind a plain load balancer. `server/discover` and `tools/list` results carry a five-minute `ttlMs`, with `cacheScope: private` whenever inbound auth is on.
+Serve over Streamable HTTP instead of stdio. HTTP is **stateless** (MCP 2026-07-28): each request is self-describing and there is no session, so any number of replicas can run behind a plain load balancer. List and discover results (`server/discover`, `tools/list`, `resources/list`) carry a five-minute `ttlMs`, with `cacheScope: private` whenever inbound auth is on (and on `tools/list` whenever the endpoint lists an app-only tool, and on `resources/list` whenever it serves an MCP App).
 
 ```sh
 my-cli mcp --http 127.0.0.1:8484
@@ -245,6 +245,27 @@ Two more options shape a hosted server:
 - `mcpserver.HTTPRoute("GET /v2/healthz", handler)` mounts an extra route next to the MCP endpoint — health-check aliases, discovery documents. These routes skip inbound auth and cross-origin protection.
 
 `Use` is applied when the server starts (and for `mcp list`), so it works for both stdio and `--http`. Wrappers run after JSON Schema validation. An `AddTools` name collision, an invalid tool name, a missing handler, or a non-object input schema fails `mcp` and `mcp list` with an error naming the tool. A tool with no `InputSchema` takes no arguments.
+
+#### MCP Apps
+
+An MCP App is an HTML view that a supporting host shows with a tool's result. List apps under `mcp.apps` in `.bartolo.json`:
+
+```json
+{
+  "mcp": {
+    "apps": [
+      {
+        "uri": "ui://acme/orders",
+        "name": "orders",
+        "html": "apps/orders.html",
+        "tools": ["orders_list"]
+      }
+    ]
+  }
+}
+```
+
+The [MCP server guide](website/src/docs/mcp.md#attach-an-mcp-app) shows a view and explains how apps behave, the [configuration reference](website/src/docs/configuration.md#mcp-apps) lists every field, and [custom code](website/src/docs/custom-code.md#add-an-mcp-app) covers registering apps in Go.
 
 ### Excluded operations
 

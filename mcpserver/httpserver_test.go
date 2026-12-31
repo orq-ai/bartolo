@@ -78,8 +78,13 @@ func bearerHTTPClient(token string) *http.Client {
 // endpoint, optionally with a custom HTTP client (for auth headers).
 func connectMCP(t *testing.T, endpoint string, client *http.Client) *mcp.ClientSession {
 	t.Helper()
+	return connectMCPWith(t, endpoint, client, nil)
+}
+
+func connectMCPWith(t *testing.T, endpoint string, client *http.Client, opts *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
-	c := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+	c := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, opts)
 	tr := &mcp.StreamableClientTransport{Endpoint: endpoint}
 	if client != nil {
 		tr.HTTPClient = client

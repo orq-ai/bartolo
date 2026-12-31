@@ -85,6 +85,41 @@ func TestCodeModeSearchAndExecute(t *testing.T) {
 	}
 }
 
+func TestCodeModeLeavesOutAppOnlyTools(t *testing.T) {
+	cfg := &config{executor: codemode.Run}
+	AddApp(ordersApp())(cfg)
+	PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToModel} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) {
+		d.Visibility = []Visibility{VisibleToApp}
+		d.OpenWorld = true
+	})(cfg)
+	_, defs, err := prepareTools(generatedEchoTools, cfg, filterOptions{codeMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !defs[1].ReadOnly || defs[1].Destructive || defs[1].OpenWorld {
+		t.Error("behavior hints must describe only the reachable operations")
+	}
+	cs := newSession(t, defs)
+	codeCall(t, cs, "search", nil, false, `"total":1`)
+	codeCall(t, cs, "search", map[string]any{"name": "echo_delete"}, true, `no operation named "echo_delete"`)
+	codeCall(t, cs, "execute", map[string]any{"code": `return call("echo_delete");`}, true, "unavailable")
+	codeCall(t, cs, "execute", map[string]any{"code": `return call("echo_delete");`, "write_operations": []string{"echo_delete"}}, true, "unrecognized field")
+	codeCall(t, cs, "execute", map[string]any{"code": `return call("echo_echo",{name:"a"});`}, false, `"echoed":"a"`)
+}
+
+func TestCodeModeWithOnlyAppOnlyTools(t *testing.T) {
+	cfg := &config{executor: codemode.Run}
+	AddApp(ordersApp())(cfg)
+	for _, name := range []string{"echo_echo", "echo_delete"} {
+		PatchTool(name, func(d *ToolDef) { d.Visibility = []Visibility{VisibleToApp} })(cfg)
+	}
+	_, _, err := prepareTools(generatedEchoTools, cfg, filterOptions{codeMode: true})
+	if err == nil || !strings.Contains(err.Error(), "not every remaining tool is app-only") {
+		t.Errorf("err = %v, want it to name app-only tools", err)
+	}
+}
+
 func TestCodeModeRespectsPolicies(t *testing.T) {
 	for _, test := range []struct {
 		name string

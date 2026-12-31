@@ -45,8 +45,13 @@ func ResetForTest() {
 // AddTools appends extra tools to the generated set. Names that collide with a
 // generated tool (after RemoveTools) fail at serve/list time.
 func AddTools(tools ...ToolDef) Option {
+	cloned := make([]ToolDef, len(tools))
+	for i, tool := range tools {
+		tool.Visibility = slices.Clone(tool.Visibility)
+		cloned[i] = tool
+	}
 	return func(c *config) {
-		c.extra = append(c.extra, tools...)
+		c.extra = append(c.extra, cloned...)
 	}
 }
 
@@ -55,7 +60,11 @@ func AddTools(tools ...ToolDef) Option {
 // dropped, or with DiscoverTools stay reachable through its meta-tools. Tools
 // from AddTools are always listed. A name with no generated tool fails
 // serve/list, so an operation renamed in the API surfaces as an error rather
-// than as a tool that silently disappeared. Successive calls add to the list.
+// than as a tool that silently disappeared. An app (AddApp) whose linked tools
+// are all left out goes with them. Leaving out an app-only tool (see
+// ToolDef.Visibility) that a remaining app needs fails, because the app could
+// not call it: an app needs the tools in its AppOnlyTools, and every app needs
+// an app-only tool that none names. Successive calls add to the list.
 func KeepTools(names ...string) Option {
 	return func(c *config) {
 		c.keep = append(c.keep, names...)
@@ -137,8 +146,8 @@ func mergeConfig(cmdCfg *config) *config {
 }
 
 // applyCustomizations runs KeepTools, then RemoveTools, then PatchTool, then
-// AddTools, then WrapAll, and validates the result. It does not apply
-// --tools/--groups/--read-only filters.
+// AddTools, then validates the tools, links AddApp apps to their tools, and
+// applies WrapAll. It does not apply --tools/--groups/--read-only filters.
 func applyCustomizations(defs []ToolDef, cfg *config) ([]ToolDef, error) {
 	out, err := keepTools(defs, cfg.keep)
 	if err != nil {
@@ -156,6 +165,10 @@ func applyCustomizations(defs []ToolDef, cfg *config) ([]ToolDef, error) {
 	if err := validateTools(out); err != nil {
 		return nil, err
 	}
+	out, err = linkApps(out, cfg.resources)
+	if err != nil {
+		return nil, err
+	}
 	return wrapTools(out, cfg.wraps), nil
 }
 
@@ -166,13 +179,7 @@ func keepTools(defs []ToolDef, keep []string) ([]ToolDef, error) {
 	if len(keep) == 0 {
 		return out, nil
 	}
-	var missing []string
-	for _, name := range keep {
-		if indexTool(defs, name) < 0 {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) > 0 {
+	if missing := missingTools(defs, keep); len(missing) > 0 {
 		return nil, fmt.Errorf("keep tools: no generated tool named %s", strings.Join(missing, ", "))
 	}
 	for i := range out {
@@ -249,6 +256,11 @@ func validateTools(defs []ToolDef) error {
 
 func indexTool(defs []ToolDef, name string) int {
 	return slices.IndexFunc(defs, func(d ToolDef) bool { return d.Name == name })
+}
+
+// missingTools returns the names that no tool in defs has, in the order given.
+func missingTools(defs []ToolDef, names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return indexTool(defs, name) >= 0 })
 }
 
 // loadTools runs custom patches and wraps each operation once, even when both

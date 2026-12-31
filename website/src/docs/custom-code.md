@@ -53,6 +53,65 @@ mcpserver.Use(
 
 Rebuild and run `./shelf mcp list` to check the description. Use `AddTools` for your own tools, `RemoveTools` to drop named tools, and `KeepTools` for a fixed list. An unknown name in `KeepTools` fails startup so a renamed operation is visible.
 
+## Add an MCP App
+
+You can [attach an app in `.bartolo.json`](/docs/mcp/#attach-an-mcp-app) without writing Go. Use `AddApp` when you build the HTML in code. An app in `.bartolo.json` can already name a tool you add in Go. This example assumes `booksHTML` is a string holding the HTML document.
+
+```go
+mcpserver.Use(
+    mcpserver.AddApp(mcpserver.App{
+        URI:   "ui://shelf/books",
+        Name:  "books",
+        HTML:  booksHTML,
+        Tools: []string{"books_list"},
+    }),
+)
+```
+
+`AddApp` adds to the apps in the config. Each app needs its own URI. `CSP`, `Permissions`, `Domain` and `PrefersBorder` match the [configuration fields](/docs/configuration/#mcp-apps). `Permissions` takes the constants `PermissionCamera`, `PermissionMicrophone`, `PermissionGeolocation` and `PermissionClipboardWrite`.
+
+`AppOnlyTools` names the [app-only tools](/docs/mcp/#app-only-tools) of the view, like `app_tools` in the config. `File` is the path [`--apps-dir`](/docs/mcp/#develop-a-view) reads the view from, relative to that directory, such as `apps/books.html`. It must stay inside the directory. An app without `File` always uses `HTML`. `HTML` is required even with `File`. It is the copy served without `--apps-dir`.
+
+You can also set `ToolDef.Visibility` with `PatchTool`. This marks `books_get` as app-only without naming it in an app.
+
+```go
+mcpserver.Use(
+    mcpserver.PatchTool("books_get", func(t *mcpserver.ToolDef) {
+        t.Visibility = []mcpserver.Visibility{mcpserver.VisibleToApp}
+    }),
+)
+```
+
+The server needs at least one app for an app-only tool. It also fails to start if a tool is named in `AppOnlyTools` while its `Visibility` includes `VisibleToModel`.
+
+`App.Tools` is how a tool is linked to a view, and a tool can be linked to one app only. Visibility is separate from the link and defaults to both `VisibleToModel` and `VisibleToApp`.
+
+### Send data only to the view
+
+Return a `mcpserver.ToolResult`, or a pointer to one, to attach `_meta` to a result. `Value` is handled like a bare return value and `Meta` is sent as the result's `_meta`. The view reads it from `params._meta` of `ui/notifications/tool-result`. The specification says `_meta` is not meant for the model's context, but the host decides, and the client always receives it, so do not put secrets there.
+
+Error results carry no `Meta`. `DiscoverTools` and code mode pass on `Value` only. A wrapper added with `WrapAll` receives the `ToolResult` as the handler returned it, so a wrapper that inspects results must expect one.
+
+This example adds a timestamp to each `books_list` result. Add `context` and `time` to the imports.
+
+```go
+mcpserver.Use(
+    mcpserver.PatchTool("books_list", func(t *mcpserver.ToolDef) {
+        next := t.Handler
+        t.Handler = func(ctx context.Context, args map[string]any) (any, error) {
+            value, err := next(ctx, args)
+            if err != nil {
+                return nil, err
+            }
+            return mcpserver.ToolResult{
+                Value: value,
+                Meta:  map[string]any{"example.library/fetchedAt": time.Now().Format(time.RFC3339)},
+            }, nil
+        }
+    }),
+)
+```
+
 ## Extend SDKs
 
 To add an API method across all 13 SDKs, keep the upstream schema and a second local file. Download [openapi.yaml](/openapi.yaml) and [extra.yaml](/extra.yaml) into the same directory. The extra file declares `GET /featured` and reuses the upstream `Book` schema.

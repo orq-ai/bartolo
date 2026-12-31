@@ -4,11 +4,12 @@
 #   conformance/run.sh [revision ...]     default: 2025-11-25 2026-07-28
 #
 # It generates conformance/openapi.yaml as an MCP-only project with the `mcp`
-# block in conformance/mcp.json, serves it over Streamable HTTP on loopback with
-# a stub upstream API, and runs each revision's required scenarios
-# (`--requirements`) against conformance/expected-failures-<revision>.yaml.
-# Every baselined check carries the reason it cannot pass; the run fails on any
-# other failure, and on a baselined check that starts passing.
+# block in conformance/mcp.json and the MCP App in conformance/apps, serves it
+# over Streamable HTTP on loopback with a stub upstream API, and runs each
+# revision's required scenarios (`--requirements`) against
+# conformance/expected-failures-<revision>.yaml. Every baselined check carries
+# the reason it cannot pass; the run fails on any other failure, and on a
+# baselined check that starts passing.
 #
 # Needs Go, Node.js (npx), and python3.
 set -eu
@@ -33,6 +34,7 @@ echo "==> generating the fixture server"
 go build -o "$WORK/bartolo" "$ROOT"
 mkdir -p "$WORK/fixture"
 cp "$ROOT/conformance/openapi.yaml" "$WORK/fixture/openapi.yaml"
+cp -R "$ROOT/conformance/apps" "$WORK/fixture/apps"
 cd "$WORK/fixture"
 "$WORK/bartolo" init fixture --bartolo-path "$ROOT" --targets mcp >/dev/null
 python3 -I - "$ROOT/conformance/mcp.json" <<'PY'

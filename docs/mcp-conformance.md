@@ -21,7 +21,7 @@ name.
 | Requirement set | Passing checks | Baselined |
 | --- | --- | --- |
 | `2025-11-25` | 46 | 22 |
-| `2026-07-28` | 125 | 29 |
+| `2026-07-28` | 126 | 29 |
 
 Tasks (SEP-2663) and other extensions run but are not scored: SEP-1730 makes
 extensions optional for every SDK tier.
@@ -34,7 +34,7 @@ extensions optional for every SDK tier.
 | --- | --- | --- |
 | [2575](https://modelcontextprotocol.io/seps/2575-stateless-mcp) | Stateless MCP: `server/discover`, per-request `_meta` | conformance `server-stateless` (24 checks) |
 | [2567](https://modelcontextprotocol.io/seps/2567-sessionless-mcp) | Sessionless: no `Mcp-Session-Id`, stateless HTTP | conformance `server-stateless`, `dns-rebinding-protection` |
-| [2549](https://modelcontextprotocol.io/seps/2549-TTL-for-list-results) | `ttlMs` / `cacheScope` on list and discover results | conformance `caching` (7 checks); `mcp.list_ttl_seconds` |
+| [2549](https://modelcontextprotocol.io/seps/2549-TTL-for-list-results) | `ttlMs` / `cacheScope` on list and discover results | conformance `caching` (8 checks); `mcp.list_ttl_seconds` |
 | [2243](https://modelcontextprotocol.io/seps/2243-http-standardization) | `Mcp-Method` / `Mcp-Name` and `x-mcp-header` parameters | conformance `http-header-validation`, `http-custom-header-server-validation`; `x-bartolo-mcp-header` |
 | [2106](https://modelcontextprotocol.io/seps/2106-json-schema-2020-12), [1613](https://modelcontextprotocol.io/seps/1613-establish-json-schema-2020-12-as-default-dialect-f) | Tool schemas are JSON Schema 2020-12, passed through intact | conformance `json-schema-2020-12`, `tools-list` |
 | [2164](https://modelcontextprotocol.io/seps/2164-resource-not-found-error) | Resource not found is `-32602` | conformance `sep-2164-resource-not-found` |
@@ -47,19 +47,21 @@ extensions optional for every SDK tier.
 | [973](https://modelcontextprotocol.io/seps/973-expose-additional-metadata-for-implementations-res) | Server title, description, website, icons | `mcp.title`, `mcp.website_url`, `mcp.icons`; `mcpserver` tests |
 | [2127](https://modelcontextprotocol.io/seps/2127-mcp-server-cards) | Server Card at `<endpoint>/server-card` | `mcp.server_card`; served cards validated against the official schema |
 | [414](https://modelcontextprotocol.io/seps/414-request-meta) | W3C trace context from `_meta` (or HTTP headers) reaches the API | `mcp.trace_context` (default on); `mcpserver` tests |
+| [1865](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp) | MCP Apps: HTML views as `ui://` resources, linked from tools through `_meta.ui` | `mcp.apps`, `mcpserver.AddApp`; `mcpserver` tests |
 
 **➖ Not used by design.** A generated server turns an API into tools.
 
 - **2322, 1577, 1330, 1034, 1036.** It never asks the client for anything: no multi round-trip requests (2322), sampling (1577), or elicitation (1330, 1034, 1036).
-- **Completion.** It has no prompts or resource templates to complete, and declares prompts and resources with none to list.
+- **Completion.** It has no prompts or resource templates to complete, and declares prompts and resources, whose lists are empty unless apps or resources are registered.
 - **1699.** SSE polling is gone in `2026-07-28`, and the server is stateless.
 
-**❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730) and the server declares none.
+**❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730). The server
+declares only `io.modelcontextprotocol/ui` (MCP Apps), and only on an endpoint
+that serves an app. Otherwise it declares no extensions.
 
 - **Tasks** (2663, previously 1686).
-- **MCP Apps** (1865).
 - **Skills** (2640).
-- **The extensions framework** (2133).
+- **The extensions framework** (2133), beyond declaring MCP Apps support.
 
 **Not server requirements.**
 
@@ -70,7 +72,9 @@ extensions optional for every SDK tier.
 
 `.bartolo.json` takes an optional `mcp` block; `bartolo generate` validates it
 with the checks the server runs at startup and renders it into the generated
-`mcpOptions()`. Every field is optional.
+`mcpOptions()`. Every field is optional, except that an app needs `uri`, `name`
+and `html`. Only the names in `apps[].tools` and `apps[].app_tools` wait for the
+server to check them, because a name can belong to a tool added in custom code.
 
 ```json
 {
@@ -87,7 +91,20 @@ with the checks the server runs at startup and renders it into the generated
       "endpoint": "/mcp",
       "public_url": "https://mcp.acme.example/mcp",
       "repository": "https://github.com/acme/mcp"
-    }
+    },
+    "apps": [
+      {
+        "uri": "ui://acme/orders",
+        "name": "orders",
+        "title": "Orders",
+        "description": "A table of orders.",
+        "html": "apps/orders.html",
+        "tools": ["orders_list"],
+        "csp": { "connect_domains": ["https://api.acme.example"] },
+        "permissions": ["clipboardWrite"],
+        "prefers_border": true
+      }
+    ]
   }
 }
 ```
@@ -95,17 +112,39 @@ with the checks the server runs at startup and renders it into the generated
 | Key | SEP | Default | |
 | --- | --- | --- | --- |
 | `title`, `description`, `website_url`, `icons` | 973 | none | Server identity shown by clients. Icons are `https:` URLs or `data:image/` URIs. |
-| `list_ttl_seconds` | 2549 | `300` | How long clients may cache `server/discover` and `tools/list`. `0` means always refetch. |
+| `list_ttl_seconds` | 2549 | `300` | How long clients may cache list and discover results (`server/discover`, `tools/list`, `resources/list`, `resources/read`). `0` means always refetch. |
 | `trace_context` | 414 | `true` | Propagate `traceparent`, `tracestate`, `baggage` to the API. |
 | `protocol_versions` | 2575 | all the SDK supports | Narrow the accepted versions, e.g. `["2026-07-28"]`. |
 | `server_card.name` | 2127 | | Reverse-DNS `namespace/name`. Requires `description` (1-100 characters). |
 | `server_card.endpoint` | 2127 | `/mcp` | The MCP path; the card is served at `<endpoint>/server-card`. |
 | `server_card.public_url` | 2127 | from the request | The endpoint's public URL, else built from `X-Forwarded-Proto`/`X-Forwarded-Host`. |
 | `server_card.repository` | 2127 | none | Source repository URL. |
+| `apps` | 1865 | none | MCP Apps, HTML views linked to tools. See the [app fields](../website/src/docs/configuration.md#mcp-apps). |
 
-The same options exist in code (`mcpserver.SetMetadata`, `SetListTTL`,
+The server-level options also exist in code (`mcpserver.SetMetadata`, `SetListTTL`,
 `SetTraceContext`, `SetProtocolVersions`, `PublishServerCard`) and can be
-overridden from `cli/custom` through `mcpserver.Use`.
+overridden from `cli/custom` through `mcpserver.Use`. `mcpserver.AddApp`
+appends additional apps with distinct URIs.
+
+Apps are served with the MIME type `text/html;profile=mcp-app`. A linked tool
+carries the app's URI as `_meta.ui.resourceUri` and, for hosts that read the
+older key, as `_meta["ui/resourceUri"]`.
+
+Each endpoint serves an app only when it lists one of the app's linked tools, or
+when the app links none. An app that is not served is not in `resources/list` and
+cannot be read.
+
+The spec says a server should check the client's capabilities before it
+registers UI tools. For a client that declares its capabilities without the
+extension, `tools/list` omits app-only tools, those whose visibility leaves out
+the model, and `resources/list` omits apps. Reading an app still works, and
+linked tools keep `_meta.ui` because they return text content. A client whose
+capabilities the server cannot see, such as one using HTTP with a protocol
+version before 2026-07-28, gets everything. Because these lists depend on the
+client, `tools/list` has `cacheScope` `private` on a server with an app-only
+tool, and so does `resources/list` on an endpoint that serves an app.
+[Attach an MCP App](../website/src/docs/mcp.md#attach-an-mcp-app) describes
+visibility, discovery and code mode.
 
 ## Routing parameters through headers: `x-bartolo-mcp-header`
 

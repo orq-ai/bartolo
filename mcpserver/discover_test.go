@@ -121,3 +121,41 @@ func TestDiscoveryStructuredResults(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoveryLeavesOutAppOnlyTools(t *testing.T) {
+	cfg := &config{discover: true}
+	AddApp(ordersApp())(cfg)
+	PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = []Visibility{VisibleToModel} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) {
+		d.Visibility = []Visibility{VisibleToApp}
+		d.OpenWorld = true
+	})(cfg)
+	AddTools(ToolDef{
+		Name:       "app_read",
+		ReadOnly:   true,
+		OpenWorld:  true,
+		Visibility: []Visibility{VisibleToApp},
+		Handler:    func(context.Context, map[string]any) (any, error) { return map[string]any{"ok": true}, nil },
+	})(cfg)
+	_, listed, err := prepareTools(generatedEchoTools, cfg, filterOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range listed {
+		if (tool.Name == callReadOperationTool || tool.Name == callOperationTool) && tool.OpenWorld {
+			t.Errorf("%s should not inherit OpenWorld from app-only tools", tool.Name)
+		}
+	}
+	cs := sessionWith(t, serverInfo{name: "t"}, listed, uiClient())
+
+	codeCall(t, cs, searchOperationsTool, map[string]any{"query": "delete"}, false, `"total":0`)
+	codeCall(t, cs, searchOperationsTool, map[string]any{"query": "echo"}, false, `"name":"echo_echo"`)
+	for _, tool := range []string{describeOperationTool, callReadOperationTool, callOperationTool} {
+		codeCall(t, cs, tool, map[string]any{"name": "echo_delete"}, true, `no operation named "echo_delete"`)
+	}
+	codeCall(t, cs, callOperationTool, map[string]any{"name": "echo_echo", "arguments": map[string]any{"name": "a"}}, false, `"echoed":"a"`)
+
+	// The host, not the server, hides the listed tool; the app calls it directly.
+	assertJSON(t, "echo_delete _meta", toolMetas(t, cs)["echo_delete"], `{"ui":{"visibility":["app"]}}`)
+	codeCall(t, cs, "echo_delete", nil, false, `"ok":true`)
+}

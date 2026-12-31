@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Widgets</title>
+</head>
+<body>
+<pre id="result">Waiting for a result.</pre>
+<script>
+// The smallest MCP Apps view: finish the handshake with the host, then show
+// the text of each tool result it sends.
+const send = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+window.addEventListener("message", ({ source, data }) => {
+  if (source !== parent || !data) return;
+  if (data.id === 1 && data.result) {
+    send({ method: "ui/notifications/initialized" });
+  } else if (data.method === "ui/notifications/tool-result") {
+    const content = data.params.content || [];
+    document.getElementById("result").textContent = content.map((c) => c.text || "").join("\n");
+  }
+});
+send({
+  id: 1,
+  method: "ui/initialize",
+  params: {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "widgets", version: "1.0.0" },
+    appCapabilities: {},
+  },
+});
+</script>
+</body>
+</html>
