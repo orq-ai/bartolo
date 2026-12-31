@@ -3429,6 +3429,17 @@ func loadProjectConfig() (*ProjectConfig, error) {
 			return nil, fmt.Errorf("%s: %s cannot be null", projectConfigFilename, key)
 		}
 	}
+	// Likewise, saving would quietly drop a null skills or source block.
+	if config.MCP != nil {
+		var mcp map[string]json.RawMessage
+		if err := json.Unmarshal(blocks["mcp"], &mcp); err == nil && string(mcp["skills"]) == "null" {
+			return nil, fmt.Errorf("%s: mcp.skills cannot be null", projectConfigFilename)
+		}
+		var skills map[string]json.RawMessage
+		if err := json.Unmarshal(mcp["skills"], &skills); err == nil && string(skills["source"]) == "null" {
+			return nil, fmt.Errorf("%s: mcp.skills.source cannot be null", projectConfigFilename)
+		}
+	}
 	if config.SerializationFormat == "" {
 		config.SerializationFormat = config.LegacyDefaultOutputFormat
 	}
@@ -4395,7 +4406,7 @@ func commandFileNeedsFmt(operations []*Operation) bool {
 	return false
 }
 
-func writeGeneratedCommandFiles(api *OpenAPI, shortName string) {
+func writeGeneratedCommandFiles(api *OpenAPI, shortName string, skillFiles map[string][]byte) {
 	resetGeneratedPackage()
 
 	// The client funcs are emitted for EVERY operation in the IR, including
@@ -4416,11 +4427,14 @@ func writeGeneratedCommandFiles(api *OpenAPI, shortName string) {
 		writeGeneratedCLICommandFiles(api)
 	}
 
-	if api.HasMCPTools() {
+	if api.HasMCPServer() {
 		writeFormattedFile(
 			filepath.Join("cli", "generated", "mcp_tools.go"),
 			[]byte(renderCommandTemplate("templates/generated_mcp.tmpl", buildMCPTemplateData(api))),
 		)
+	}
+	if api.HasMCPSkills() {
+		writeGeneratedSkills(skillFiles)
 	}
 }
 
@@ -4549,6 +4563,10 @@ func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) 
 	if err := ensureConfigTargets(config); err != nil {
 		return err
 	}
+	skillFiles, err := config.loadSkills()
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return err
@@ -4613,7 +4631,15 @@ func generateProject(specPath string, config *ProjectConfig, syncScaffold bool) 
 		}
 	}
 	if templateData != nil {
-		writeGeneratedCommandFiles(templateData, shortName)
+		if warning := templateData.codeModeWarning(); warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
+		}
+		if templateData.HasMCPSkills() {
+			if warning := config.MCP.Skills.staleWarning(); warning != "" {
+				fmt.Fprintln(os.Stderr, warning)
+			}
+		}
+		writeGeneratedCommandFiles(templateData, shortName, skillFiles)
 		writeGeneratedREADME(templateData)
 		writeGeneratedExamples(templateData)
 	}
@@ -4699,7 +4725,7 @@ func main() {
 		Args:    cobra.MaximumNArgs(1),
 		Run:     syncCmd,
 	})
-	root.AddCommand(sdkCommand(), infraCommand(targetTerraform), infraCommand(targetOperator))
+	root.AddCommand(sdkCommand(), skillsCommand(), infraCommand(targetTerraform), infraCommand(targetOperator))
 
 	if err := root.Execute(); err != nil {
 		os.Exit(1)

@@ -1137,9 +1137,8 @@ func (o *OpenAPI) includedMCPOperations() []*Operation {
 }
 
 // HasMCPTools reports whether the MCP surface should be emitted: the MCP target
-// must be enabled AND at least one operation must be exposed as an MCP tool. The
-// generated register.go only mounts the `mcp` command (and the generator only
-// emits mcp_tools.go) when this is true.
+// must be enabled AND at least one operation must be exposed as an MCP tool.
+// HasMCPServer decides whether the `mcp` command is generated.
 func (o *OpenAPI) HasMCPTools() bool {
 	return o.TargetMCP && len(o.includedMCPOperations()) > 0
 }
@@ -1158,7 +1157,11 @@ func (o *OpenAPI) MCPInstructions() string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s exposes the %s as MCP tools.", name, title)
+	if o.MCPSkillsOnly() {
+		fmt.Fprintf(&b, "%s serves Agent Skills for the %s.", name, title)
+	} else {
+		fmt.Fprintf(&b, "%s exposes the %s as MCP tools.", name, title)
+	}
 
 	if o.AuthDoc != nil && o.AuthDoc.Enabled {
 		switch {

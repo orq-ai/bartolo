@@ -213,8 +213,8 @@ func (c ServerCard) endpoint() string {
 // undeclaredMethods are requests for features a generated server never
 // declares. The SDK answers some of them anyway, which tells a client the
 // server supports a feature its discover/initialize result says it does not
-// (SEP-2575). Prompts and resources are declared instead (with none to list),
-// so list requests and their caching hints (SEP-2549) behave as the spec
+// (SEP-2575). Prompts and resources are declared instead, even with none to
+// list, so list requests and their caching hints (SEP-2549) behave as the spec
 // expects; logging is deprecated (SEP-2577) and never emitted.
 var undeclaredMethods = map[string]bool{
 	"resources/subscribe":   true,
@@ -223,8 +223,8 @@ var undeclaredMethods = map[string]bool{
 	"logging/setLevel":      true,
 }
 
-// capabilities are what a generated server declares: tools, plus prompts and
-// resources it has none of, which it answers with empty lists.
+// capabilities are what a generated server declares before any extension. A
+// list request for a kind it has nothing of gets an empty list.
 func capabilities() *mcp.ServerCapabilities {
 	return &mcp.ServerCapabilities{
 		Tools:     &mcp.ToolCapabilities{},
@@ -234,15 +234,18 @@ func capabilities() *mcp.ServerCapabilities {
 }
 
 // rejectUndeclaredMethods answers undeclaredMethods with Method not found.
-func rejectUndeclaredMethods(next mcp.MethodHandler) mcp.MethodHandler {
-	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		if undeclaredMethods[method] {
-			return nil, &jsonrpc.Error{
-				Code:    jsonrpc.CodeMethodNotFound,
-				Message: fmt.Sprintf("%s is not supported: this server offers tools only", method),
+func rejectUndeclaredMethods(toolsOnly bool) mcp.Middleware {
+	reason := "is not supported by this server"
+	if toolsOnly {
+		reason = "is not supported: this server offers tools only"
+	}
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if undeclaredMethods[method] {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: method + " " + reason}
 			}
+			return next(ctx, method, req)
 		}
-		return next(ctx, method, req)
 	}
 }
 

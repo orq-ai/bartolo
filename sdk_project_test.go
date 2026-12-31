@@ -270,3 +270,76 @@ func TestConflictingSDKOutputAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestIsInsideSDKOutput(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("out/sub", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("out2", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("out", "sub"), "link"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path, dir string
+		want            bool
+	}{
+		{"same directory", "out", "out", true},
+		{"child", "out/sub", "out", true},
+		{"parent", "out", "out/sub", false},
+		{"sibling with a shared prefix", "out2", "out", false},
+		{"symlink into the directory", "link", "out", true},
+		{"new path below a symlink", "link/not/yet", "out", true},
+		{"missing path below the directory", "out/not/yet", "out", true},
+		{"missing path beside the directory", "not-yet", "out", false},
+		{"missing directory", "missing/child", "missing", true},
+		{"outside a missing directory", "out", "missing", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, err := physicalPath(filepath.FromSlash(tc.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, err := physicalPath(filepath.FromSlash(tc.dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := isInside(path, dir); got != tc.want {
+				t.Errorf("isInside(%q, %q) = %t", tc.path, tc.dir, got)
+			}
+		})
+	}
+}
+
+// physicalPath resolves links, so checkSDKOutput alone cannot show a second
+// spelling of the root on a file system that respects case. An unresolved link
+// stands in for one: its path differs, its directory is the same.
+func TestOwnedByCLIComparesIdentity(t *testing.T) {
+	base, err := physicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, alias := filepath.Join(base, "project"), filepath.Join(base, "PROJECT-alias")
+	if err := os.MkdirAll(filepath.Join(root, "cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		root:                                true,
+		alias:                               true,
+		filepath.Join(alias, "cli", "new"):  true,
+		filepath.Join(root, "cmd", "new"):   true,
+		filepath.Join(alias, "sdk"):         false,
+		filepath.Join(root, "sdk"):          false,
+		filepath.Join(base, "project-sdks"): false,
+	} {
+		got, err := ownedByCLI(path, root)
+		if err != nil || got != want {
+			t.Errorf("ownedByCLI(%q) = %t, %v, want %t", path, got, err, want)
+		}
+	}
+}

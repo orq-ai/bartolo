@@ -13,11 +13,14 @@ label: "Regeneration"
 | New schema at a known path | `bartolo generate openapi.yaml` |
 | Regenerate from the saved path and refresh scaffolding | `bartolo sync` |
 | Move the schema and refresh scaffolding | `bartolo sync specs/api.yaml` |
+| Update Agent Skills from their git repository | `bartolo skills fetch`, then `bartolo sync` |
 | Regenerate one SDK only | `bartolo sdk generate openapi.yaml --language go` |
 | Regenerate only a provider | `bartolo terraform generate managed.yaml --name shelf` |
 | Regenerate only an operator | `bartolo operator generate managed.yaml --name shelf` |
 
 `sync` requires a project file. If no schema has been recorded and you supply no path, it refreshes the scaffold only. After a successful project generation, `last_spec_path` points to the selected schema.
+
+`sync` and `generate` do not fetch [Agent Skills](/docs/mcp/#fetch-skills-from-another-repository). They read the local skills directory and warn if it does not match `mcp.skills.source`.
 
 ## Keep your changes
 
@@ -57,3 +60,5 @@ Set `module_path` to the displayed module name, then run `bartolo sync` and rebu
 ## Upgrade the generator
 
 Install the version you want, then run `bartolo version` and `bartolo sync`. Check the generated project’s own Go module requirements separately. Updating the generator executable does not automatically pin every consumer to that version.
+
+`bartolo sync` does not change the Bartolo version in the project's `go.mod`. If the project uses Agent Skills and that file lists `github.com/modelcontextprotocol/go-sdk v1.9.1`, you also have to select another SDK version, as described in [Upgrading Bartolo in a generated project](https://github.com/orq-ai/bartolo#upgrading-bartolo-in-a-generated-project).

@@ -10,12 +10,14 @@
 package main_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
-	"net"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -173,6 +175,51 @@ func runCmd(t *testing.T, dir, name string, args ...string) {
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s %v: %v\n%s", name, args, err, string(out))
+	}
+}
+
+// startHTTP serves bin over HTTP on a port the system picks, with env added to
+// the test's environment, and returns the server's URL. The process is killed
+// when the test ends or ctx expires.
+func startHTTP(t *testing.T, ctx context.Context, bin string, env ...string) string {
+	t.Helper()
+	ctx, stop := context.WithCancel(ctx)
+	cmd := exec.CommandContext(ctx, bin, "mcp", "--http", "127.0.0.1:0")
+	cmd.Env = append(os.Environ(), env...)
+	stderr, err := cmd.StderrPipe()
+	require.NoError(t, err)
+	if err := cmd.Start(); err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	logged := make(chan struct{})
+	t.Cleanup(func() {
+		stop()
+		<-logged // Wait must not close the pipe while it is being read
+		_ = cmd.Wait()
+	})
+	address := make(chan string, 1)
+	go func() {
+		defer close(logged)
+		defer close(address)
+		listening := regexp.MustCompile(`listening on (http://\S+)`)
+		for lines := bufio.NewScanner(stderr); lines.Scan(); {
+			fmt.Fprintln(os.Stderr, lines.Text())
+			if m := listening.FindStringSubmatch(lines.Text()); m != nil {
+				select {
+				case address <- m[1]:
+				default:
+				}
+			}
+		}
+	}()
+	select {
+	case url, ok := <-address:
+		require.True(t, ok, "the server exited before it listened")
+		return url
+	case <-time.After(20 * time.Second):
+		t.Fatal("the server did not report its address")
+		return ""
 	}
 }
 
@@ -385,32 +432,10 @@ func TestMCPEndToEnd(t *testing.T) {
 		httpCtx, httpCancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer httpCancel()
 
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err, "reserve port")
-		addr := ln.Addr().String()
-		require.NoError(t, ln.Close())
-
-		httpCmd := exec.Command(cliBin, "mcp", "--http", addr)
-		httpCmd.Env = append(os.Environ(), "MCPE2E_API_KEY=test-token")
-		httpCmd.Stderr = os.Stderr
-		require.NoError(t, httpCmd.Start(), "start http mcp")
-		t.Cleanup(func() {
-			_ = httpCmd.Process.Kill()
-			_ = httpCmd.Wait()
-		})
-
-		endpoint := "http://" + addr
+		endpoint := startHTTP(t, httpCtx, cliBin, "MCPE2E_API_KEY=test-token")
 		client := mcp.NewClient(&mcp.Implementation{Name: "e2e-http", Version: "0"}, nil)
-		var session *mcp.ClientSession
-		var lastErr error
-		for i := 0; i < 50; i++ {
-			session, lastErr = client.Connect(httpCtx, &mcp.StreamableClientTransport{Endpoint: endpoint}, nil)
-			if lastErr == nil {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		require.NoError(t, lastErr, "connect Streamable HTTP")
+		session, err := client.Connect(httpCtx, &mcp.StreamableClientTransport{Endpoint: endpoint}, nil)
+		require.NoError(t, err, "connect Streamable HTTP")
 		t.Cleanup(func() { _ = session.Close() })
 
 		lt, err := session.ListTools(httpCtx, nil)

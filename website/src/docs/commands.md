@@ -34,6 +34,20 @@ bartolo sync other.yaml
 
 `generate` takes exactly one spec path. `sync` (alias `upgrade`) optionally takes a path and otherwise reads `last_spec_path`. It refreshes scaffold files too. See [regeneration](/docs/sync/).
 
+## Fetch Agent Skills
+
+```sh
+bartolo skills fetch
+```
+
+`skills fetch` copies skills from the git repository set as [`mcp.skills.source`](/docs/configuration/#skills-source) into `mcp.skills.dir`. It uses the installed `git` with your git configuration and credentials. It validates the fetched skills first, so an invalid skill leaves the project unchanged. Then it replaces the whole directory and writes `.bartolo-lock.json` into it, with the repository, ref, path, commit SHA and a digest of the files.
+
+It does not regenerate the project. Run `bartolo sync` or `bartolo generate` afterwards. See [Fetch skills from another repository](/docs/mcp/#fetch-skills-from-another-repository).
+
+| Flag | Purpose |
+| --- | --- |
+| `--force` | Replace the directory even if it holds files that the last fetch did not write. Without it, the command stops when the directory has files but no lock, or when the files changed after the last fetch. |
+
 ## SDK generation
 
 ```sh

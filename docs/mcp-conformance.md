@@ -21,7 +21,7 @@ name.
 | Requirement set | Passing checks | Baselined |
 | --- | --- | --- |
 | `2025-11-25` | 46 | 22 |
-| `2026-07-28` | 125 | 29 |
+| `2026-07-28` | 126 | 29 |
 
 Tasks (SEP-2663) and other extensions run but are not scored: SEP-1730 makes
 extensions optional for every SDK tier.
@@ -34,7 +34,7 @@ extensions optional for every SDK tier.
 | --- | --- | --- |
 | [2575](https://modelcontextprotocol.io/seps/2575-stateless-mcp) | Stateless MCP: `server/discover`, per-request `_meta` | conformance `server-stateless` (24 checks) |
 | [2567](https://modelcontextprotocol.io/seps/2567-sessionless-mcp) | Sessionless: no `Mcp-Session-Id`, stateless HTTP | conformance `server-stateless`, `dns-rebinding-protection` |
-| [2549](https://modelcontextprotocol.io/seps/2549-TTL-for-list-results) | `ttlMs` / `cacheScope` on list and discover results | conformance `caching` (7 checks); `mcp.list_ttl_seconds` |
+| [2549](https://modelcontextprotocol.io/seps/2549-TTL-for-list-results) | `ttlMs` / `cacheScope` on list and discover results, `skills/list` and `skills/get` | conformance `caching` (8 checks); `mcp.list_ttl_seconds` |
 | [2243](https://modelcontextprotocol.io/seps/2243-http-standardization) | `Mcp-Method` / `Mcp-Name` and `x-mcp-header` parameters | conformance `http-header-validation`, `http-custom-header-server-validation`; `x-bartolo-mcp-header` |
 | [2106](https://modelcontextprotocol.io/seps/2106-json-schema-2020-12), [1613](https://modelcontextprotocol.io/seps/1613-establish-json-schema-2020-12-as-default-dialect-f) | Tool schemas are JSON Schema 2020-12, passed through intact | conformance `json-schema-2020-12`, `tools-list` |
 | [2164](https://modelcontextprotocol.io/seps/2164-resource-not-found-error) | Resource not found is `-32602` | conformance `sep-2164-resource-not-found` |
@@ -47,19 +47,25 @@ extensions optional for every SDK tier.
 | [973](https://modelcontextprotocol.io/seps/973-expose-additional-metadata-for-implementations-res) | Server title, description, website, icons | `mcp.title`, `mcp.website_url`, `mcp.icons`; `mcpserver` tests |
 | [2127](https://modelcontextprotocol.io/seps/2127-mcp-server-cards) | Server Card at `<endpoint>/server-card` | `mcp.server_card`; served cards validated against the official schema |
 | [414](https://modelcontextprotocol.io/seps/414-request-meta) | W3C trace context from `_meta` (or HTTP headers) reaches the API | `mcp.trace_context` (default on); `mcpserver` tests |
+| [2640](https://modelcontextprotocol.io/seps/2640-skills-extension) | Agent Skills: `skills/list`, `skills/get`, `skill://` resources | `mcp.skills`; `mcpserver/skills` tests, `TestMCPSkillsEndToEnd` |
+
+Skills (2640) go through the Go SDK's `extensions/skills` package, which
+implements the Beta revision of the extension.
+
+- **Implemented:** paginated `skills/list`; `skills/get`; a static manifest per skill with the `sha256` digest and size of every file; every file as a `skill://<server-name>/<skill-path>/<file>` resource through `resources/list` and `resources/read`. The server declares `io.modelcontextprotocol/skills` under `capabilities.extensions` only when it has skills.
+- **Not implemented:** `resources/directory/read`, skills packed as archives, dynamic resources, and remote skill sources.
 
 **➖ Not used by design.** A generated server turns an API into tools.
 
 - **2322, 1577, 1330, 1034, 1036.** It never asks the client for anything: no multi round-trip requests (2322), sampling (1577), or elicitation (1330, 1034, 1036).
-- **Completion.** It has no prompts or resource templates to complete, and declares prompts and resources with none to list.
+- **Completion.** It has no prompts or resource templates to complete, and declares prompts with none to list. Resources are listed only for skills and for those custom code adds.
 - **1699.** SSE polling is gone in `2026-07-28`, and the server is stateless.
 
-**❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730) and the server declares none.
+**❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730). The server declares none of these, and Skills (2640, above) only when it has skills.
 
 - **Tasks** (2663, previously 1686).
 - **MCP Apps** (1865).
-- **Skills** (2640).
-- **The extensions framework** (2133).
+- **The extensions framework** (2133), beyond the `capabilities.extensions` entry that declares Skills.
 
 **Not server requirements.**
 
@@ -87,7 +93,8 @@ with the checks the server runs at startup and renders it into the generated
       "endpoint": "/mcp",
       "public_url": "https://mcp.acme.example/mcp",
       "repository": "https://github.com/acme/mcp"
-    }
+    },
+    "skills": { "dir": "skills" }
   }
 }
 ```
@@ -95,17 +102,21 @@ with the checks the server runs at startup and renders it into the generated
 | Key | SEP | Default | |
 | --- | --- | --- | --- |
 | `title`, `description`, `website_url`, `icons` | 973 | none | Server identity shown by clients. Icons are `https:` URLs or `data:image/` URIs. |
-| `list_ttl_seconds` | 2549 | `300` | How long clients may cache `server/discover` and `tools/list`. `0` means always refetch. |
+| `list_ttl_seconds` | 2549 | `300` | How long clients may cache `server/discover`, `tools/list`, `skills/list` and `skills/get`. `0` means always refetch. |
 | `trace_context` | 414 | `true` | Propagate `traceparent`, `tracestate`, `baggage` to the API. |
 | `protocol_versions` | 2575 | all the SDK supports | Narrow the accepted versions, e.g. `["2026-07-28"]`. |
 | `server_card.name` | 2127 | | Reverse-DNS `namespace/name`. Requires `description` (1-100 characters). |
 | `server_card.endpoint` | 2127 | `/mcp` | The MCP path; the card is served at `<endpoint>/server-card`. |
 | `server_card.public_url` | 2127 | from the request | The endpoint's public URL, else built from `X-Forwarded-Proto`/`X-Forwarded-Host`. |
 | `server_card.repository` | 2127 | none | Source repository URL. |
+| `skills.dir` | 2640 | | Directory of Agent Skills to serve, relative to `.bartolo.json`. Required in a `skills` block. See [Serve Agent Skills](../website/src/docs/mcp.md#serve-agent-skills). |
+| `skills.source` | 2640 | none | Git repository (`repo`, `ref`, optional `path`) that `bartolo skills fetch` copies into `skills.dir`. The server does not contact it. |
 
 The same options exist in code (`mcpserver.SetMetadata`, `SetListTTL`,
-`SetTraceContext`, `SetProtocolVersions`, `PublishServerCard`) and can be
-overridden from `cli/custom` through `mcpserver.Use`.
+`SetTraceContext`, `SetProtocolVersions`, `PublishServerCard`, and `skills.Add`
+from `mcpserver/skills`) and can be set from `cli/custom` through
+`mcpserver.Use`. `skills.Add` adds to the configured skills; the others override
+the configured value.
 
 ## Routing parameters through headers: `x-bartolo-mcp-header`
 

@@ -17,12 +17,20 @@ func PublishSetupPage() Option {
 	return func(c *config) { c.settings.setupPage = true }
 }
 
-func setupPage(info serverInfo, authMode string) func(http.Handler) http.Handler {
+func setupPage(info serverInfo, authMode string, hasTools bool) func(http.Handler) http.Handler {
 	card := info.settings.serverCard
 	meta := info.settings.metadata
 	title := meta.Title
 	if title == "" {
 		title = info.name
+	}
+	offers := "tools"
+	hasSkills := len(extensionSkills(info.extensions)) > 0
+	if hasSkills {
+		offers = "skills"
+		if hasTools {
+			offers = "tools and skills"
+		}
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +53,7 @@ func setupPage(info serverInfo, authMode string) func(http.Handler) http.Handler
 			_ = connectionGuide.Execute(w, map[string]any{
 				"Title": title, "Description": meta.Description, "Website": meta.WebsiteURL,
 				"Name": info.name, "Endpoint": endpoint, "Code": info.settings.mode == "code",
+				"Offers": offers, "Skills": hasSkills,
 				"Bearer": authMode == authModeBearer || authMode == authModeForward,
 				"OAuth":  authMode == authModeOAuth || authMode == authModeForward,
 			})
@@ -110,13 +119,13 @@ var connectionGuide = template.Must(template.New("connect").Funcs(template.FuncM
 <main>
 <h1>Connect to the {{.Title}} MCP server</h1>
 <p>{{.Description}}</p>
-<p>{{if .Code}}This endpoint offers code mode. Search for operations with <code>search</code> and run JavaScript with <code>execute</code>.{{else}}This endpoint lists individual tools for your assistant.{{end}}</p>
+<p>{{if .Code}}This endpoint offers code mode. Search for operations with <code>search</code> and run JavaScript with <code>execute</code>.{{if .Skills}} It also offers skills for your assistant.{{end}}{{else if eq .Offers "skills"}}This endpoint offers skills for your assistant.{{else}}This endpoint lists individual {{.Offers}} for your assistant.{{end}}</p>
 <ol>
 <li>Open your assistant's MCP settings and add a remote server named <strong>{{.Title}}</strong>.</li>
 <li>Choose <strong>Streamable HTTP</strong> and enter this server URL.<br><code>{{.Endpoint}}</code></li>
 {{if .OAuth}}<li>Sign in if your client prompts you.</li>{{end}}
 {{if .Bearer}}<li>For token access, set the <code>Authorization</code> header to <code>Bearer &lt;your token&gt;</code> in your client's secure settings. Keep credentials out of URLs and chat.</li>{{end}}
-<li>Connect and check that your client can list the available tools.</li>
+<li>Connect and check that your client can list the available {{.Offers}}.</li>
 </ol>
 <h2>Cursor configuration</h2>
 <p>Use this entry in your client's <code>mcp.json</code> file. Keep any existing server entries.</p>

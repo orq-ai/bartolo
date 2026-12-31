@@ -25,8 +25,31 @@ func noopTool(name string) ToolDef {
 	}
 }
 
+// connectAs is the client a test session connects with, and the protocol version
+// it asks for.
+type connectAs struct {
+	client  *mcp.Client
+	version string
+}
+
+// connectClient connects over transport as the first of as, or else as a plain
+// client with the given name.
+func connectClient(t *testing.T, transport mcp.Transport, name string, as []connectAs) *mcp.ClientSession {
+	t.Helper()
+	who := connectAs{client: mcp.NewClient(&mcp.Implementation{Name: name, Version: "0"}, nil)}
+	if len(as) > 0 {
+		who = as[0]
+	}
+	cs, err := who.client.Connect(context.Background(), transport, &mcp.ClientSessionOptions{ProtocolVersion: who.version})
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
 // sessionWith connects a client to a server built from info.
-func sessionWith(t *testing.T, info serverInfo, defs []ToolDef) *mcp.ClientSession {
+func sessionWith(t *testing.T, info serverInfo, defs []ToolDef, as ...connectAs) *mcp.ClientSession {
 	t.Helper()
 	server, err := buildServer(info, defs)
 	if err != nil {
@@ -38,12 +61,7 @@ func sessionWith(t *testing.T, info serverInfo, defs []ToolDef) *mcp.ClientSessi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ss.Close() })
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(context.Background(), clientT, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-	return cs
+	return connectClient(t, clientT, "t", as)
 }
 
 // A request for a feature the server does not declare must fail: a reply
@@ -76,9 +94,18 @@ func TestUndeclaredFeaturesAreMethodNotFound(t *testing.T) {
 	// Methods only older protocol versions send, checked at the middleware.
 	next := func(context.Context, string, mcp.Request) (mcp.Result, error) { return nil, nil }
 	for _, method := range []string{"resources/subscribe", "resources/unsubscribe", "logging/setLevel"} {
-		_, err := rejectUndeclaredMethods(next)(ctx, method, nil)
+		_, err := rejectUndeclaredMethods(true)(next)(ctx, method, nil)
 		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
 			t.Errorf("%s: err = %v, want Method not found", method, err)
+		}
+	}
+	for toolsOnly, want := range map[bool]string{
+		true:  "resources/subscribe is not supported: this server offers tools only",
+		false: "resources/subscribe is not supported by this server",
+	} {
+		_, err := rejectUndeclaredMethods(toolsOnly)(next)(ctx, "resources/subscribe", nil)
+		if err == nil || err.Error() != want {
+			t.Errorf("tools only %t: err = %v, want %q", toolsOnly, err, want)
 		}
 	}
 }

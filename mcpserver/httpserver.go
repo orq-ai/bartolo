@@ -109,7 +109,7 @@ func transportHandler(ctx context.Context, info serverInfo, defs []ToolDef, opts
 	if err != nil {
 		return nil, err
 	}
-	opts.publish(info)
+	opts.publish(info, len(defs) > 0)
 	if route := opts.dual; route != nil {
 		route.primary = info.settings.endpoint()
 		route.override = info.settings.codeEndpoint
@@ -120,12 +120,12 @@ func transportHandler(ctx context.Context, info serverInfo, defs []ToolDef, opts
 		if err != nil {
 			return nil, err
 		}
-		opts.publish(code)
+		opts.publish(code, len(route.defs) > 0)
 	}
 	return buildHTTPHandler(ctx, server, opts)
 }
 
-func (opts *httpServeOptions) publish(info serverInfo) {
+func (opts *httpServeOptions) publish(info serverInfo, hasTools bool) {
 	if info.settings.serverCard != nil {
 		opts.routes = append(opts.routes, httpRoute{
 			pattern: "GET " + info.settings.endpoint() + "/server-card",
@@ -134,7 +134,7 @@ func (opts *httpServeOptions) publish(info serverInfo) {
 	}
 	if info.settings.setupPage {
 		// Browser setup has to run before custom auth middleware, including OAuth discovery.
-		opts.middleware = append([]func(http.Handler) http.Handler{setupPage(info, opts.authMode)}, opts.middleware...)
+		opts.middleware = append([]func(http.Handler) http.Handler{setupPage(info, opts.authMode, hasTools)}, opts.middleware...)
 	}
 }
 

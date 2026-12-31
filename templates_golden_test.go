@@ -171,6 +171,14 @@ paths:
         "204": {description: gone}
 `
 
+const goldenNoOperationsSpec = `
+openapi: 3.0.3
+info:
+  title: Golden API
+  version: "1"
+paths: {}
+`
+
 // TestGeneratedOutputMatchesGolden pins the full rendered output of every
 // command template. The substring assertions elsewhere only catch drift someone
 // thought to assert; this catches the rest. A dropped enum or a missing shell
@@ -199,6 +207,15 @@ func TestGeneratedOutputMatchesGolden(t *testing.T) {
 			NeedsFmt:   commandFileNeedsFmt(group.Operations),
 		})
 	}
+
+	api.TargetCLI, api.TargetMCP = true, true
+	renders["register.go"] = renderCommandTemplate("templates/generated_register.tmpl", api)
+	renders["mcp_tools.go"] = renderCommandTemplate("templates/generated_mcp.tmpl", buildMCPTemplateData(api))
+
+	skillsOnly := mustProcessAPI(t, "example", loadTestSpec(t, goldenNoOperationsSpec))
+	skillsOnly.TargetCLI, skillsOnly.TargetMCP = true, true
+	skillsOnly.MCPConfig = &MCPConfig{Skills: &MCPSkillsConfig{Dir: "skills"}}
+	renders["mcp_tools_skills.go"] = renderCommandTemplate("templates/generated_mcp.tmpl", buildMCPTemplateData(skillsOnly))
 
 	for name, rendered := range renders {
 		// Golden files hold what the generator actually writes, which is the

@@ -76,20 +76,13 @@ func bearerHTTPClient(token string) *http.Client {
 
 // connectMCP establishes an MCP client session against a Streamable HTTP
 // endpoint, optionally with a custom HTTP client (for auth headers).
-func connectMCP(t *testing.T, endpoint string, client *http.Client) *mcp.ClientSession {
+func connectMCP(t *testing.T, endpoint string, client *http.Client, as ...connectAs) *mcp.ClientSession {
 	t.Helper()
-	ctx := context.Background()
-	c := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
 	tr := &mcp.StreamableClientTransport{Endpoint: endpoint}
 	if client != nil {
 		tr.HTTPClient = client
 	}
-	cs, err := c.Connect(ctx, tr, nil)
-	if err != nil {
-		t.Fatalf("client.Connect: %v", err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-	return cs
+	return connectClient(t, tr, "test-client", as)
 }
 
 // assertEchoRoundTrip drives tools/list + tools/call over the session.

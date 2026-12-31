@@ -299,10 +299,40 @@ func writeSDKs(plans []*sdkgen.Plan, withCLI bool) error {
 	return sdkgen.WriteAll(plans)
 }
 
+// pathsOverlap reports whether one path is the other or below it.
 func pathsOverlap(a, b string) bool {
+	return isInside(a, b) || isInside(b, a)
+}
+
+// isInside reports whether path is dir or below it. Comparing the paths alone
+// would miss CLI/generated on a file system that ignores case, so existing
+// files are also compared by identity. Pass paths from physicalPath; neither
+// has to exist.
+func isInside(path, dir string) bool {
 	sep := string(filepath.Separator)
-	a, b = strings.TrimSuffix(a, sep)+sep, strings.TrimSuffix(b, sep)+sep
-	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+	if strings.HasPrefix(strings.TrimSuffix(path, sep)+sep, strings.TrimSuffix(dir, sep)+sep) {
+		return true
+	}
+	for {
+		if samePath(path, dir) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
+}
+
+// samePath reports whether two paths are equal or name one existing file.
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	aInfo, aErr := os.Stat(a)
+	bInfo, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo)
 }
 
 // The CLI owns its project root and replaces cli/generated as a unit.
@@ -315,20 +345,32 @@ func checkSDKOutput(dir string) error {
 	if err != nil {
 		return err
 	}
-	conflict := fmt.Errorf("output %q conflicts with the CLI project, use a separate SDK directory", dir)
-	if path == root {
-		return conflict
+	owned, err := ownedByCLI(path, root)
+	if err != nil {
+		return err
 	}
-	for _, owned := range []string{"cli", "cmd"} {
-		base, err := physicalPath(owned)
-		if err != nil {
-			return err
-		}
-		if path == base || strings.HasPrefix(path, base+string(filepath.Separator)) {
-			return conflict
-		}
+	if owned {
+		return fmt.Errorf("output %q conflicts with the CLI project, use a separate SDK directory", dir)
 	}
 	return nil
+}
+
+// ownedByCLI reports whether path is the project root, or in one of the
+// directories the CLI writes. Pass paths from physicalPath.
+func ownedByCLI(path, root string) (bool, error) {
+	if samePath(path, root) {
+		return true, nil
+	}
+	for _, name := range []string{"cli", "cmd"} {
+		base, err := physicalPath(filepath.Join(root, name))
+		if err != nil {
+			return false, err
+		}
+		if isInside(path, base) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Resolve existing ancestors too. A new output under a symlink to
