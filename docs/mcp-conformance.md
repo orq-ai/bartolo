@@ -56,8 +56,8 @@ extensions optional for every SDK tier.
 - **1699.** SSE polling is gone in `2026-07-28`, and the server is stateless.
 
 **❌ Not implemented (optional extensions).** Extensions are optional (SEP-1730). The server
-declares only `io.modelcontextprotocol/ui` (MCP Apps), and only when it has an
-app. Without one it declares no extensions.
+declares only `io.modelcontextprotocol/ui` (MCP Apps), and only on an endpoint
+that serves an app. Otherwise it declares no extensions.
 
 - **Tasks** (2663, previously 1686).
 - **Skills** (2640).
@@ -73,8 +73,8 @@ app. Without one it declares no extensions.
 `.bartolo.json` takes an optional `mcp` block; `bartolo generate` validates it
 with the checks the server runs at startup and renders it into the generated
 `mcpOptions()`. Every field is optional, except that an app needs `uri`, `name`
-and `html`. Only the names in `apps[].tools` wait for the server to check them,
-because a name can belong to a tool added in custom code.
+and `html`. Only the names in `apps[].tools` and `apps[].app_tools` wait for the
+server to check them, because a name can belong to a tool added in custom code.
 
 ```json
 {
@@ -112,7 +112,7 @@ because a name can belong to a tool added in custom code.
 | Key | SEP | Default | |
 | --- | --- | --- | --- |
 | `title`, `description`, `website_url`, `icons` | 973 | none | Server identity shown by clients. Icons are `https:` URLs or `data:image/` URIs. |
-| `list_ttl_seconds` | 2549 | `300` | How long clients may cache list and discover results (`server/discover`, `tools/list`, `resources/list`). `0` means always refetch. |
+| `list_ttl_seconds` | 2549 | `300` | How long clients may cache list and discover results (`server/discover`, `tools/list`, `resources/list`, `resources/read`). `0` means always refetch. |
 | `trace_context` | 414 | `true` | Propagate `traceparent`, `tracestate`, `baggage` to the API. |
 | `protocol_versions` | 2575 | all the SDK supports | Narrow the accepted versions, e.g. `["2026-07-28"]`. |
 | `server_card.name` | 2127 | | Reverse-DNS `namespace/name`. Requires `description` (1-100 characters). |
@@ -126,17 +126,25 @@ The server-level options also exist in code (`mcpserver.SetMetadata`, `SetListTT
 overridden from `cli/custom` through `mcpserver.Use`. `mcpserver.AddApp`
 appends additional apps with distinct URIs.
 
-Apps are listed in `resources/list` and served with the MIME type
-`text/html;profile=mcp-app`. The spec says a server should check the client's
-capabilities before it registers UI tools. A generated server applies this to
-app-only tools, those whose visibility leaves out the model: `tools/list` omits
-them for a client that declares its capabilities without the extension. A client
-whose capabilities the server cannot see, such as one using HTTP with a protocol
-version before 2026-07-28, gets every tool. Other linked tools keep `_meta.ui`
-for every client, because they return text content. A server with an app-only
-tool marks its `tools/list` result with `cacheScope` `private`. [Attach an MCP
-App](../website/src/docs/mcp.md#attach-an-mcp-app) describes visibility,
-discovery and code mode.
+Apps are served with the MIME type `text/html;profile=mcp-app`. A linked tool
+carries the app's URI as `_meta.ui.resourceUri` and, for hosts that read the
+older key, as `_meta["ui/resourceUri"]`.
+
+Each endpoint serves an app only when it lists one of the app's linked tools, or
+when the app links none. An app that is not served is not in `resources/list` and
+cannot be read.
+
+The spec says a server should check the client's capabilities before it
+registers UI tools. For a client that declares its capabilities without the
+extension, `tools/list` omits app-only tools, those whose visibility leaves out
+the model, and `resources/list` omits apps. Reading an app still works, and
+linked tools keep `_meta.ui` because they return text content. A client whose
+capabilities the server cannot see, such as one using HTTP with a protocol
+version before 2026-07-28, gets everything. Because these lists depend on the
+client, `tools/list` has `cacheScope` `private` on a server with an app-only
+tool, and so does `resources/list` on an endpoint that serves an app.
+[Attach an MCP App](../website/src/docs/mcp.md#attach-an-mcp-app) describes
+visibility, discovery and code mode.
 
 ## Routing parameters through headers: `x-bartolo-mcp-header`
 

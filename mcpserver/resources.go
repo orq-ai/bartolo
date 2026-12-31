@@ -16,14 +16,13 @@ type resourceDefinition struct {
 	metadata *mcp.Resource
 	handler  mcp.ResourceHandler
 	err      error
-	// isApp marks an MCP App; tools are the tool names it links.
-	isApp bool
-	tools []string
+	// app is the MCP App the resource serves, or nil.
+	app *App
 }
 
 func (r resourceDefinition) errorLabel() string {
 	kind := "resource"
-	if r.isApp {
+	if r.app != nil {
 		kind = "app"
 	}
 	return fmt.Sprintf("%s %q", kind, r.metadata.URI)

@@ -96,6 +96,7 @@ func fullMCPConfig() *MCPConfig {
 		Apps: []MCPAppConfig{{
 			URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.",
 			HTML: "apps/orders.html", content: appHTML, Tools: []string{"orders_list"},
+			AppTools:    []string{"orders_refresh"},
 			CSP:         &MCPAppCSPConfig{ConnectDomains: []string{"https://api.acme.example"}},
 			Permissions: []string{"clipboardWrite"}, PrefersBorder: boolPtr(false),
 		}, {
@@ -192,6 +193,7 @@ func TestMCPRuntimeAppSetsEveryField(t *testing.T) {
 	app := MCPAppConfig{
 		URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.",
 		HTML: "apps/orders.html", content: appHTML, Tools: []string{"orders_list"},
+		AppTools: []string{"orders_refresh"},
 		CSP: &MCPAppCSPConfig{
 			ConnectDomains: []string{"https://a.example"}, ResourceDomains: []string{"https://b.example"},
 			FrameDomains: []string{"https://c.example"}, BaseURIDomains: []string{"https://d.example"},
@@ -224,9 +226,9 @@ func TestMCPConfigRendersValidGo(t *testing.T) {
 		`mcpserver.PublishServerCard(mcpserver.ServerCard{Name: "example.acme/api", Endpoint: "/v2/mcp", PublicURL: "", Repository: "https://github.com/acme/mcp"})`,
 		`"time"`,
 		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.", HTML: ` + strconv.Quote(appHTML) +
-			`, Tools: []string{"orders_list"}, CSP: mcpserver.AppCSP{ConnectDomains: []string{"https://api.acme.example"}}, ` +
+			`, Tools: []string{"orders_list"}, AppOnlyTools: []string{"orders_refresh"}, File: "apps/orders.html", CSP: mcpserver.AppCSP{ConnectDomains: []string{"https://api.acme.example"}}, ` +
 			`Permissions: []mcpserver.Permission{"clipboardWrite"}, PrefersBorder: new(false)})`,
-		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/plain", Name: "plain", HTML: "<p>plain</p>"})`,
+		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/plain", Name: "plain", HTML: "<p>plain</p>", File: "apps/plain.html"})`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("generated source lacks %s", want)
@@ -243,7 +245,7 @@ func TestMCPConfigRendersValidGo(t *testing.T) {
 func TestMCPAppConfigJSONRoundTrip(t *testing.T) {
 	const entry = `{
 		"uri": "ui://acme/orders", "name": "orders", "title": "Orders", "description": "A table of orders.",
-		"html": "apps/orders.html", "tools": ["orders_list"],
+		"html": "apps/orders.html", "tools": ["orders_list"], "app_tools": ["orders_refresh"],
 		"csp": {"connect_domains": ["https://a.example"], "resource_domains": ["https://b.example"],
 			"frame_domains": ["https://c.example"], "base_uri_domains": ["https://d.example"]},
 		"permissions": ["camera", "microphone", "geolocation", "clipboardWrite"],
@@ -264,6 +266,7 @@ func TestMCPAppConfigJSONRoundTrip(t *testing.T) {
 
 	source := appOptionSource(app.runtimeApp())
 	for _, part := range []string{
+		`AppOnlyTools: []string{"orders_refresh"}, File: "apps/orders.html"`,
 		`ConnectDomains: []string{"https://a.example"}, ResourceDomains: []string{"https://b.example"}`,
 		`FrameDomains: []string{"https://c.example"}, BaseURIDomains: []string{"https://d.example"}`,
 		`Permissions: []mcpserver.Permission{"camera", "microphone", "geolocation", "clipboardWrite"}`,
@@ -281,6 +284,25 @@ func TestMCPAppConfigJSONRoundTrip(t *testing.T) {
 	app.PrefersBorder = nil
 	if s := appOptionSource(app.runtimeApp()); strings.Contains(s, `PrefersBorder`) {
 		t.Errorf("nil prefers_border should be omitted:\n%s", s)
+	}
+}
+
+// File is what --apps-dir joins to its directory, so only a path that stays
+// inside it is written.
+func TestMCPAppFile(t *testing.T) {
+	for html, want := range map[string]string{
+		"apps/orders.html":           "apps/orders.html",
+		"./apps//x/../orders.html":   "apps/orders.html",
+		"../apps/orders.html":        "",
+		"apps/../../orders.html":     "",
+		"/srv/acme/apps/orders.html": "",
+		"":                           "",
+	} {
+		app := (&MCPAppConfig{URI: "ui://acme/orders", Name: "orders", HTML: html, content: appHTML}).runtimeApp()
+		assert.Equal(t, want, app.File, "html %q", html)
+		if want == "" {
+			assert.NotContains(t, appOptionSource(app), "File:", "html %q", html)
+		}
 	}
 }
 

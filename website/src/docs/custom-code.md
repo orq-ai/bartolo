@@ -70,7 +70,9 @@ mcpserver.Use(
 
 `AddApp` adds to the apps in the config. Each app needs its own URI. `CSP`, `Permissions`, `Domain` and `PrefersBorder` match the [configuration fields](/docs/configuration/#mcp-apps). `Permissions` takes the constants `PermissionCamera`, `PermissionMicrophone`, `PermissionGeolocation` and `PermissionClipboardWrite`.
 
-To control who can use a tool, set `ToolDef.Visibility` with `PatchTool`. This marks `books_get` as a helper for the view to call. No app names it under `Tools`, so it has no view of its own.
+`AppOnlyTools` names the [app-only tools](/docs/mcp/#app-only-tools) of the view, like `app_tools` in the config. `File` is the path [`--apps-dir`](/docs/mcp/#develop-a-view) reads the view from, relative to that directory, such as `apps/books.html`. It must stay inside the directory. An app without `File` always uses `HTML`.
+
+You can also set `ToolDef.Visibility` with `PatchTool`. This marks `books_get` as app-only without naming it in an app.
 
 ```go
 mcpserver.Use(
@@ -80,7 +82,33 @@ mcpserver.Use(
 )
 ```
 
-`App.Tools` is how a tool is linked to a view, and a tool can be linked to one app only. Visibility is separate from the link and defaults to both `VisibleToModel` and `VisibleToApp`. See [Attach an MCP App](/docs/mcp/#attach-an-mcp-app) for what visibility does and does not protect.
+The server needs at least one app for an app-only tool. It also fails to start if a tool is named in `AppOnlyTools` while its `Visibility` includes `VisibleToModel`.
+
+`App.Tools` is how a tool is linked to a view, and a tool can be linked to one app only. Visibility is separate from the link and defaults to both `VisibleToModel` and `VisibleToApp`.
+
+### Send data only to the view
+
+Return a `mcpserver.ToolResult` to attach `_meta` to a result. `Value` is handled like a bare return value and `Meta` is sent as the result's `_meta`. The view receives both. MCP Apps keeps `_meta` out of the model's context, but the client receives it, so do not put secrets there. A `*mcpserver.ToolResult` works too. Error results carry no `Meta` from the handler. A wrapper added with `WrapAll` receives the `ToolResult` as the handler returned it, so a wrapper that inspects results must expect one.
+
+This example adds a timestamp to each `books_list` result. Add `context` and `time` to the imports.
+
+```go
+mcpserver.Use(
+    mcpserver.PatchTool("books_list", func(t *mcpserver.ToolDef) {
+        next := t.Handler
+        t.Handler = func(ctx context.Context, args map[string]any) (any, error) {
+            value, err := next(ctx, args)
+            if err != nil {
+                return nil, err
+            }
+            return mcpserver.ToolResult{
+                Value: value,
+                Meta:  map[string]any{"example.library/fetchedAt": time.Now().Format(time.RFC3339)},
+            }, nil
+        }
+    }),
+)
+```
 
 ## Extend SDKs
 

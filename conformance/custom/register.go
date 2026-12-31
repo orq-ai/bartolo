@@ -10,9 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/orq-ai/bartolo/mcpserver"
 	"github.com/spf13/cobra"
 )
+
+// aboutURI is a plain resource. The suite's client does not advertise MCP
+// Apps, so the fixture's app is not listed to it, and the caching scenario
+// needs one listed resource to check the hints on resources/read.
+const aboutURI = "fixture://about"
 
 // jsonSchema202012 is the conformance suite's SEP-1613 / SEP-2106 fixture: a
 // server must list it with every 2020-12 keyword intact.
@@ -42,6 +48,14 @@ const jsonSchema202012 = `{
 
 func Register(root *cobra.Command) {
 	_ = root
+	mcpserver.Use(mcpserver.AddResource(
+		&mcp.Resource{URI: aboutURI, Name: "about", MIMEType: "text/plain"},
+		func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{
+				{URI: aboutURI, MIMEType: "text/plain", Text: "A bartolo-generated MCP server for conformance testing."},
+			}}, nil
+		},
+	))
 	mcpserver.Use(mcpserver.AddTools(
 		mcpserver.ToolDef{
 			Name:        "test_simple_text",

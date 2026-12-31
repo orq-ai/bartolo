@@ -390,7 +390,10 @@ func (c *operationCatalog) invoke(ctx context.Context, op ToolDef, opArgs map[st
 	if err := validateArguments(op.Name, schema, opArgs); err != nil {
 		return nil, err
 	}
-	return op.Handler(ctx, opArgs)
+	out, err := op.Handler(ctx, opArgs)
+	// Apps are not reachable this way, so a ToolResult's metadata has no reader.
+	value, _ := splitResult(out)
+	return value, err
 }
 
 func (c *operationCatalog) lookup(args map[string]any) (ToolDef, error) {

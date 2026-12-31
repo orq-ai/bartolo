@@ -23,7 +23,7 @@ server:
 
   # Fixture prompts and static resources: the server declares both capabilities
   # but has none of the conformance suite's fixture prompts or static resources
-  # (only the MCP App ui:// resource).
+  # (only the MCP App ui:// resource and one plain resource of its own).
   - prompts-get-simple:prompts-get-simple
   - prompts-get-with-args:prompts-get-with-args
   - prompts-get-embedded-resource:prompts-get-embedded-resource

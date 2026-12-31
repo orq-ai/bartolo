@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -57,12 +58,16 @@ type MCPAppConfig struct {
 	Description string `json:"description,omitempty"`
 	// HTML is the path of the view's HTML file, relative to .bartolo.json. Its
 	// content is written into the generated code, so a change to the file needs
-	// another generate.
+	// another generate, unless the server runs with --apps-dir, which reads a
+	// path inside this directory from disk.
 	HTML string `json:"html"`
 	// Tools names the tools whose results the app renders, including tools from
 	// custom code. The server checks the names when it starts.
-	Tools []string         `json:"tools,omitempty"`
-	CSP   *MCPAppCSPConfig `json:"csp,omitempty"`
+	Tools []string `json:"tools,omitempty"`
+	// AppTools names the tools only the app's view may call. The server checks
+	// these names when it starts too.
+	AppTools []string         `json:"app_tools,omitempty"`
+	CSP      *MCPAppCSPConfig `json:"csp,omitempty"`
 	// Permissions are the browser features the view asks for, named by the
 	// values of the mcpserver.Permission constants.
 	Permissions   []string `json:"permissions,omitempty"`
@@ -138,7 +143,12 @@ func (c *MCPConfig) loadApps() error {
 func (a *MCPAppConfig) runtimeApp() mcpserver.App {
 	app := mcpserver.App{
 		URI: a.URI, Name: a.Name, Title: a.Title, Description: a.Description,
-		HTML: a.content, Tools: a.Tools, Domain: a.Domain, PrefersBorder: a.PrefersBorder,
+		HTML: a.content, Tools: a.Tools, AppOnlyTools: a.AppTools, Domain: a.Domain, PrefersBorder: a.PrefersBorder,
+	}
+	// --apps-dir only reads inside its directory. Slashes keep the generated
+	// code the same on every platform.
+	if path := filepath.Clean(a.HTML); a.HTML != "" && filepath.IsLocal(path) {
+		app.File = filepath.ToSlash(path)
 	}
 	if len(a.Permissions) > 0 {
 		app.Permissions = make([]mcpserver.Permission, len(a.Permissions))
@@ -276,6 +286,10 @@ func appOptionSource(app mcpserver.App) string {
 	if len(app.Tools) > 0 {
 		fields = append(fields, "Tools: "+goStrings(app.Tools))
 	}
+	if len(app.AppOnlyTools) > 0 {
+		fields = append(fields, "AppOnlyTools: "+goStrings(app.AppOnlyTools))
+	}
+	addString("File", app.File)
 	if csp := appCSPSource(app.CSP); csp != "" {
 		fields = append(fields, "CSP: "+csp)
 	}

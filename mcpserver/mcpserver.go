@@ -76,18 +76,19 @@ type ToolDef struct {
 	Handler ToolHandler
 
 	// Visibility says who may use the tool: VisibleToModel, VisibleToApp, or
-	// both. Empty leaves the host default, which is both. A tool without
-	// VisibleToModel requires at least one registered app, fails startup if
-	// dropped by KeepTools, is left out of DiscoverTools and code mode, is
-	// hidden from tools/list for clients known to lack MCP Apps support, and
-	// marks tools/list cacheScope "private".
+	// both. Empty leaves the host default, which is both. App.AppOnlyTools sets
+	// it to VisibleToApp. A tool without VisibleToModel requires at least one
+	// registered app, fails startup if KeepTools drops it while an app still
+	// needs it, is left out of DiscoverTools and code mode, is hidden from
+	// tools/list for clients known to lack MCP Apps support, and marks
+	// tools/list cacheScope "private".
 	Visibility []Visibility
 
 	// appURI is the URI of the app that names the tool in App.Tools.
 	appURI string
 	// hidden marks a generated tool KeepTools left out: not listed, and only
 	// reachable through DiscoverTools (or code mode when DiscoverTools is on).
-	// linkApps rejects a hidden app-only tool at startup.
+	// linkApps rejects a hidden app-only tool that an app still needs.
 	hidden bool
 	// Discovery calls preserve object results and wrap only unstructured
 	// values in structuredContent. Their text stays compatible with old clients.
@@ -98,6 +99,14 @@ type ToolDef struct {
 // JSON Schema validation. Wrappers registered via WrapAll / PatchTool wrap this
 // function, not the protocol handler.
 type ToolHandler func(ctx context.Context, args map[string]any) (any, error)
+
+// ToolResult lets a handler attach result metadata for the view. A handler may
+// return it, or a pointer to it, in place of the bare value. DiscoverTools and
+// code mode pass on Value only.
+type ToolResult struct {
+	Value any            // handled exactly like a bare return value
+	Meta  map[string]any // sent as the result's _meta; empty means none
+}
 
 // annotations builds the MCP tool annotations for this definition. The API
 // domain is closed by default (OpenWorld false); an operation can opt in with

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/orq-ai/bartolo/mcpserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -159,6 +160,15 @@ func Register(root *cobra.Command) {
 				return map[string]any{"hello": args["name"]}, nil
 			},
 		}),
+		mcpserver.AddTools(mcpserver.ToolDef{
+			Name:        "custom_refresh",
+			Description: "A helper for the app's view",
+			InputSchema: json.RawMessage(` + "`" + `{"type":"object"}` + "`" + `),
+			ReadOnly:    true,
+			Handler: func(ctx context.Context, args map[string]any) (any, error) {
+				return map[string]any{"refreshed": true}, nil
+			},
+		}),
 		mcpserver.PatchTool("echo_echo", func(t *mcpserver.ToolDef) {
 			t.Title = "Patched Echo"
 		}),
@@ -210,6 +220,7 @@ func TestMCPEndToEnd(t *testing.T) {
 	cfg["mcp"] = map[string]any{"code_mode": true, "apps": []any{map[string]any{
 		"uri": "ui://mcpe2e/ping", "name": "ping", "title": "Ping", "description": "Shows a ping.",
 		"html": "apps/ping.html", "tools": []string{"ping_ping", "custom_ping"},
+		"app_tools":   []string{"custom_refresh"},
 		"csp":         map[string]any{"connect_domains": []string{"https://api.acme.example"}},
 		"permissions": []string{"clipboardWrite"}, "prefers_border": true,
 	}}}
@@ -276,6 +287,8 @@ func TestMCPEndToEnd(t *testing.T) {
 			assert.Equal(t, uri, ui["resourceUri"], "%s should link to the app", name)
 		}
 		assert.NotContains(t, tools["echo_echo"].Meta, "ui", "an unlinked tool has no app")
+		// This session's client does not advertise MCP Apps.
+		assert.NotContains(t, tools, "custom_refresh", "an app-only tool is not offered to it")
 
 		res, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 		require.NoError(t, err, "read the app")
@@ -285,6 +298,48 @@ func TestMCPEndToEnd(t *testing.T) {
 		meta, err := json.Marshal(res.Contents[0].Meta["ui"])
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"csp":{"connectDomains":["https://api.acme.example"]},"permissions":{"clipboardWrite":{}},"prefersBorder":true}`, string(meta))
+
+		capabilities := &mcp.ClientCapabilities{}
+		capabilities.AddExtension(mcpserver.UIExtension, map[string]any{"mimeTypes": []string{mcpserver.AppMIMEType}})
+		appsClient := mcp.NewClient(&mcp.Implementation{Name: "e2e-apps", Version: "0"}, &mcp.ClientOptions{Capabilities: capabilities})
+		connect := func(args ...string) *mcp.ClientSession {
+			cmd := exec.Command(cliBin, append([]string{"mcp"}, args...)...)
+			cmd.Env = append(os.Environ(), "MCPE2E_API_KEY=test-token")
+			cs, err := appsClient.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+			require.NoError(t, err, "connect with %v", args)
+			t.Cleanup(func() { _ = cs.Close() })
+			return cs
+		}
+
+		appsSession := connect()
+		list, err := appsSession.ListTools(ctx, nil)
+		require.NoError(t, err)
+		listed := map[string]*mcp.Tool{}
+		for _, tool := range list.Tools {
+			listed[tool.Name] = tool
+		}
+		require.Contains(t, listed, "custom_refresh")
+		ui, _ := listed["custom_refresh"].Meta["ui"].(map[string]any)
+		assert.Equal(t, []any{"app"}, ui["visibility"])
+		require.Contains(t, listed, "ping_ping")
+		assert.Equal(t, uri, listed["ping_ping"].Meta["ui/resourceUri"], "older hosts read the flat key")
+
+		// The directory mirrors the html paths in .bartolo.json.
+		dir := t.TempDir()
+		file := filepath.Join(dir, "apps", "ping.html")
+		require.NoError(t, os.Mkdir(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte("<p>first</p>"), 0o600))
+		devSession := connect("--apps-dir", dir)
+		for _, html := range []string{"<p>first</p>", "<p>second</p>"} {
+			require.NoError(t, os.WriteFile(file, []byte(html), 0o600))
+			res, err := devSession.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+			require.NoError(t, err, "read the app from --apps-dir")
+			require.Len(t, res.Contents, 1)
+			assert.Equal(t, html, res.Contents[0].Text)
+		}
+		require.NoError(t, os.Remove(file))
+		_, err = devSession.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+		assert.ErrorContains(t, err, "ping.html", "a missing file must not fall back to the built-in HTML")
 	})
 
 	t.Run("ReadOnlyAnnotationOnGetOp", func(t *testing.T) {

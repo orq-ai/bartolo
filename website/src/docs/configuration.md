@@ -139,6 +139,7 @@ Each entry in `mcp.apps` describes one HTML view. `uri`, `name` and `html` are r
         "name": "books",
         "html": "apps/books.html",
         "tools": ["books_list"],
+        "app_tools": ["books_get"],
         "csp": { "resource_domains": ["https://covers.example"] },
         "permissions": ["clipboardWrite"],
         "prefers_border": true
@@ -153,8 +154,9 @@ Each entry in `mcp.apps` describes one HTML view. `uri`, `name` and `html` are r
 | `uri` | Resource URI. It must start with `ui://`, name a host or a path, like `ui://shelf/books`, and be unique. |
 | `name` | Resource name. |
 | `title`, `description` | Display name and summary of the view. |
-| `html` | Path to the HTML file, relative to the directory of `.bartolo.json`. The file must be UTF-8. A missing, empty or non-UTF-8 file stops generation. |
+| `html` | Path to the HTML file, relative to the directory of `.bartolo.json`. The file must be UTF-8. A missing, empty or non-UTF-8 file stops generation. The server can also [read it from disk](/docs/mcp/#develop-a-view) while you work on it. |
 | `tools` | Exact names of the tools whose results the view renders. A tool can link to only one app, which generation checks. A name with no tool stops the server and `mcp list`, not generation, because the name can belong to a tool added in Go. |
+| `app_tools` | Exact names of the [app-only tools](/docs/mcp/#app-only-tools), which the view can call and the model is not offered. Several apps can name the same tool. Names are checked like those under `tools`. |
 | `csp` | Origins the view needs. `connect_domains` covers network requests, `resource_domains` covers scripts, styles, images, fonts and media, `frame_domains` covers nested frames and `base_uri_domains` covers the document base URI. Each entry is one source, such as `https://api.acme.example`, without spaces, `;` or `,`. Wildcard subdomains such as `https://*.acme.example` are passed through as written. |
 | `permissions` | Browser features the view asks for. Use `camera`, `microphone`, `geolocation` or `clipboardWrite`, each at most once. |
 | `domain` | Dedicated sandbox origin to ask the host for. The format depends on the host. |

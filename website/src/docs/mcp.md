@@ -136,7 +136,7 @@ go build -o shelf ./cmd/shelf
 ./shelf mcp list
 ```
 
-The manifest shows `_meta.ui.resourceUri` on `books_list`. Generation copies the HTML into the Go code, so the binary does not need the file at runtime. Run `bartolo generate` again and rebuild after every change to the HTML.
+The manifest shows `_meta.ui.resourceUri` on `books_list`. Generation copies the HTML into the Go code, so the binary does not need the file at runtime. Run `bartolo generate` again and rebuild to ship a change to the HTML. While you work on a view, [read it from disk](#develop-a-view) instead.
 
 The host reads the view from the `ui://` resource and renders it in a sandboxed iframe. Your HTML handles the messages between the view and the host. This minimal `apps/books.html` shows the text of each tool result:
 
@@ -176,15 +176,64 @@ send({
 
 The view sends `ui/initialize` to start the handshake, which it completes with `ui/notifications/initialized`, and the host then delivers each result in a `ui/notifications/tool-result` message. See the [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) for the full protocol.
 
-Linked tools still return their normal content. Clients without MCP Apps support ignore the link and use that result.
+Linked tools still return their normal content, so a client that does not show views can use the result.
 
-The link is on the listed tool. In [code mode](#code-mode-for-large-apis), and for a tool that `KeepTools` leaves out, the tool is not listed, so the host never opens the view for it. The app resource is still served. A tool whose visibility leaves out the model is not searchable or callable through discovery or code mode. If `KeepTools` also leaves such a tool out, nothing can call it, so the server fails to start and `mcp list` fails too. Add the tool to `KeepTools`.
-
-A name under `tools` that matches no tool stops `./shelf mcp` and `./shelf mcp list` with an error that names the app and the missing tools. Generation cannot check it, because the name can belong to a tool you add in Go. Run `mcp list` in CI to catch a renamed operation.
+A name under `tools` or [`app_tools`](#app-only-tools) that matches no tool stops `./shelf mcp` and `./shelf mcp list` with an error that names the app and the missing tools. Generation cannot check it, because the name can belong to a tool you add in Go. Run `mcp list` in CI to catch a renamed operation.
 
 By default the host lets the view reach no external origins. List the origins it needs under `csp` and browser features under `permissions`. These are requests. The host enforces the content security policy and decides which permissions to grant. See the [app fields](/docs/configuration/#mcp-apps).
 
-To hide a tool from the model but let the view call it, [set its visibility in Go](/docs/custom-code/#add-an-mcp-app). Visibility is a request to hosts that support MCP Apps, not access control. A client that declares its capabilities without the MCP Apps extension does not get app-only tools in `tools/list`. A client whose capabilities the server cannot see, such as one using HTTP with a protocol version before 2026-07-28, still gets them. The server never refuses a tool call because of visibility, so an app-only tool must still be safe for the model to call.
+### App-only tools
+
+A view often needs helpers that the model has no use for, such as one that loads the next page of a table. List them under `app_tools`.
+
+```json
+{
+  "mcp": {
+    "apps": [
+      {
+        "uri": "ui://shelf/books",
+        "name": "books",
+        "html": "apps/books.html",
+        "tools": ["books_list"],
+        "app_tools": ["books_get"]
+      }
+    ]
+  }
+}
+```
+
+Each tool under `app_tools` is listed with visibility `app`, which asks the host to offer it to the view and keep it from the model. It is not searchable or callable through discovery or code mode. Several apps can name the same helper. To show a view for a helper's results too, also name it under the `tools` of one app.
+
+Visibility is a request to hosts that support MCP Apps, not access control. The server never refuses a tool call because of visibility, so an app-only tool must still be safe for the model to call.
+
+### When an app is served
+
+An app follows the tools under its `tools` key. An endpoint serves the app when it lists at least one of them, or when the app names none. An app that is not served is missing from `resources/list` and cannot be read. The endpoint declares the MCP Apps extension only when it serves an app.
+
+Hiding linked tools that the model may call, with `KeepTools` or the [filter flags](#limit-available-tools), is therefore not an error. Their view is hidden once none is left. [Code mode](#code-mode-for-large-apis) lists no linked tools, so its endpoint serves only apps that name no tools under `tools`.
+
+`KeepTools` can also leave out an app-only tool, which nothing can then call. The server and `mcp list` fail to start if a kept app needs that tool. An app is kept when it names no tools under `tools`, or `KeepTools` leaves at least one of them in. A kept app needs the app-only tools it names under `tools` or `app_tools`. A tool that is [made app-only in Go](/docs/custom-code/#add-an-mcp-app) and named by no app is needed by every kept app. Add the tool to `KeepTools` to fix the error. The filter flags can leave out an app-only tool without an error.
+
+### Clients without MCP Apps
+
+A client that declares its capabilities without MCP Apps support does not get app-only tools in `tools/list` or apps in `resources/list`. It can still read an app by its URI, and linked tools keep their `_meta.ui` link. A client whose capabilities the server cannot see, such as one using HTTP with a protocol version before 2026-07-28, gets everything.
+
+### Develop a view
+
+Start the server with `--apps-dir` to edit a view without generating or rebuilding. The flag works over stdio and HTTP. Point it at the directory that holds `.bartolo.json`.
+
+```sh
+./shelf mcp --apps-dir .
+```
+
+On every read of `ui://shelf/books`, the server now reads `apps/books.html` from that directory. In an MCP client configuration, use an absolute path, such as `"args": ["mcp", "--apps-dir", "/absolute/path/to/shelf-project"]`.
+
+- The server fails to start if the directory does not exist.
+- A missing, empty or non-UTF-8 file fails the read with an error that names the path. The server does not fall back to the built-in copy.
+- An app whose `html` path is absolute or leaves the project directory always uses the built-in copy.
+- Only the HTML is read again. Run `bartolo generate` and rebuild after changing `.bartolo.json`.
+
+A read served from `--apps-dir` is marked as not cacheable, so a client that follows the cache lifetime fetches the file again each time. If your host still shows an old copy, reconnect to the server.
 
 ## Run over HTTP
 

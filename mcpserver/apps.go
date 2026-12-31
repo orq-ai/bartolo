@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -13,8 +16,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// UIExtension is the identifier of the MCP Apps extension (SEP-1865). A server
-// with at least one app declares it under capabilities.extensions.
+// UIExtension is the identifier of the MCP Apps extension (SEP-1865). A view
+// that serves at least one app declares it under capabilities.extensions.
 const UIExtension = "io.modelcontextprotocol/ui"
 
 // AppMIMEType is the MIME type of an MCP App's HTML resource.
@@ -48,6 +51,10 @@ var appPermissions = []Permission{PermissionCamera, PermissionMicrophone, Permis
 // App is an MCP App (SEP-1865): an HTML view a host renders in a sandboxed
 // iframe next to the results of the tools linked to it. It is served as a
 // ui:// resource with MIME type AppMIMEType.
+//
+// An app follows its tools: an endpoint that lists tools serves it only when
+// Tools is empty or it lists at least one of them. Clients known to lack MCP
+// Apps support do not see it in resources/list, but can still read it.
 type App struct {
 	// URI identifies the app. It must use the ui:// scheme, e.g.
 	// "ui://acme/orders".
@@ -65,6 +72,15 @@ type App struct {
 	// tool can be linked to one app only. A name with no tool fails serve and
 	// list.
 	Tools []string
+	// AppOnlyTools names the tools only an app's view may call. Each is listed
+	// with visibility VisibleToApp, so the model is not offered it. A name with
+	// no tool fails serve and list, and so does a tool whose Visibility includes
+	// VisibleToModel. Several apps may name one tool.
+	AppOnlyTools []string
+	// File is the path of the HTML file, relative to the directory given with
+	// --apps-dir. With that flag the server reads the file on every read, so a
+	// view can be edited without a rebuild. Empty means HTML is always used.
+	File string
 	// CSP lists the origins the view may reach. An empty AppCSP keeps the
 	// host's default, which allows none.
 	CSP AppCSP
@@ -101,6 +117,7 @@ func AddApp(app App) Option {
 func (a App) clone() App {
 	out := a
 	out.Tools = slices.Clone(a.Tools)
+	out.AppOnlyTools = slices.Clone(a.AppOnlyTools)
 	out.Permissions = slices.Clone(a.Permissions)
 	out.CSP = AppCSP{
 		ConnectDomains:  slices.Clone(a.CSP.ConnectDomains),
@@ -133,19 +150,52 @@ func (a App) resource() resourceDefinition {
 			MIMEType:    AppMIMEType,
 			Meta:        cloned.meta(),
 		},
-		handler: func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-			item := &mcp.ResourceContents{
-				URI:      cloned.URI,
-				MIMEType: AppMIMEType,
-				Text:     cloned.HTML,
-				Meta:     cloned.meta(),
-			}
-			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{item}}, nil
-		},
-		err:   err,
-		isApp: true,
-		tools: cloned.Tools,
+		handler: cloned.handler(""),
+		err:     err,
+		app:     &cloned,
 	}
+}
+
+// handler serves the app's HTML. With a directory (--apps-dir), an app that has
+// a File is read from there on every request.
+func (a App) handler(dir string) mcp.ResourceHandler {
+	return func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		html := a.HTML
+		if dir != "" && a.File != "" {
+			var err error
+			if html, err = readView(dir, a.File); err != nil {
+				return nil, fmt.Errorf("app %q: %w", a.URI, err)
+			}
+		}
+		item := &mcp.ResourceContents{
+			URI:      a.URI,
+			MIMEType: AppMIMEType,
+			Text:     html,
+			Meta:     a.meta(),
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{item}}, nil
+	}
+}
+
+// readView reads a view's HTML from disk, held to the same rules as App.HTML.
+// Its errors name the file relative to dir: a client reads them, and has no
+// business knowing where the server keeps its files.
+func readView(dir, file string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, file))
+	var pathErr *fs.PathError
+	switch {
+	case errors.As(err, &pathErr):
+		err = pathErr.Err
+	case err != nil:
+	case strings.TrimSpace(string(data)) == "":
+		err = errors.New("no HTML")
+	case !utf8.Valid(data):
+		err = errors.New("the HTML is not valid UTF-8")
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", file, err)
+	}
+	return string(data), nil
 }
 
 // validate checks what is specific to apps; validateResources checks the rest.
@@ -161,7 +211,10 @@ func (a App) validate() error {
 	if !utf8.ValidString(a.HTML) {
 		return errors.New("the HTML is not valid UTF-8")
 	}
-	for _, name := range a.Tools {
+	if a.File != "" && !filepath.IsLocal(a.File) {
+		return fmt.Errorf("file %q must be a relative path that stays inside the --apps-dir directory", a.File)
+	}
+	for _, name := range slices.Concat(a.Tools, a.AppOnlyTools) {
 		if !validToolName.MatchString(name) {
 			return fmt.Errorf("tool %q: name must match %s", name, validToolName)
 		}
@@ -201,7 +254,10 @@ func namesView(u *url.URL) bool {
 func validateAppTools(resources []resourceDefinition) error {
 	linked := map[string]string{} // tool name to the URI of the app naming it
 	for _, resource := range resources {
-		for _, name := range resource.tools {
+		if resource.app == nil {
+			continue
+		}
+		for _, name := range resource.app.Tools {
 			uri := resource.metadata.URI
 			if current := linked[name]; current != "" && current != uri {
 				return fmt.Errorf("app %q: tool %q is already linked to app %q", uri, name, current)
@@ -213,39 +269,92 @@ func validateAppTools(resources []resourceDefinition) error {
 }
 
 func hasApp(resources []resourceDefinition) bool {
-	return slices.ContainsFunc(resources, func(r resourceDefinition) bool { return r.isApp })
+	return slices.ContainsFunc(resources, func(r resourceDefinition) bool { return r.app != nil })
+}
+
+// servedResources leaves out the apps a view has no use for: those that name
+// tools of which the view lists none.
+func servedResources(resources []resourceDefinition, defs []ToolDef) []resourceDefinition {
+	return slices.DeleteFunc(slices.Clone(resources), func(r resourceDefinition) bool {
+		return r.app != nil && len(r.app.Tools) > 0 &&
+			!slices.ContainsFunc(defs, func(d ToolDef) bool { return d.appURI == r.app.URI })
+	})
 }
 
 func spaceOrControl(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
 
-// linkApps points each tool an app names at that app, then checks every tool's
-// visibility and that someone can still call it. validateResources has already
-// rejected a tool that two apps name.
+// linkApps points each tool an app names at that app, makes the tools in
+// AppOnlyTools app-only, then checks every tool's visibility and that someone
+// can still call it. validateResources has already rejected a tool that two
+// apps link.
 func linkApps(defs []ToolDef, resources []resourceDefinition) ([]ToolDef, error) {
-	for _, resource := range resources {
-		if missing := missingTools(defs, resource.tools); len(missing) > 0 {
-			return nil, fmt.Errorf("app %q: no tool named %s", resource.metadata.URI, strings.Join(missing, ", "))
-		}
-		for _, name := range resource.tools {
-			defs[indexTool(defs, name)].appURI = resource.metadata.URI
-		}
-	}
-	appsExist := hasApp(resources)
 	for i, d := range defs {
 		if err := checkValues("visibility", d.Visibility, []Visibility{VisibleToModel, VisibleToApp}); err != nil {
 			return nil, fmt.Errorf("tool %q: %w", d.Name, err)
 		}
 		defs[i].Visibility = slices.Clone(d.Visibility)
-		if !d.modelMayUse() {
-			if !appsExist {
-				return nil, fmt.Errorf("tool %q is app-only, but the server has no apps", d.Name)
+	}
+	for _, resource := range resources {
+		app := resource.app
+		if app == nil {
+			continue
+		}
+		if missing := missingTools(defs, slices.Concat(app.Tools, app.AppOnlyTools)); len(missing) > 0 {
+			return nil, fmt.Errorf("app %q: no tool named %s", app.URI, strings.Join(missing, ", "))
+		}
+		for _, name := range app.Tools {
+			defs[indexTool(defs, name)].appURI = app.URI
+		}
+		for _, name := range app.AppOnlyTools {
+			i := indexTool(defs, name)
+			if slices.Contains(defs[i].Visibility, VisibleToModel) {
+				return nil, fmt.Errorf("app %q: tool %q is in AppOnlyTools, but its Visibility includes %q", app.URI, name, VisibleToModel)
 			}
-			if d.hidden {
-				return nil, fmt.Errorf("tool %q is app-only and removed by KeepTools, so it can never be called", d.Name)
+			defs[i].Visibility = []Visibility{VisibleToApp}
+		}
+	}
+	if err := checkAppOnlyTools(defs, resources); err != nil {
+		return nil, err
+	}
+	return defs, nil
+}
+
+// checkAppOnlyTools rejects an app-only tool that no app could ever call: the
+// server has no apps, or KeepTools hid the tool from an app that is kept.
+func checkAppOnlyTools(defs []ToolDef, resources []resourceDefinition) error {
+	// An app is kept unless KeepTools hid every tool it links.
+	var kept []*App
+	for _, resource := range resources {
+		app := resource.app
+		if app == nil {
+			continue
+		}
+		if len(app.Tools) == 0 || slices.ContainsFunc(app.Tools, func(name string) bool { return !defs[indexTool(defs, name)].hidden }) {
+			kept = append(kept, app)
+		}
+	}
+	for _, d := range defs {
+		if d.modelMayUse() {
+			continue
+		}
+		if !hasApp(resources) {
+			return fmt.Errorf("tool %q is app-only, but the server has no apps", d.Name)
+		}
+		if !d.hidden {
+			continue
+		}
+		names := func(app *App) bool {
+			return slices.Contains(app.AppOnlyTools, d.Name) || slices.Contains(app.Tools, d.Name)
+		}
+		// A tool no app names may be called by any of them.
+		named := slices.ContainsFunc(resources, func(r resourceDefinition) bool { return r.app != nil && names(r.app) })
+		for _, app := range kept {
+			if !named || names(app) {
+				return fmt.Errorf("tool %q is app-only and removed by KeepTools, but app %q still needs it", d.Name, app.URI)
 			}
 		}
 	}
-	return defs, nil
+	return nil
 }
 
 // checkValues rejects a value that is unknown or listed twice.
@@ -282,31 +391,42 @@ func appOnlyTools(defs []ToolDef) map[string]bool {
 	return names
 }
 
-// hideAppOnlyTools leaves the named tools out of tools/list for a client that
-// does not support MCP Apps. Calls to them are still served.
-func hideAppOnlyTools(names map[string]bool) mcp.Middleware {
+// hideFromNonApps leaves the named app-only tools out of tools/list, and the
+// apps with the named URIs out of resources/list, for a client that does not
+// support MCP Apps. Calls and reads are still served.
+func hideFromNonApps(tools, apps map[string]bool) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			result, err := next(ctx, method, req)
-			list, ok := result.(*mcp.ListToolsResult)
-			if err != nil || !ok || !lacksApps(req) {
+			if err != nil {
 				return result, err
 			}
-			list.Tools = slices.DeleteFunc(list.Tools, func(t *mcp.Tool) bool { return names[t.Name] })
-			return list, nil
+			switch list := result.(type) {
+			case *mcp.ListToolsResult:
+				if lacksApps(req) {
+					list.Tools = slices.DeleteFunc(list.Tools, func(t *mcp.Tool) bool { return tools[t.Name] })
+				}
+			case *mcp.ListResourcesResult:
+				if lacksApps(req) {
+					list.Resources = slices.DeleteFunc(list.Resources, func(r *mcp.Resource) bool { return apps[r.URI] })
+				}
+			}
+			return result, nil
 		}
 	}
 }
 
 // lacksApps reports whether the client is known not to support MCP Apps.
 func lacksApps(req mcp.Request) bool {
-	list, ok := req.(*mcp.ListToolsRequest)
+	server, ok := req.(interface {
+		ClientCapabilities() *mcp.ClientCapabilities
+	})
 	if !ok {
 		return false
 	}
 	// Nil means unknown, not unsupported: stateless HTTP before 2026-07-28
 	// loses the capabilities a client sent in initialize.
-	capabilities := list.ClientCapabilities()
+	capabilities := server.ClientCapabilities()
 	if capabilities == nil {
 		return false
 	}
@@ -346,7 +466,12 @@ func (d ToolDef) meta() mcp.Meta {
 	if len(ui) == 0 {
 		return nil
 	}
-	return mcp.Meta{"ui": ui}
+	meta := mcp.Meta{"ui": ui}
+	if d.appURI != "" {
+		// Older hosts read the flat key, which the official SDKs still send.
+		meta["ui/resourceUri"] = d.appURI
+	}
+	return meta
 }
 
 // meta is the resource's _meta, or nil when the app leaves every choice to the

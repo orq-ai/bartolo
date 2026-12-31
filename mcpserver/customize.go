@@ -60,9 +60,11 @@ func AddTools(tools ...ToolDef) Option {
 // dropped, or with DiscoverTools stay reachable through its meta-tools. Tools
 // from AddTools are always listed. A name with no generated tool fails
 // serve/list, so an operation renamed in the API surfaces as an error rather
-// than as a tool that silently disappeared. Leaving out an app-only tool (see
-// ToolDef.Visibility) also fails, because nothing could call it. Successive
-// calls add to the list.
+// than as a tool that silently disappeared. An app (AddApp) whose linked tools
+// are all left out goes with them. Leaving out an app-only tool (see
+// ToolDef.Visibility) that a remaining app needs fails, because the app could
+// not call it: an app needs the tools in its AppOnlyTools, and every app needs
+// an app-only tool that none names. Successive calls add to the list.
 func KeepTools(names ...string) Option {
 	return func(c *config) {
 		c.keep = append(c.keep, names...)
