@@ -1,59 +1,83 @@
 # AGENTS.md
 
-Guidance for coding agents working in this repository. `CLAUDE.md` is a symlink to this file.
-
-Bartolo is a Go code generator: one OpenAPI schema in, a Go CLI, an MCP server, 13 SDK targets, a Terraform/OpenTofu provider and a Kubernetes operator out. This repository holds both the generator and the runtime libraries the generated Go code imports.
+Bartolo is a Go code generator: one OpenAPI schema in; a Go CLI, an MCP server, SDKs, a Terraform/OpenTofu provider and a Kubernetes operator out. This repository holds both the generator and the runtime libraries that generated Go code compiles against.
 
 ## Commands
 
 ```sh
-make verify                                # smoke + go test ./... + test-sdk; what CI's verify job runs
-make test TEST_ARGS='-run TestName'        # full Go suite with extra go test flags
-go test -run '^TestName$' .                # one generator test (root package)
-go test -run '^TestName$' ./cli            # one runtime-library test
-go test -run TestGeneratedOutputMatchesGolden . -update # rewrite testdata/golden after a template change
-go vet ./...                               # the lint CI runs; there is no golangci config
-make smoke                                 # build bartolo, init + generate + sync a throwaway CLI, build and run it
-make conformance                           # official MCP conformance suite against a generated server
+make verify                          # smoke + go test ./... + test-sdk
+make test                            # go test ./...; pass flags with TEST_ARGS='-race'
+go test -run '^TestName$' .          # one generator test (root package)
+go test -run '^TestName$' ./cli      # one runtime-library test
+go test . -update                    # rewrite testdata/golden (the three CLI command templates); review the diff
+go test ./internal/sdkgen -update    # rewrite the Go SDK golden files; review the diff
+go test ./internal/sdkmodel -update  # rewrite the golden SDK model; review the diff
+go vet ./...                         # the only lint
+make conformance                     # needs Node (npx) and python3
 ```
 
-Slow suites are behind the `integration` build tag and run only through their Makefile targets (`test-sdk`, `test-sdk-packages`, `test-sdk-rust-ruby`, `test-sdk-consumers`, `test-sdk-compatibility`, `test-terraform`, `test-operator`). Toolchains and what each covers: "Local Development" in `README.md`. Run the one that matches the target you changed; `make verify` covers only Go.
+`go test` exits green when it runs nothing: a mistyped `-run` name, or a test tagged `integration` run without the tag, prints `ok ... [no tests to run]`. Read the output for that line.
 
-The website is a separate Astro project: `cd website && npm ci && npm run check && npm run build`.
+`make verify` is one of several CI jobs. Run the target for what you changed as well:
+
+| Changed | Run |
+| --- | --- |
+| `internal/gosdk`, `internal/sdkmodel`, `internal/sdkgen` | `make test-sdk` |
+| TypeScript or Python rendering, `internal/sdkcompat` | `make test-sdk-packages test-sdk-compatibility test-sdk-preview` (needs network) |
+| Rust or Ruby rendering | `make test-sdk-rust-ruby` |
+| Another SDK language | `make test-sdk-consumers SDK_LANGUAGES=<language>` |
+| `internal/infra` | `make test-terraform`, `make test-operator` |
+| `mcpserver/`, `templates/generated_mcp.tmpl` | `make conformance` |
+| `website/` | `cd website && npm ci && npm run check && npm run build && npm run deploy:check` (Node 24) |
+
+Toolchains for each: "Local Development" in `README.md`.
+
+`make smoke` works in `.tmp-smoke/` and `.bartolo-test-bin` at the repository root. Both are untracked and not ignored; delete them after an interrupted run.
 
 ## Architecture
 
-**Generator (root `package main`).** `main.go` defines the `bartolo` commands (`init`, `generate`, `sync`, plus `sdk`, `terraform` and `operator` subcommands) and the CLI/MCP pipeline: `internal/spec` loads the document, `ProcessAPI` builds the intermediate representation (`OpenAPI`, `CommandGroup`, `Operation`, `Param`, `BodyField`, `Waiter`), and the embedded `templates/*.tmpl` render it into the user's project. Supporting root files: `extensions.go` (the `x-bartolo-*` namespace and its legacy `x-cli-*` / `x-mcp-*` aliases), `selection.go` (`commands` include/exclude in `.bartolo.json`), `mcpschema.go` and `mcpconfig.go` (MCP tool schemas), `sdk.go` and `infra.go` (hand-off to the other pipelines).
+**Generator (root `package main`).** `main.go` defines the `bartolo` commands (`init`, `generate`, `sync`, plus `sdk`, `terraform` and `operator` subcommands) and the CLI/MCP pipeline: `internal/spec` loads the document, `ProcessAPI` builds the intermediate representation, and the embedded `templates/*.tmpl` render it into the user's project. Supporting root files: `extensions.go` (the `x-bartolo-*` namespace and its legacy `x-cli-*` / `x-mcp-*` aliases), `selection.go` (`commands` include/exclude in `.bartolo.json`), `mcpschema.go` (MCP tool input schemas), `mcpconfig.go` (the `mcp` block of `.bartolo.json`), `sdk.go` and `infra.go` (hand-off to the other pipelines).
 
-**Runtime libraries.** `cli/`, `mcpserver/` (and `mcpserver/codemode`), `apikey/`, `oauth/` and `shorthand/` are imported by every generated CLI and MCP server at run time. Their exported API is public: a change here reaches already-generated projects on their next dependency bump, with no regeneration. Keep it backward compatible. Generated commands are thin: flag parsing, output formatting (`-o`, `--jmespath`, tables), auth profiles, HTTP and streaming all live in `cli/`.
+**Runtime libraries.** Generated Go code compiles against `cli/` always, and against `mcpserver/`, `mcpserver/codemode`, `apikey/` and `oauth/` when the project uses them; `shorthand/` comes in through `cli/` and also ships as the `j` binary (`j/`). Generated commands are thin: flag parsing, output formatting, auth profiles, HTTP and streaming live in `cli/`.
+
+The exported API of these packages is public. Generated projects pick up a newer version on a dependency bump, without regenerating. A change to an exported identifier is done when code generated by the previous release still compiles and behaves the same against it: add identifiers, fields and options; leave existing names, signatures and defaults as they are. When a break is intended, mark the PR title with `!` and document the migration in the same PR.
 
 **SDK pipeline (`internal/`).** `sdkmodel` turns the OpenAPI document into a language-neutral model; `sdkgen` resolves config and dispatches per language; `gosdk` renders Go; `sdkclient` renders the other languages; `sdkcompat` preserves the public names of the published orq.ai TypeScript and Python SDKs across the migration from Speakeasy. SDK output is self-contained: each renderer embeds its own runtime files and the result does not import this repository.
 
 **Infrastructure pipeline.** `internal/infra` builds resource contracts from explicit operation-to-lifecycle mappings and renders the Terraform provider and the operator from its own embedded templates.
 
-**Project config.** Each generated project carries a `.bartolo.json`; a target is enabled by the presence of its block (`cli`, `mcp`, `sdk`, `terraform`, `operator`). `sync` regenerates from that file.
+**Project config.** Each generated project carries a `.bartolo.json`. A target is on when its block is present (`cli`, `mcp`, `sdk`, `terraform`, `operator`); with no block the project gets `cli` and `mcp`, and a legacy `targets` array overrides the blocks. `sync` refreshes the scaffold and regenerates from the saved `last_spec_path`.
 
-**Fixtures.** `example-cli/` is the sample project `make smoke` generates from. `testdata/golden/` pins rendered template output, `testdata/orq/` is the checked-in orq.ai schema, `conformance/` holds the MCP conformance fixture and its expected failures, `sdk-tests/` holds the TypeScript and Python consumer and compatibility harness.
+**Fixtures.** `example-cli/openapi.yaml` is the schema `make smoke` generates from. The Go files beside it are a hand-maintained legacy program that `main_test.go` builds; when a `cli/` change breaks them, edit them by hand despite the "DO NOT EDIT" header. `testdata/orq/` is the checked-in orq.ai schema, `conformance/` holds the MCP conformance fixture and its expected failures, `sdk-tests/` holds the TypeScript and Python consumer and compatibility harness.
 
 ## Docs ship with the code
 
-Every code change updates the docs in the same PR. A PR is complete when every doc that describes the changed behaviour matches the new behaviour.
+Docs ship in the same PR as the code. A PR is complete when every doc that describes the changed behaviour matches the new behaviour:
 
-- **New feature**: write new docs for it. Add a guide or section where a user would look for it, and link it from the pages that list features (README, `website/src/docs/overview.md`, the relevant target guide).
-- **Changed behaviour** (flag, config key, extension, default, output, generated API): update every place that describes the old behaviour. Search the doc locations below for the flag, key or command name to find them all.
-- **No user-visible change** (refactor, test, CI): say "no doc change needed" in the PR description.
+- **New feature**: new docs, in the place a user would look, linked from `README.md` and the target's guide under `website/src/docs/`.
+- **Changed behaviour** (flag, config key, extension, default, output, generated API, exported runtime API): every hit of `grep -rn '<flag, key or command>' README.md docs website/src templates cli mcpserver` is updated or confirmed still correct.
+- **Nothing user-visible changed** (refactor, test, CI): the PR description says "no doc change needed".
 
 | Location | Holds |
 | --- | --- |
-| `README.md` | Feature overview, quickstart, targets, schema shaping, customization |
-| `website/src/docs/` | Public guides on withbartolo.dev, one per target or topic. Authoring rules: `website/README.md` |
-| `docs/` | SDK design, implementation details, extended examples |
-| `--help` text and `templates/readme.tmpl` | What users of a generated CLI read |
+| `README.md` | The GitHub front page |
+| `website/src/docs/`, `website/src/pages/index.astro`, `website/public/` | withbartolo.dev guides, landing-page examples and their fixtures. Authoring rules: `website/README.md` |
+| `docs/*.md` | Reference per target. Leave `docs/superpowers/plans/` and `docs/mcp-generation-plan.md` as written: they are dated plans |
+| Go doc comments in the runtime libraries | The public API reference |
+| Command `Short`/`Long` strings in `main.go`, `cli/`, `mcpserver/` and `templates/`; `templates/readme.tmpl`; `templates/examples_readme.tmpl` | What users of `bartolo` and of a generated CLI read |
 
 Take examples from real generator output: run the command and paste what it prints.
 
-`CHANGELOG.md` is frozen. Release notes come from the PR title, so describe the change there.
+Merging does not publish the website; deployment is manual (`website/README.md`).
 
-## Releases and PR titles
+## PR titles and releases
 
-Releases are automatic on every green `main`. Merges are squashed, so the PR title is the release input: it must be a conventional commit, CI rejects anything else, and `feat:` / `fix:` matched anywhere in the title cut a release. Read "Releasing" in `README.md` before choosing the type.
+Merges are squashed and the PR title is the release input. The release tag is the version; there is no version constant to bump. Release notes are generated from PR titles; `CHANGELOG.md` is frozen. Pick the type by effect:
+
+- `feat:` cuts a minor, `fix:` a patch, `chore(deps):` / `build(deps):` a patch. A breaking change takes `!` (a minor while the project is 0.x).
+- `docs:`, `chore:`, `ci:`, `refactor:`, `test:`, `style:`, `build:` release nothing.
+- Title performance work and reverts as `fix:`. `perf:` and a bare `revert:` fail the release run.
+- `feat:` and `fix:` are matched anywhere in the title, so quote another commit's subject without its type.
+- On a one-commit PR the commit subject must equal the PR title; amend the commit when you change the title.
+
+Details: "Releasing" in `README.md`.
