@@ -101,7 +101,7 @@ because a name can belong to a tool added in custom code.
         "html": "apps/orders.html",
         "tools": ["orders_list"],
         "csp": { "connect_domains": ["https://api.acme.example"] },
-        "permissions": ["clipboard_write"],
+        "permissions": ["clipboardWrite"],
         "prefers_border": true
       }
     ]

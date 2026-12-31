@@ -100,7 +100,7 @@ func fullMCPConfig() *MCPConfig {
 			URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.",
 			HTML: "apps/orders.html", content: appHTML, Tools: []string{"orders_list"},
 			CSP:         &MCPAppCSPConfig{ConnectDomains: []string{"https://api.acme.example"}},
-			Permissions: []string{"clipboard_write"}, PrefersBorder: boolPtr(false),
+			Permissions: []string{"clipboardWrite"}, PrefersBorder: boolPtr(false),
 		}, {
 			URI: "ui://acme/plain", Name: "plain", HTML: "apps/plain.html", content: "<p>plain</p>",
 		}},
@@ -199,7 +199,7 @@ func TestMCPRuntimeAppSetsEveryField(t *testing.T) {
 			ConnectDomains: []string{"https://a.example"}, ResourceDomains: []string{"https://b.example"},
 			FrameDomains: []string{"https://c.example"}, BaseURIDomains: []string{"https://d.example"},
 		},
-		Permissions: []string{"camera", "microphone", "geolocation", "clipboard_write"},
+		Permissions: []string{"camera", "microphone", "geolocation", "clipboardWrite"},
 		Domain:      "orders.example", PrefersBorder: boolPtr(false),
 	}
 	assertNoZero(t, reflect.ValueOf(app.runtimeApp()), "App")
@@ -228,7 +228,7 @@ func TestMCPConfigRendersValidGo(t *testing.T) {
 		`"time"`,
 		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/orders", Name: "orders", Title: "Orders", Description: "A table of orders.", HTML: ` + strconv.Quote(appHTML) +
 			`, Tools: []string{"orders_list"}, CSP: &mcpserver.AppCSP{ConnectDomains: []string{"https://api.acme.example"}}, ` +
-			`Permissions: mcpserver.AppPermissions{ClipboardWrite: true}, PrefersBorder: new(false)})`,
+			`Permissions: []string{"clipboardWrite"}, PrefersBorder: new(false)})`,
 		`mcpserver.AddApp(mcpserver.App{URI: "ui://acme/plain", Name: "plain", HTML: "<p>plain</p>"})`,
 	} {
 		if !strings.Contains(src, want) {
@@ -312,7 +312,7 @@ func TestMCPAppConfigJSONRoundTrip(t *testing.T) {
 		"html": "apps/orders.html", "tools": ["orders_list"],
 		"csp": {"connect_domains": ["https://a.example"], "resource_domains": ["https://b.example"],
 			"frame_domains": ["https://c.example"], "base_uri_domains": ["https://d.example"]},
-		"permissions": ["camera", "microphone", "geolocation", "clipboard_write"],
+		"permissions": ["camera", "microphone", "geolocation", "clipboardWrite"],
 		"domain": "orders.example", "prefers_border": false
 	}`
 	var app MCPAppConfig
@@ -332,7 +332,7 @@ func TestMCPAppConfigJSONRoundTrip(t *testing.T) {
 	for _, part := range []string{
 		`ConnectDomains: []string{"https://a.example"}, ResourceDomains: []string{"https://b.example"}`,
 		`FrameDomains: []string{"https://c.example"}, BaseURIDomains: []string{"https://d.example"}`,
-		`Camera: true, Microphone: true, Geolocation: true, ClipboardWrite: true`,
+		`Permissions: []string{"camera", "microphone", "geolocation", "clipboardWrite"}`,
 		`Domain: "orders.example"`,
 	} {
 		if !strings.Contains(source, part) {
@@ -394,24 +394,18 @@ func TestMCPAppSyncWithoutSpec(t *testing.T) {
 	}
 }
 
-// Each permission in the config sets its own field and no other.
-func TestMCPAppPermissions(t *testing.T) {
-	want := map[string]mcpserver.AppPermissions{
-		"camera":          {Camera: true},
-		"microphone":      {Microphone: true},
-		"geolocation":     {Geolocation: true},
-		"clipboard_write": {ClipboardWrite: true},
+// The runtime refuses a permission the spec does not name, and generate reports
+// it before writing anything.
+func TestMCPAppUnknownPermissionFailsGenerate(t *testing.T) {
+	writeFiles(t, map[string]string{"apps/orders.html": appHTML, "openapi.yaml": headerSpec("{type: string}")})
+	err := generateProject("openapi.yaml", &ProjectConfig{AppName: "acme", MCP: &MCPConfig{
+		Apps: []MCPAppConfig{{URI: "ui://acme/orders", Name: "orders", HTML: "apps/orders.html", Permissions: []string{"usb"}}},
+	}}, false)
+	want := `.bartolo.json mcp: app "ui://acme/orders": unknown permission "usb", want camera, microphone, geolocation, clipboardWrite`
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %s", err, want)
 	}
-	for _, permission := range mcpAppPermissions {
-		app := MCPAppConfig{Permissions: []string{permission.name}}
-		if got := app.runtimeApp().Permissions; got != want[permission.name] {
-			t.Errorf("%s: permissions = %+v, want %+v", permission.name, got, want[permission.name])
-		}
-	}
-
-	c := &MCPConfig{Apps: []MCPAppConfig{{URI: "ui://acme/orders", Permissions: []string{"usb"}}}}
-	err := c.check()
-	if list := "camera, microphone, geolocation, clipboard_write"; err == nil || !strings.Contains(err.Error(), list) {
-		t.Errorf("error = %v, want it to list %s", err, list)
+	if _, err := os.Stat("cli"); !os.IsNotExist(err) {
+		t.Fatal("generation wrote files before failing")
 	}
 }

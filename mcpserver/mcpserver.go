@@ -75,11 +75,13 @@ type ToolDef struct {
 	// structured error result.
 	Handler ToolHandler
 
-	// UI is the tool's MCP Apps metadata (SEP-1865): a link to the app whose
-	// view renders its results, a visibility restriction, or both. Nil when it
-	// has neither.
-	UI *ToolUI
+	// Visibility says who may use the tool: VisibleToModel, VisibleToApp, or
+	// both. Empty leaves the host default, which is both. A tool without
+	// VisibleToModel is also left out of DiscoverTools and code mode.
+	Visibility []string
 
+	// appURI is the URI of the app that names the tool in App.Tools.
+	appURI string
 	// hidden marks a generated tool KeepTools left out: not listed, and only
 	// reachable through DiscoverTools, whose meta-tools skip app-only tools.
 	hidden bool

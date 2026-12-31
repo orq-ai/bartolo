@@ -8,7 +8,6 @@ import (
 	"os"
 	"reflect"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,8 +65,8 @@ type MCPAppConfig struct {
 	// custom code. The server checks the names when it starts.
 	Tools []string         `json:"tools,omitempty"`
 	CSP   *MCPAppCSPConfig `json:"csp,omitempty"`
-	// Permissions are the browser features the view asks for: camera,
-	// microphone, geolocation, clipboard_write.
+	// Permissions are the browser features the view asks for, named by the
+	// values of the mcpserver.Permission constants.
 	Permissions   []string `json:"permissions,omitempty"`
 	Domain        string   `json:"domain,omitempty"`
 	PrefersBorder *bool    `json:"prefers_border,omitempty"`
@@ -82,26 +81,6 @@ type MCPAppCSPConfig struct {
 	ResourceDomains []string `json:"resource_domains,omitempty"`
 	FrameDomains    []string `json:"frame_domains,omitempty"`
 	BaseURIDomains  []string `json:"base_uri_domains,omitempty"`
-}
-
-// mcpAppPermissions maps each value of MCPAppConfig.Permissions to the field it
-// sets, in the order an error lists them.
-var mcpAppPermissions = []struct {
-	name string
-	set  func(*mcpserver.AppPermissions)
-}{
-	{"camera", func(p *mcpserver.AppPermissions) { p.Camera = true }},
-	{"microphone", func(p *mcpserver.AppPermissions) { p.Microphone = true }},
-	{"geolocation", func(p *mcpserver.AppPermissions) { p.Geolocation = true }},
-	{"clipboard_write", func(p *mcpserver.AppPermissions) { p.ClipboardWrite = true }},
-}
-
-func mcpAppPermissionNames() []string {
-	names := make([]string, len(mcpAppPermissions))
-	for i, permission := range mcpAppPermissions {
-		names[i] = permission.name
-	}
-	return names
 }
 
 func (c *ProjectConfig) loadApps() error {
@@ -143,11 +122,7 @@ func (a *MCPAppConfig) runtimeApp() mcpserver.App {
 	app := mcpserver.App{
 		URI: a.URI, Name: a.Name, Title: a.Title, Description: a.Description,
 		HTML: a.content, Tools: a.Tools, Domain: a.Domain, PrefersBorder: a.PrefersBorder,
-	}
-	for _, permission := range mcpAppPermissions {
-		if slices.Contains(a.Permissions, permission.name) {
-			permission.set(&app.Permissions)
-		}
+		Permissions: a.Permissions,
 	}
 	if csp := a.CSP; csp != nil {
 		app.CSP = &mcpserver.AppCSP{
@@ -235,15 +210,6 @@ func (c *MCPConfig) check() error {
 	}
 	if c.CodeModeEndpoint != "" && !c.includesCode() {
 		return fmt.Errorf(".bartolo.json mcp.code_mode_endpoint requires code_mode or a code-capable mode")
-	}
-	names := mcpAppPermissionNames()
-	for i, app := range c.Apps {
-		for _, permission := range app.Permissions {
-			if !slices.Contains(names, permission) {
-				return fmt.Errorf(".bartolo.json mcp.apps[%d] (%q): unknown permission %q; use %s",
-					i, app.URI, permission, strings.Join(names, ", "))
-			}
-		}
 	}
 	if err := mcpserver.CheckOptions(c.runtimeOptions()...); err != nil {
 		return fmt.Errorf(".bartolo.json mcp: %w", err)

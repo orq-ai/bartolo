@@ -211,7 +211,7 @@ func TestMCPEndToEnd(t *testing.T) {
 		"uri": "ui://mcpe2e/ping", "name": "ping", "title": "Ping", "description": "Shows a ping.",
 		"html": "apps/ping.html", "tools": []string{"ping_ping", "custom_ping"},
 		"csp":         map[string]any{"connect_domains": []string{"https://api.acme.example"}},
-		"permissions": []string{"clipboard_write"}, "prefers_border": true,
+		"permissions": []string{"clipboardWrite"}, "prefers_border": true,
 	}}}
 	require.NoError(t, os.Mkdir(filepath.Join(scaffold, "apps"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(scaffold, "apps", "ping.html"), []byte(e2eAppHTML), 0o600))

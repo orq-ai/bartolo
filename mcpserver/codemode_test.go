@@ -87,8 +87,8 @@ func TestCodeModeSearchAndExecute(t *testing.T) {
 
 func TestCodeModeLeavesOutAppOnlyTools(t *testing.T) {
 	cfg := &config{executor: codemode.Run}
-	PatchTool("echo_echo", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToModel}} })(cfg)
-	PatchTool("echo_delete", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToApp}} })(cfg)
+	PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = []string{VisibleToModel} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []string{VisibleToApp} })(cfg)
 	_, defs, err := prepareTools(generatedEchoTools, cfg, filterOptions{codeMode: true})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestCodeModeLeavesOutAppOnlyTools(t *testing.T) {
 func TestCodeModeWithOnlyAppOnlyTools(t *testing.T) {
 	cfg := &config{executor: codemode.Run}
 	for _, name := range []string{"echo_echo", "echo_delete"} {
-		PatchTool(name, func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToApp}} })(cfg)
+		PatchTool(name, func(d *ToolDef) { d.Visibility = []string{VisibleToApp} })(cfg)
 	}
 	_, _, err := prepareTools(generatedEchoTools, cfg, filterOptions{codeMode: true})
 	if err == nil || !strings.Contains(err.Error(), "not every remaining tool is app-only") {

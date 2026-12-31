@@ -56,8 +56,8 @@ func AddTools(tools ...ToolDef) Option {
 // from AddTools are always listed. A name with no generated tool fails
 // serve/list, so an operation renamed in the API surfaces as an error rather
 // than as a tool that silently disappeared. Leaving out an app-only tool (see
-// ToolUI.Visibility) also fails, because nothing could call it. Successive calls
-// add to the list.
+// ToolDef.Visibility) also fails, because nothing could call it. Successive
+// calls add to the list.
 func KeepTools(names ...string) Option {
 	return func(c *config) {
 		c.keep = append(c.keep, names...)

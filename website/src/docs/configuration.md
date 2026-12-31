@@ -140,7 +140,7 @@ Each entry in `mcp.apps` describes one HTML view. `uri`, `name` and `html` are r
         "html": "apps/books.html",
         "tools": ["books_list"],
         "csp": { "resource_domains": ["https://covers.example"] },
-        "permissions": ["clipboard_write"],
+        "permissions": ["clipboardWrite"],
         "prefers_border": true
       }
     ]
@@ -156,7 +156,7 @@ Each entry in `mcp.apps` describes one HTML view. `uri`, `name` and `html` are r
 | `html` | Path to the HTML file, relative to the directory of `.bartolo.json`. The file must be UTF-8. A missing, empty or non-UTF-8 file stops generation. |
 | `tools` | Exact names of the tools whose results the view renders. A tool can link to only one app, which generation checks. A name with no tool stops the server and `mcp list`, not generation, because the name can belong to a tool added in Go. |
 | `csp` | Origins the view needs. `connect_domains` covers network requests, `resource_domains` covers scripts, styles, images, fonts and media, `frame_domains` covers nested frames and `base_uri_domains` covers the document base URI. Each entry is one source, such as `https://api.acme.example`, without spaces, `;` or `,`. Wildcard subdomains such as `https://*.acme.example` are passed through as written. |
-| `permissions` | Browser features the view asks for. Use `camera`, `microphone`, `geolocation` or `clipboard_write`. |
+| `permissions` | Browser features the view asks for. Use `camera`, `microphone`, `geolocation` or `clipboardWrite`, each at most once. |
 | `domain` | Dedicated sandbox origin to ask the host for. The format depends on the host. |
 | `prefers_border` | Ask the host to draw (`true`) or omit (`false`) a border. Omit the key to let the host decide. |
 

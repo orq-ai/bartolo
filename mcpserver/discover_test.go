@@ -124,8 +124,8 @@ func TestDiscoveryStructuredResults(t *testing.T) {
 
 func TestDiscoveryLeavesOutAppOnlyTools(t *testing.T) {
 	cfg := &config{discover: true}
-	PatchTool("echo_echo", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToModel}} })(cfg)
-	PatchTool("echo_delete", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToApp}} })(cfg)
+	PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = []string{VisibleToModel} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []string{VisibleToApp} })(cfg)
 	_, listed, err := prepareTools(generatedEchoTools, cfg, filterOptions{})
 	if err != nil {
 		t.Fatal(err)

@@ -68,11 +68,9 @@ func toolMetas(t *testing.T, cs *mcp.ClientSession) map[string]mcp.Meta {
 }
 
 func TestAppLinksTools(t *testing.T) {
-	appOnly := &ToolUI{ResourceURI: ordersURI, Visibility: []string{VisibleToApp}}
-	custom := noopTool("custom")
-	custom.UI = &ToolUI{ResourceURI: ordersURI}
 	const link = `{"ui":{"resourceUri":"ui://acme/orders"}}`
 	const appLink = `{"ui":{"resourceUri":"ui://acme/orders","visibility":["app"]}}`
+	appOnly := func(d *ToolDef) { d.Visibility = []string{VisibleToApp} }
 
 	for name, tc := range map[string]struct {
 		opts []Option
@@ -81,22 +79,16 @@ func TestAppLinksTools(t *testing.T) {
 	}{
 		"named by the app":     {[]Option{AddApp(ordersApp("echo_echo"))}, "echo_echo", link},
 		"not named by the app": {[]Option{AddApp(ordersApp("echo_echo"))}, "echo_delete", `null`},
-		"patched": {[]Option{AddApp(ordersApp()),
-			PatchTool("echo_echo", func(d *ToolDef) { d.UI = appOnly })}, "echo_echo", appLink},
 		"named and patched keeps the visibility": {[]Option{AddApp(ordersApp("echo_echo")),
-			PatchTool("echo_echo", func(d *ToolDef) { d.UI = appOnly })}, "echo_echo", appLink},
-		"named, patch sets only the visibility": {[]Option{AddApp(ordersApp("echo_echo")),
-			PatchTool("echo_echo", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToApp}} })}, "echo_echo", appLink},
-		"custom tool sets UI":         {[]Option{AddApp(ordersApp()), AddTools(custom)}, "custom", link},
+			PatchTool("echo_echo", appOnly)}, "echo_echo", appLink},
 		"custom tool named by an app": {[]Option{AddApp(ordersApp("plain")), AddTools(noopTool("plain"))}, "plain", link},
 		"renamed tool": {[]Option{AddApp(ordersApp("renamed")),
 			PatchTool("echo_echo", func(d *ToolDef) { d.Name = "renamed" })}, "renamed", link},
-		"visibility without a view": {[]Option{PatchTool("echo_echo",
-			func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToApp}} })}, "echo_echo", `{"ui":{"visibility":["app"]}}`},
-		"named twice by one app":   {[]Option{AddApp(ordersApp("echo_echo", "echo_echo"))}, "echo_echo", link},
-		"hidden tool may be named": {[]Option{AddApp(ordersApp("echo_echo", "echo_delete")), KeepTools("echo_echo")}, "echo_echo", link},
+		"visibility without a view": {[]Option{PatchTool("echo_echo", appOnly)}, "echo_echo", `{"ui":{"visibility":["app"]}}`},
+		"named twice by one app":    {[]Option{AddApp(ordersApp("echo_echo", "echo_echo"))}, "echo_echo", link},
+		"hidden tool may be named":  {[]Option{AddApp(ordersApp("echo_echo", "echo_delete")), KeepTools("echo_echo")}, "echo_echo", link},
 		"hidden tool visible to the model may be named": {[]Option{AddApp(ordersApp("echo_delete")), KeepTools("echo_echo"),
-			PatchTool("echo_delete", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToModel, VisibleToApp}} })}, "echo_echo", `null`},
+			PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []string{VisibleToModel, VisibleToApp} })}, "echo_echo", `null`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			meta, ok := toolMetas(t, appSession(t, tc.opts...))[tc.tool]
@@ -108,18 +100,16 @@ func TestAppLinksTools(t *testing.T) {
 	}
 }
 
-// Two tools can share one ToolUI in custom code, so linking must not write to it.
-func TestAppLinkDoesNotMutateSharedUI(t *testing.T) {
-	shared := &ToolUI{Visibility: []string{VisibleToApp}}
-	set := func(d *ToolDef) { d.UI = shared }
+// Two tools can share one Visibility slice in custom code, and each still links
+// to its own app.
+func TestAppLinksToolsSharingVisibility(t *testing.T) {
+	shared := []string{VisibleToApp}
+	set := func(d *ToolDef) { d.Visibility = shared }
 	second := App{URI: "ui://acme/second", Name: "second", HTML: "<p>2</p>", Tools: []string{"echo_delete"}}
 	metas := toolMetas(t, appSession(t, AddApp(ordersApp("echo_echo")), AddApp(second),
 		PatchTool("echo_echo", set), PatchTool("echo_delete", set)))
 	assertJSON(t, "echo_echo", metas["echo_echo"], `{"ui":{"resourceUri":"ui://acme/orders","visibility":["app"]}}`)
 	assertJSON(t, "echo_delete", metas["echo_delete"], `{"ui":{"resourceUri":"ui://acme/second","visibility":["app"]}}`)
-	if shared.ResourceURI != "" {
-		t.Errorf("the caller's ToolUI was changed: %+v", shared)
-	}
 }
 
 func TestAppResource(t *testing.T) {
@@ -132,13 +122,13 @@ func TestAppResource(t *testing.T) {
 		FrameDomains:    []string{"https://frame.acme.example"},
 		BaseURIDomains:  []string{"https://base.acme.example"},
 	}
-	full.Permissions = AppPermissions{Camera: true, Microphone: true, Geolocation: true, ClipboardWrite: true}
+	full.Permissions = []string{PermissionCamera, PermissionMicrophone, PermissionGeolocation, PermissionClipboardWrite}
 	full.Domain = "orders.acme.example"
 	full.PrefersBorder = &border
 
 	partial := ordersApp()
 	partial.CSP = &AppCSP{ConnectDomains: []string{"https://api.acme.example"}, FrameDomains: []string{}}
-	partial.Permissions.ClipboardWrite = true
+	partial.Permissions = []string{PermissionClipboardWrite}
 
 	emptyCSP := ordersApp()
 	emptyCSP.CSP = &AppCSP{ConnectDomains: []string{}}
@@ -254,7 +244,7 @@ func appOnlyServer(t *testing.T, protocolVersions ...string) (serverInfo, []Tool
 	t.Helper()
 	cfg := &config{}
 	AddApp(ordersApp("echo_echo", "echo_delete"))(cfg)
-	PatchTool("echo_delete", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToApp}} })(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) { d.Visibility = []string{VisibleToApp} })(cfg)
 	runtime, defs, err := prepareTools(generatedEchoTools, cfg, filterOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -417,6 +407,10 @@ func TestAppValidation(t *testing.T) {
 		"no host, root path":    {[]Option{with(func(a *App) { a.URI = "ui:///" })}, `app "ui:///": the URI must start with "ui://" and name a host or a path`},
 		"no host, fragment":     {[]Option{with(func(a *App) { a.URI = "ui:///#" })}, `app "ui:///#": the URI`},
 		"HTML not UTF-8":        {[]Option{with(func(a *App) { a.HTML = "<p>caf\xe9</p>" })}, `app "ui://acme/orders": the HTML is not valid UTF-8`},
+		"unknown permission": {[]Option{with(func(a *App) { a.Permissions = []string{"clipboard_write"} })},
+			`app "ui://acme/orders": unknown permission "clipboard_write", want camera, microphone, geolocation, clipboardWrite`},
+		"duplicate permission": {[]Option{with(func(a *App) { a.Permissions = []string{PermissionCamera, PermissionCamera} })},
+			`app "ui://acme/orders": duplicate permission "camera", want each of camera, microphone, geolocation, clipboardWrite at most once`},
 		"two apps name one tool": {[]Option{AddApp(ordersApp("echo_echo")), AddApp(App{URI: "ui://acme/second", Name: "second", HTML: "<p>2</p>", Tools: []string{"echo_echo"}})},
 			`app "ui://acme/second": tool "echo_echo" is already linked to app "ui://acme/orders"`},
 	} {
@@ -442,31 +436,23 @@ func TestAppValidation(t *testing.T) {
 }
 
 func TestAppLinkValidation(t *testing.T) {
-	second := App{URI: "ui://acme/second", Name: "second", HTML: "<p>2</p>", Tools: []string{"echo_echo"}}
-	ui := func(ui ToolUI) Option {
-		return PatchTool("echo_echo", func(d *ToolDef) { d.UI = &ui })
+	visibility := func(values ...string) Option {
+		return PatchTool("echo_echo", func(d *ToolDef) { d.Visibility = values })
 	}
 	for name, tc := range map[string]struct {
 		opts []Option
 		want string
 	}{
-		"hidden app-only tool": {[]Option{ui(ToolUI{Visibility: []string{VisibleToApp}}), KeepTools("echo_delete")},
+		"hidden app-only tool": {[]Option{visibility(VisibleToApp), KeepTools("echo_delete")},
 			`tool "echo_echo" is app-only and removed by KeepTools, so it can never be called`},
-		"hidden app-only tool with discovery": {[]Option{ui(ToolUI{Visibility: []string{VisibleToApp}}), KeepTools("echo_delete"), DiscoverTools()},
+		"hidden app-only tool with discovery": {[]Option{visibility(VisibleToApp), KeepTools("echo_delete"), DiscoverTools()},
 			`tool "echo_echo" is app-only and removed by KeepTools`},
 		"unknown tool":       {[]Option{AddApp(ordersApp("x"))}, `app "ui://acme/orders": no tool named x`},
 		"every unknown tool": {[]Option{AddApp(ordersApp("a", "echo_echo", "b"))}, `app "ui://acme/orders": no tool named a, b`},
 		"removed tool":       {[]Option{AddApp(ordersApp("echo_delete")), RemoveTools("echo_delete")}, `no tool named echo_delete`},
-		"patched to another app": {[]Option{AddApp(ordersApp()), AddApp(second), ui(ToolUI{ResourceURI: ordersURI})},
-			`app "ui://acme/second": tool "echo_echo" is already linked to app "ui://acme/orders"`},
-		"unregistered app": {[]Option{ui(ToolUI{ResourceURI: ordersURI})}, `tool "echo_echo": no app with URI "ui://acme/orders"`},
-		"empty UI":         {[]Option{AddApp(ordersApp()), ui(ToolUI{})}, `tool "echo_echo": empty UI: set ResourceURI or Visibility`},
-		"link to a plain resource": {[]Option{AddResource(&mcp.Resource{URI: ordersURI, Name: "r"},
-			func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) { return nil, nil }),
-			ui(ToolUI{ResourceURI: ordersURI})}, `no app with URI "ui://acme/orders"`},
-		"unknown visibility": {[]Option{AddApp(ordersApp()), ui(ToolUI{ResourceURI: ordersURI, Visibility: []string{"user"}})},
-			`tool "echo_echo": unknown visibility "user"`},
-		"duplicate visibility": {[]Option{AddApp(ordersApp()), ui(ToolUI{ResourceURI: ordersURI, Visibility: []string{"app", "app"}})},
+		"unknown visibility": {[]Option{AddApp(ordersApp("echo_echo")), visibility("user")},
+			`tool "echo_echo": unknown visibility "user", want model, app`},
+		"duplicate visibility": {[]Option{visibility(VisibleToApp, VisibleToApp)},
 			`tool "echo_echo": duplicate visibility "app"`},
 	} {
 		t.Run(name, func(t *testing.T) {

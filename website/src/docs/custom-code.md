@@ -68,17 +68,17 @@ mcpserver.Use(
 )
 ```
 
-`AddApp` adds to the apps in the config. Each app needs its own URI. `CSP`, `Permissions`, `Domain` and `PrefersBorder` match the [configuration fields](/docs/configuration/#mcp-apps).
+`AddApp` adds to the apps in the config. Each app needs its own URI. `CSP`, `Permissions`, `Domain` and `PrefersBorder` match the [configuration fields](/docs/configuration/#mcp-apps). `Permissions` takes the constants `PermissionCamera`, `PermissionMicrophone`, `PermissionGeolocation` and `PermissionClipboardWrite`.
 
-To control who can use a tool, set `ToolDef.UI` with `PatchTool`. This marks `books_get` as a helper for the view to call. It has no view of its own, so it has no `ResourceURI`.
+To control who can use a tool, set `ToolDef.Visibility` with `PatchTool`. This marks `books_get` as a helper for the view to call. No app names it under `Tools`, so it has no view of its own.
 
 ```go
 mcpserver.PatchTool("books_get", func(t *mcpserver.ToolDef) {
-    t.UI = &mcpserver.ToolUI{Visibility: []string{mcpserver.VisibleToApp}}
+    t.Visibility = []string{mcpserver.VisibleToApp}
 })
 ```
 
-`ResourceURI` and `Visibility` are independent, and at least one must be set. A `ResourceURI` must name a registered app. Visibility defaults to both `VisibleToModel` and `VisibleToApp`. See [Attach an MCP App](/docs/mcp/#attach-an-mcp-app) for what visibility does and does not protect.
+`App.Tools` is how a tool is linked to a view, and a tool can be linked to one app only. Visibility is separate from the link and defaults to both `VisibleToModel` and `VisibleToApp`. See [Attach an MCP App](/docs/mcp/#attach-an-mcp-app) for what visibility does and does not protect.
 
 ## Extend SDKs
 

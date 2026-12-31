@@ -20,13 +20,23 @@ const UIExtension = "io.modelcontextprotocol/ui"
 // AppMIMEType is the MIME type of an MCP App's HTML resource.
 const AppMIMEType = "text/html;profile=mcp-app"
 
-// Tool visibility values (ToolUI.Visibility).
+// Tool visibility values (ToolDef.Visibility).
 const (
 	// VisibleToModel lists the tool to the model.
 	VisibleToModel = "model"
 	// VisibleToApp lets the app's view call the tool.
 	VisibleToApp = "app"
 )
+
+// Browser features an app may ask for (App.Permissions).
+const (
+	PermissionCamera         = "camera"
+	PermissionMicrophone     = "microphone"
+	PermissionGeolocation    = "geolocation"
+	PermissionClipboardWrite = "clipboardWrite"
+)
+
+var appPermissions = []string{PermissionCamera, PermissionMicrophone, PermissionGeolocation, PermissionClipboardWrite}
 
 // App is an MCP App (SEP-1865): an HTML view a host renders in a sandboxed
 // iframe next to the results of the tools linked to it. It is served as a
@@ -44,14 +54,15 @@ type App struct {
 	// HTML is the view: one self-contained HTML5 document. Required.
 	HTML string
 	// Tools names the tools, generated or from AddTools, whose results the app
-	// renders. Each gets ToolDef.UI pointing at this app. A name with no tool
-	// fails serve and list.
+	// renders. Each of those tools is listed with a link to this app. A tool can
+	// be linked to one app only. A name with no tool fails serve and list.
 	Tools []string
 	// CSP lists the origins the view may reach. Nil keeps the host's default,
 	// which allows none.
 	CSP *AppCSP
-	// Permissions are the browser features the view asks the host for.
-	Permissions AppPermissions
+	// Permissions are the browser features the view asks the host for, from the
+	// Permission constants.
+	Permissions []string
 	// Domain asks the host for a dedicated sandbox origin. Its format depends
 	// on the host.
 	Domain string
@@ -71,27 +82,6 @@ type AppCSP struct {
 	FrameDomains []string
 	// BaseURIDomains are origins allowed as the document base URI (base-uri).
 	BaseURIDomains []string
-}
-
-// AppPermissions are the browser features an app asks the host to allow.
-type AppPermissions struct {
-	Camera         bool
-	Microphone     bool
-	Geolocation    bool
-	ClipboardWrite bool
-}
-
-// ToolUI is a tool's MCP Apps metadata, listed as its _meta.ui. The link to an
-// app and the visibility are independent, but at least one must be set.
-type ToolUI struct {
-	// ResourceURI is the URI of the app, registered with AddApp, that renders
-	// the tool's results. Empty for a tool with no view, such as a helper an
-	// app calls. An App that names the tool in Tools fills it in.
-	ResourceURI string
-	// Visibility says who may use the tool: VisibleToModel, VisibleToApp, or
-	// both. Empty leaves the spec default, which is both. A tool without
-	// VisibleToModel is also left out of DiscoverTools and code mode.
-	Visibility []string
 }
 
 // AddApp registers an MCP App and links it to the tools it names.
@@ -142,6 +132,9 @@ func (a App) validate() error {
 	if !utf8.ValidString(a.HTML) {
 		return errors.New("the HTML is not valid UTF-8")
 	}
+	if err := checkValues("permission", a.Permissions, appPermissions); err != nil {
+		return err
+	}
 	if a.CSP == nil {
 		return nil
 	}
@@ -176,20 +169,11 @@ func validateAppTools(resources []resourceDefinition) error {
 	for _, resource := range resources {
 		for _, name := range resource.tools {
 			uri := resource.metadata.URI
-			if err := checkLink(name, linked[name], uri); err != nil {
-				return err
+			if current := linked[name]; current != "" && current != uri {
+				return fmt.Errorf("app %q: tool %q is already linked to app %q", uri, name, current)
 			}
 			linked[name] = uri
 		}
-	}
-	return nil
-}
-
-// checkLink rejects linking a tool to the app at uri when another app already
-// holds it: a tool has one view. current is empty for an unlinked tool.
-func checkLink(tool, current, uri string) error {
-	if current != "" && current != uri {
-		return fmt.Errorf("app %q: tool %q is already linked to app %q", uri, tool, current)
 	}
 	return nil
 }
@@ -201,31 +185,19 @@ func hasApp(resources []resourceDefinition) bool {
 func spaceOrControl(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
 
 // linkApps points each tool an app names at that app, then checks every tool's
-// UI and that someone can still call it. It replaces a tool's ToolUI rather
-// than writing to it, because custom code may share one between tools.
+// visibility and that someone can still call it. validateResources has already
+// rejected a tool that two apps name.
 func linkApps(defs []ToolDef, resources []resourceDefinition) ([]ToolDef, error) {
 	for _, resource := range resources {
 		if missing := missingTools(defs, resource.tools); len(missing) > 0 {
 			return nil, fmt.Errorf("app %q: no tool named %s", resource.metadata.URI, strings.Join(missing, ", "))
 		}
 		for _, name := range resource.tools {
-			uri := resource.metadata.URI
-			i := indexTool(defs, name)
-			linked := ToolUI{ResourceURI: uri}
-			if ui := defs[i].UI; ui != nil {
-				if err := checkLink(name, ui.ResourceURI, uri); err != nil {
-					return nil, err
-				}
-				linked.Visibility = ui.Visibility
-			}
-			defs[i].UI = &linked
+			defs[indexTool(defs, name)].appURI = resource.metadata.URI
 		}
 	}
 	for _, d := range defs {
-		if d.UI == nil {
-			continue
-		}
-		if err := d.UI.validate(resources); err != nil {
+		if err := checkValues("visibility", d.Visibility, []string{VisibleToModel, VisibleToApp}); err != nil {
 			return nil, fmt.Errorf("tool %q: %w", d.Name, err)
 		}
 		if d.hidden && !d.modelMayUse() {
@@ -235,21 +207,14 @@ func linkApps(defs []ToolDef, resources []resourceDefinition) ([]ToolDef, error)
 	return defs, nil
 }
 
-func (ui *ToolUI) validate(resources []resourceDefinition) error {
-	if ui.ResourceURI == "" && len(ui.Visibility) == 0 {
-		return errors.New("empty UI: set ResourceURI or Visibility")
-	}
-	if ui.ResourceURI != "" && !slices.ContainsFunc(resources, func(r resourceDefinition) bool {
-		return r.isApp && r.metadata.URI == ui.ResourceURI
-	}) {
-		return fmt.Errorf("no app with URI %q", ui.ResourceURI)
-	}
-	for i, v := range ui.Visibility {
-		if v != VisibleToModel && v != VisibleToApp {
-			return fmt.Errorf("unknown visibility %q, want %s or %s", v, VisibleToModel, VisibleToApp)
+// checkValues rejects a value that is unknown or listed twice.
+func checkValues(kind string, values, valid []string) error {
+	for i, v := range values {
+		if !slices.Contains(valid, v) {
+			return fmt.Errorf("unknown %s %q, want %s", kind, v, strings.Join(valid, ", "))
 		}
-		if slices.Contains(ui.Visibility[:i], v) {
-			return fmt.Errorf("duplicate visibility %q", v)
+		if slices.Contains(values[:i], v) {
+			return fmt.Errorf("duplicate %s %q, want each of %s at most once", kind, v, strings.Join(valid, ", "))
 		}
 	}
 	return nil
@@ -258,7 +223,7 @@ func (ui *ToolUI) validate(resources []resourceDefinition) error {
 // modelMayUse reports whether the model may use the tool. A host can hide an
 // app-only tool from tools/list, but cannot see inside the server's meta-tools.
 func (d ToolDef) modelMayUse() bool {
-	return d.UI == nil || len(d.UI.Visibility) == 0 || slices.Contains(d.UI.Visibility, VisibleToModel)
+	return len(d.Visibility) == 0 || slices.Contains(d.Visibility, VisibleToModel)
 }
 
 // appOnlyTools names the tools the model may not use.
@@ -304,17 +269,18 @@ func lacksApps(req mcp.Request) bool {
 	return !supported
 }
 
-// meta is the tool's _meta, or nil without a UI.
+// meta is the tool's _meta, or nil when it has no app and the default
+// visibility.
 func (d ToolDef) meta() mcp.Meta {
-	if d.UI == nil {
-		return nil
-	}
 	ui := map[string]any{}
-	if d.UI.ResourceURI != "" {
-		ui["resourceUri"] = d.UI.ResourceURI
+	if d.appURI != "" {
+		ui["resourceUri"] = d.appURI
 	}
-	if len(d.UI.Visibility) > 0 {
-		ui["visibility"] = d.UI.Visibility
+	if len(d.Visibility) > 0 {
+		ui["visibility"] = d.Visibility
+	}
+	if len(ui) == 0 {
+		return nil
 	}
 	return mcp.Meta{"ui": ui}
 }
@@ -326,7 +292,11 @@ func (a App) meta() mcp.Meta {
 	if csp := a.CSP.meta(); len(csp) > 0 {
 		ui["csp"] = csp
 	}
-	if permissions := a.Permissions.meta(); len(permissions) > 0 {
+	if len(a.Permissions) > 0 {
+		permissions := map[string]any{}
+		for _, name := range a.Permissions {
+			permissions[name] = map[string]any{}
+		}
 		ui["permissions"] = permissions
 	}
 	if a.Domain != "" {
@@ -354,21 +324,6 @@ func (c *AppCSP) meta() map[string]any {
 	} {
 		if len(domains) > 0 {
 			out[key] = slices.Clone(domains)
-		}
-	}
-	return out
-}
-
-func (p AppPermissions) meta() map[string]any {
-	out := map[string]any{}
-	for key, wanted := range map[string]bool{
-		"camera":         p.Camera,
-		"microphone":     p.Microphone,
-		"geolocation":    p.Geolocation,
-		"clipboardWrite": p.ClipboardWrite,
-	} {
-		if wanted {
-			out[key] = map[string]any{}
 		}
 	}
 	return out
