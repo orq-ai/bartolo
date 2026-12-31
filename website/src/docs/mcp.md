@@ -182,6 +182,20 @@ A name under `tools` or [`app_tools`](#app-only-tools) that matches no tool stop
 
 By default the host lets the view reach no external origins. List the origins it needs under `csp` and browser features under `permissions`. These are requests. The host enforces the content security policy and decides which permissions to grant. See the [app fields](/docs/configuration/#mcp-apps).
 
+### How an app works
+
+An app is two things in the server: a `ui://` resource that holds the HTML, and a link on each tool that shows it.
+
+1. `bartolo generate` checks the app's fields and copies the HTML file into the generated Go code.
+2. When the server starts, it links each tool under `tools` to the app. An endpoint that serves an app declares the MCP Apps extension, `io.modelcontextprotocol/ui`, in its capabilities.
+3. The host lists the tools. A linked tool carries the app's URI in `_meta.ui.resourceUri`.
+4. When the model calls a linked tool, the host reads the `ui://` resource, renders the HTML in a sandboxed iframe and passes the tool's arguments and result to the view.
+5. The view can call tools itself. It sends `tools/call` to the host, and the host forwards the call to the server over its own connection. The server handles it like any other tool call, with the same credentials and validation.
+
+The server serves the HTML and runs tool calls. It never talks to the view, and it keeps no session for it. State such as the current page of a table lives in the view. The server gives the view no API credentials, so the view reaches your API through tool calls.
+
+The HTML is the same for every user and every request. Data reaches the view through tool results.
+
 ### App-only tools
 
 A view often needs helpers that the model has no use for, such as one that loads the next page of a table. List them under `app_tools`.
@@ -234,6 +248,37 @@ On every read of `ui://shelf/books`, the server now reads `apps/books.html` from
 - Only the HTML is read again. Run `bartolo generate` and rebuild after changing `.bartolo.json`.
 
 A read served from `--apps-dir` is marked as not cacheable, so a client that follows the cache lifetime fetches the file again each time. If your host still shows an old copy, reconnect to the server.
+
+### What is supported
+
+The server covers the server side of the [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx), revision 2026-01-26, over stdio and HTTP.
+
+| Part of MCP Apps | Support |
+| --- | --- |
+| HTML views as `ui://` resources with the MIME type `text/html;profile=mcp-app` | Yes. A server can have any number of apps. |
+| Linking a view to tools | Yes, with `tools`. Several tools can share one app. |
+| Tools that only the view may call | Yes, with [`app_tools`](#app-only-tools). |
+| Content security policy for the view | Yes, with `csp`: connect, resource, frame and base URI origins. |
+| Browser permissions | Yes, with `permissions`: `camera`, `microphone`, `geolocation` and `clipboardWrite`. |
+| Dedicated sandbox origin and border preference | Yes, with `domain` and `prefers_border`. |
+| The older `_meta["ui/resourceUri"]` link key | Yes. A linked tool carries it next to `_meta.ui.resourceUri`, for hosts that read the older key. |
+| Result metadata for the view | In custom Go code, by [returning a `ToolResult`](/docs/custom-code/#send-data-only-to-the-view). |
+| Apps and tools added in Go | Yes, with [`AddApp`](/docs/custom-code/#add-an-mcp-app). |
+| Messages between the view and the host, such as `ui/initialize`, `ui/notifications/tool-input`, `ui/message`, `ui/open-link` and `ui/request-display-mode` | Your HTML sends and handles these. The server takes no part in them. |
+
+Bartolo does not add a script to your view. Write the messages by hand, as in the [example](#attach-an-mcp-app), or bundle the official [`@modelcontextprotocol/ext-apps`](https://github.com/modelcontextprotocol/ext-apps) library into the HTML file.
+
+Whether a view appears depends on the host. The MCP site keeps a [list of clients and the extensions they support](https://modelcontextprotocol.io/extensions/client-matrix). Bartolo's output has been checked by hand in VS Code.
+
+### Limits
+
+- An app is one HTML document. Bartolo does not build or bundle it. Put scripts and styles inline, or load them from origins you list under `csp.resource_domains`.
+- The HTML is fixed when you generate. A change needs `bartolo generate` and a rebuild, and there is no HTML per user or per request. `--apps-dir` is for development.
+- A tool links to one app. Two apps that name the same tool under `tools` stop generation, or stop the server when one of them is added in Go.
+- Views do not open in [code mode](#code-mode-for-large-apis) or through the meta-tools of `DiscoverTools`. The model reaches an operation through another tool there, and that tool carries no link. App-only tools cannot be called there either.
+- Visibility and the rules for [clients without MCP Apps](#clients-without-mcp-apps) decide what a client is offered. They are not access control, so every tool must be safe for the model to call.
+- A host without MCP Apps shows the tool's normal result and no view. Keep that result useful on its own.
+- The host decides how a view is shown: its size and display mode, which permissions it grants, and whether it honours `domain` and `prefers_border`.
 
 ## Run over HTTP
 
