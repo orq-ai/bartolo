@@ -130,7 +130,7 @@ func TestDiscoveryLeavesOutAppOnlyTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs := newSession(t, listed)
+	cs := sessionWith(t, serverInfo{name: "t"}, listed, uiClient())
 
 	codeCall(t, cs, searchOperationsTool, map[string]any{"query": "delete"}, false, `"total":0`)
 	codeCall(t, cs, searchOperationsTool, map[string]any{"query": "echo"}, false, `"name":"echo_echo"`)

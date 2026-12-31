@@ -261,6 +261,49 @@ func (d ToolDef) modelMayUse() bool {
 	return d.UI == nil || len(d.UI.Visibility) == 0 || slices.Contains(d.UI.Visibility, VisibleToModel)
 }
 
+// appOnlyTools names the tools the model may not use.
+func appOnlyTools(defs []ToolDef) map[string]bool {
+	names := map[string]bool{}
+	for _, d := range defs {
+		if !d.modelMayUse() {
+			names[d.Name] = true
+		}
+	}
+	return names
+}
+
+// hideAppOnlyTools leaves the named tools out of tools/list for a client that
+// does not support MCP Apps. Calls to them are still served.
+func hideAppOnlyTools(names map[string]bool) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			list, ok := result.(*mcp.ListToolsResult)
+			if err != nil || !ok || !lacksApps(req) {
+				return result, err
+			}
+			list.Tools = slices.DeleteFunc(list.Tools, func(t *mcp.Tool) bool { return names[t.Name] })
+			return list, nil
+		}
+	}
+}
+
+// lacksApps reports whether the client is known not to support MCP Apps.
+func lacksApps(req mcp.Request) bool {
+	list, ok := req.(*mcp.ListToolsRequest)
+	if !ok {
+		return false
+	}
+	// Nil means unknown, not unsupported: stateless HTTP before 2026-07-28
+	// loses the capabilities a client sent in initialize.
+	capabilities := list.ClientCapabilities()
+	if capabilities == nil {
+		return false
+	}
+	_, supported := capabilities.Extensions[UIExtension]
+	return !supported
+}
+
 // meta is the tool's _meta, or nil without a UI.
 func (d ToolDef) meta() mcp.Meta {
 	if d.UI == nil {

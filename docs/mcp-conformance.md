@@ -126,12 +126,16 @@ The same options exist in code (`mcpserver.SetMetadata`, `SetListTTL`,
 overridden from `cli/custom` through `mcpserver.Use`.
 
 Apps are listed in `resources/list` and served with the MIME type
-`text/html;profile=mcp-app`. The server lists a tool's `_meta.ui` to every client,
-whether or not the client advertises the extension. The spec says a server should
-check the client's capabilities before it registers UI tools. A generated server
-does not, because its tool list is static and cacheable and every tool returns
-text content. [Attach an MCP App](../website/src/docs/mcp.md#attach-an-mcp-app)
-describes visibility, other hosts, discovery and code mode.
+`text/html;profile=mcp-app`. The spec says a server should check the client's
+capabilities before it registers UI tools. A generated server applies this to
+app-only tools, those whose visibility leaves out the model: `tools/list` omits
+them for a client that declares its capabilities without the extension. A client
+whose capabilities the server cannot see, such as one using HTTP with a protocol
+version before 2026-07-28, gets every tool. Other linked tools keep `_meta.ui`
+for every client, because they return text content. A server with an app-only
+tool marks its `tools/list` result with `cacheScope` `private`. [Attach an MCP
+App](../website/src/docs/mcp.md#attach-an-mcp-app) describes visibility,
+discovery and code mode.
 
 ## Routing parameters through headers: `x-bartolo-mcp-header`
 

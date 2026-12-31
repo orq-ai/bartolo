@@ -26,7 +26,7 @@ func noopTool(name string) ToolDef {
 }
 
 // sessionWith connects a client to a server built from info.
-func sessionWith(t *testing.T, info serverInfo, defs []ToolDef) *mcp.ClientSession {
+func sessionWith(t *testing.T, info serverInfo, defs []ToolDef, client ...*mcp.ClientOptions) *mcp.ClientSession {
 	t.Helper()
 	server, err := buildServer(info, defs)
 	if err != nil {
@@ -38,7 +38,11 @@ func sessionWith(t *testing.T, info serverInfo, defs []ToolDef) *mcp.ClientSessi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ss.Close() })
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(context.Background(), clientT, nil)
+	var options *mcp.ClientOptions
+	if len(client) > 0 {
+		options = client[0]
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, options).Connect(context.Background(), clientT, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

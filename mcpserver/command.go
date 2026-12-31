@@ -419,17 +419,26 @@ func buildServer(info serverInfo, defs []ToolDef) (*mcp.Server, error) {
 		cacheScope = "public"
 	}
 	ttlMs := int(info.settings.ttl() / time.Millisecond)
+	appOnly := appOnlyTools(defs)
 	server := mcp.NewServer(info.settings.implementation(info.name, info.version), &mcp.ServerOptions{
 		Instructions:              info.instructions,
 		Capabilities:              capabilities(info.resources),
 		Logger:                    slog.New(slog.NewTextHandler(cli.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		SupportedProtocolVersions: info.settings.protocolVersions,
-		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
+		SetCacheable: func(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
 			c.TTLMs = ttlMs
 			c.CacheScope = cacheScope
+			// The tool list depends on the client's capabilities.
+			if _, ok := req.(*mcp.ListToolsRequest); ok && len(appOnly) > 0 {
+				c.CacheScope = "private"
+			}
 		},
 	})
 	server.AddReceivingMiddleware(rejectUndeclaredMethods)
+	// Added before the caller's middleware, which then sees the list as sent.
+	if len(appOnly) > 0 {
+		server.AddReceivingMiddleware(hideAppOnlyTools(appOnly))
+	}
 	if err := installReceivingMiddleware(server, info.receivingMiddleware); err != nil {
 		return nil, err
 	}

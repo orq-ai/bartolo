@@ -184,7 +184,7 @@ A name under `tools` that matches no tool stops `./shelf mcp` and `./shelf mcp l
 
 By default the host lets the view reach no external origins. List the origins it needs under `csp` and browser features under `permissions`. These are requests. The host enforces the content security policy and decides which permissions to grant. See the [app fields](/docs/configuration/#mcp-apps).
 
-To hide a tool from the model but let the view call it, [set its visibility in Go](/docs/custom-code/#add-an-mcp-app). Visibility is a request to hosts that support MCP Apps, not access control. The server lists the tool to every client and accepts calls to it. On a host without MCP Apps support, the model sees the tool and can call it, so an app-only tool must still be safe for the model to call.
+To hide a tool from the model but let the view call it, [set its visibility in Go](/docs/custom-code/#add-an-mcp-app). Visibility is a request to hosts that support MCP Apps, not access control. A client that declares its capabilities without the MCP Apps extension does not get app-only tools in `tools/list`. A client whose capabilities the server cannot see, such as one using HTTP with a protocol version before 2026-07-28, still gets them. The server never refuses a tool call because of visibility, so an app-only tool must still be safe for the model to call.
 
 ## Run over HTTP
 

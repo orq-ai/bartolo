@@ -20,8 +20,8 @@ func ordersApp(tools ...string) App {
 	return App{URI: ordersURI, Name: "orders", HTML: "<!doctype html><title>Orders</title>", Tools: tools}
 }
 
-// appSession connects a client to the server the options produce over the
-// generated echo tools, on the same path as `mcp`.
+// appSession connects an MCP Apps host to the server the options produce over
+// the generated echo tools, on the same path as `mcp`.
 func appSession(t *testing.T, opts ...Option) *mcp.ClientSession {
 	t.Helper()
 	cfg := &config{}
@@ -32,7 +32,7 @@ func appSession(t *testing.T, opts ...Option) *mcp.ClientSession {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sessionWith(t, runtime.serverInfo("t", "1"), defs)
+	return sessionWith(t, runtime.serverInfo("t", "1"), defs, uiClient())
 }
 
 // assertJSON compares v's JSON encoding with want; "null" means absent.
@@ -243,6 +243,116 @@ func TestAppsOnBothHTTPViews(t *testing.T) {
 			}
 			if len(read.Contents) != 1 || read.Contents[0].Text != ordersApp().HTML {
 				t.Errorf("contents = %v", read.Contents)
+			}
+		})
+	}
+}
+
+// appOnlyServer links both echo tools to one app and hides echo_delete from
+// the model.
+func appOnlyServer(t *testing.T, protocolVersions ...string) (serverInfo, []ToolDef) {
+	t.Helper()
+	cfg := &config{}
+	AddApp(ordersApp("echo_echo", "echo_delete"))(cfg)
+	PatchTool("echo_delete", func(d *ToolDef) { d.UI = &ToolUI{Visibility: []string{VisibleToApp}} })(cfg)
+	runtime, defs, err := prepareTools(generatedEchoTools, cfg, filterOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := runtime.serverInfo("t", "1")
+	info.settings.protocolVersions = protocolVersions
+	return info, defs
+}
+
+func uiClient() *mcp.ClientOptions {
+	capabilities := &mcp.ClientCapabilities{}
+	capabilities.AddExtension(UIExtension, map[string]any{"mimeTypes": []string{AppMIMEType}})
+	return &mcp.ClientOptions{Capabilities: capabilities}
+}
+
+// Before 2026-07-28 the capabilities come from initialize, from then on from
+// each request's _meta.
+func TestAppOnlyToolsFollowClientCapabilities(t *testing.T) {
+	for _, version := range []string{"2025-11-25", "2026-07-28"} {
+		for name, tc := range map[string]struct {
+			client *mcp.ClientOptions
+			listed bool
+		}{
+			"without the extension": {nil, false},
+			"with the extension":    {uiClient(), true},
+		} {
+			t.Run(version+" "+name, func(t *testing.T) {
+				info, defs := appOnlyServer(t, version)
+				cs := sessionWith(t, info, defs, tc.client)
+				if got := cs.InitializeResult().ProtocolVersion; got != version {
+					t.Fatalf("negotiated %s, want %s", got, version)
+				}
+
+				metas := toolMetas(t, cs)
+				if _, ok := metas["echo_delete"]; ok != tc.listed {
+					t.Errorf("app-only tool listed = %t, want %t", ok, tc.listed)
+				}
+				assertJSON(t, "echo_echo _meta", metas["echo_echo"], `{"ui":{"resourceUri":"ui://acme/orders"}}`)
+				res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "echo_delete", Arguments: map[string]any{}})
+				if err != nil || res.IsError {
+					t.Errorf("calling the app-only tool: result = %+v, err = %v", res, err)
+				}
+			})
+		}
+	}
+}
+
+// The client never declares the extension. Over stateless HTTP the server only
+// learns that from 2026-07-28 on.
+func TestAppOnlyToolsOverHTTP(t *testing.T) {
+	for version, listed := range map[string]bool{"2025-11-25": true, "2026-07-28": false} {
+		t.Run(version, func(t *testing.T) {
+			info, defs := appOnlyServer(t, version)
+			server, err := buildServer(info, defs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, err := buildHTTPHandler(t.Context(), server, httpServeOptions{authMode: authModeNone})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(handler)
+			t.Cleanup(srv.Close)
+			cs := connectMCP(t, srv.URL+"/mcp", http.DefaultClient)
+			if got := cs.InitializeResult().ProtocolVersion; got != version {
+				t.Fatalf("negotiated %s, want %s", got, version)
+			}
+			if _, ok := toolMetas(t, cs)["echo_delete"]; ok != listed {
+				t.Errorf("app-only tool listed = %t, want %t", ok, listed)
+			}
+		})
+	}
+}
+
+// A list that differs by client must not be shared between clients.
+func TestAppOnlyToolsMakeTheToolListPrivate(t *testing.T) {
+	info, defs := appOnlyServer(t)
+	for name, tc := range map[string]struct {
+		cs   *mcp.ClientSession
+		want string
+	}{
+		"app-only tool":    {sessionWith(t, info, defs), "private"},
+		"no app-only tool": {appSession(t, AddApp(ordersApp("echo_echo"))), "public"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tools, err := tc.cs.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tools.CacheScope != tc.want {
+				t.Errorf("tools/list cacheScope = %q, want %q", tools.CacheScope, tc.want)
+			}
+			resources, err := tc.cs.ListResources(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resources.CacheScope != "public" {
+				t.Errorf("resources/list cacheScope = %q, want public", resources.CacheScope)
 			}
 		})
 	}
